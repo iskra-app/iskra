@@ -6,6 +6,8 @@ pub mod delivery;
 pub mod emergency;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod live_head;
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod live_head;
 pub mod names;
 pub mod native_fork;
 pub mod native_leaf;

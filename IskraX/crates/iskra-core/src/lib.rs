@@ -36,3 +36,5 @@ pub mod media;
 pub mod vault;
 #[cfg(target_arch = "wasm32")]
 mod web_archive;
+#[cfg(target_arch = "wasm32")]
+mod web_witness;

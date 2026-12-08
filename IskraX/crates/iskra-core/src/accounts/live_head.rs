@@ -9,8 +9,10 @@
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::HybridSecret;
 use super::{
-    AccountError, Digest, HybridPublic, HybridSecret, HybridSignature,
+    AccountError, Digest, HybridPublic, HybridSignature,
     crypto::statement,
     random,
     registry::{Checkpoint, Ledger},
@@ -57,6 +59,7 @@ pub struct Request {
     nonce: Digest,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Request {
     pub fn account(&self) -> Digest {
         self.account
@@ -77,6 +80,7 @@ pub struct Proof {
     signature: HybridSignature,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Proof {
     /// Called only by the independent service after loading its durable head.
     pub fn issue(
