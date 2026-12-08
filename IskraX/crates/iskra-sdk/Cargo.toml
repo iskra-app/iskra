@@ -10,7 +10,6 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 iskra-x-core = { path = "../iskra-core" }
-rusqlite = { version = "=0.41.1", features = ["bundled-sqlcipher-vendored-openssl"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -22,6 +21,14 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 tungstenite = "=0.28.0"
 ureq = { version = "=3.3.0", default-features = false, features = ["rustls"] }
 nostr = { git = "https://github.com/nostrdevkit/nostr", rev = "4904ffb85f60178375a1dda659a61793f36f03b8", default-features = false, features = ["std", "os-rng"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+# The Apple SDK uses the SQLCipher CommonCrypto provider when OpenSSL paths
+# are unset. Cross-platform TLS continues to use Rustls.
+rusqlite = { version = "=0.41.1", features = ["bundled-sqlcipher"] }
+
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+rusqlite = { version = "=0.41.1", features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [dev-dependencies]
 tempfile = "3"
