@@ -162,6 +162,21 @@ impl Manifest {
         Ok(self.addresses())
     }
 
+    pub fn plaintext_len(&self) -> u64 {
+        self.context.size
+    }
+
+    pub fn validate_context(&self, profile: Profile, group: Digest) -> Result<(), AttachmentError> {
+        let count = self.context.count()?;
+        if profile != Profile::Native
+            || self.context.group != group
+            || self.chunks.len() != count as usize
+        {
+            return Err(AttachmentError::Format);
+        }
+        Ok(())
+    }
+
     pub fn ciphertext_len(&self, index: usize) -> Result<usize, AttachmentError> {
         let index = u32::try_from(index).map_err(|_| AttachmentError::Format)?;
         let (length, _) = self.context.length(index)?;
@@ -191,13 +206,7 @@ impl Manifest {
         store: &impl ChunkStore,
         buffer: &mut Vec<u8>,
     ) -> Result<(), AttachmentError> {
-        let count = self.context.count()?;
-        if profile != Profile::Native
-            || self.context.group != group
-            || self.chunks.len() != count as usize
-        {
-            return Err(AttachmentError::Format);
-        }
+        self.validate_context(profile, group)?;
         let (length, last) = self.context.length(index)?;
         let address = &self.chunks[index as usize];
         buffer.clear();

@@ -1,6 +1,7 @@
 //! Durable test-session SDK. Network protocol and account provisioning live above this contract.
 
 mod api;
+mod attachment_api;
 #[path = "native_group_workspace.rs"]
 pub mod group_workspace;
 mod group_workspace_api;
