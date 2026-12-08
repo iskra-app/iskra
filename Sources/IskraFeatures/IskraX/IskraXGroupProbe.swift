@@ -18,8 +18,9 @@ public enum IskraXGroupProbe {
                 let verifyDrafts = CommandLine.arguments.contains("--verify-native-group-drafts")
                 let verifyRoster = CommandLine.arguments.contains("--verify-native-group-roster")
                 let verifyOrganization = CommandLine.arguments.contains("--verify-native-group-organization")
+                let verifyDirectPolicy = CommandLine.arguments.contains("--verify-native-direct-policy")
                 try await run(verifyDelivery: verifyDelivery, verifyActions: verifyActions, verifyDrafts: verifyDrafts,
-                              verifyRoster: verifyRoster, verifyOrganization: verifyOrganization)
+                              verifyRoster: verifyRoster, verifyOrganization: verifyOrganization, verifyDirectPolicy: verifyDirectPolicy)
                 FileHandle.standardOutput.write(Data("Iskra X native groups: queued text, reopen and group database erasure verified\n".utf8))
                 if verifyDelivery {
                     FileHandle.standardOutput.write(Data("Iskra X native groups: missing relay kept queued text unchanged\n".utf8))
@@ -35,6 +36,9 @@ public enum IskraXGroupProbe {
                 }
                 if verifyOrganization {
                     FileHandle.standardOutput.write(Data("Iskra X native groups: archive, ordered pins, unread, folders and verified saved/read references persisted\n".utf8))
+                }
+                if verifyDirectPolicy {
+                    FileHandle.standardOutput.write(Data("Iskra X native direct: unverified peer refused; group receipt and block refused\n".utf8))
                 }
                 if CommandLine.arguments.contains("--verify-emergency-pin") {
                     try await IskraXAccountsWire.probeEmergency()
@@ -55,7 +59,7 @@ public enum IskraXGroupProbe {
     }
 
     private static func run(verifyDelivery: Bool, verifyActions: Bool, verifyDrafts: Bool, verifyRoster: Bool,
-                            verifyOrganization: Bool) async throws {
+                            verifyOrganization: Bool, verifyDirectPolicy: Bool) async throws {
         typealias Wire = IskraXGroupWire
         let client = try IskraXAccountClient()
         let probeID = UUID()
@@ -83,6 +87,10 @@ public enum IskraXGroupProbe {
                                                  text: text), via: client)
             guard let line = sent.messages?.first(where: { $0.outgoing && $0.text == text }),
                   line.status == .queued, line.timestampMs != nil else { throw Wire.Failure.invalid }
+            if verifyDirectPolicy {
+                guard initial.capabilities?.contains("native_direct") == true, room.direct == nil else { throw Wire.Failure.invalid }
+                try await checkDirectPolicy(group: room, message: line.id, via: client)
+            }
             if verifyDelivery {
                 guard initial.capabilities?.contains("group_delivery") == true else { throw Wire.Failure.invalid }
                 let attempt = try await Wire.send(.init(command: "sync", room: room.id), via: client)
@@ -132,6 +140,25 @@ public enum IskraXGroupProbe {
             await client.close()
             try? await client.removeProbeData(probeID)
             throw error
+        }
+    }
+
+    private static func checkDirectPolicy(group: IskraXGroupWire.Room, message: String, via client: IskraXAccountClient) async throws {
+        typealias Wire = IskraXGroupWire
+        let attempts: [Wire.Request] = [
+            .init(command: "create_direct", name: "Unknown synthetic peer", account: String(repeating: "d", count: 64)),
+            .init(command: "send_read_receipt", room: group.id, nonce: try IskraXNativeConversationClient.nonce(), eventId: message),
+            .init(command: "block_direct_contact", room: group.id, blocked: true),
+        ]
+        for request in attempts {
+            do {
+                _ = try await Wire.send(request, via: client)
+                throw Wire.Failure.invalid
+            } catch Wire.Failure.rejected {}
+        }
+        let after = try await IskraXGroupPresentation.read(room: group.id, via: client)
+        guard after.room == group, after.canCompose, after.lines.contains(where: { $0.id == message && $0.status == .queued }) else {
+            throw Wire.Failure.invalid
         }
     }
 

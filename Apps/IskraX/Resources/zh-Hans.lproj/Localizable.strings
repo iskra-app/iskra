@@ -6,6 +6,7 @@
 "lock.reason" = "解锁 Iskra";
 "lock.title" = "Iskra 已锁定";
 "lock.unlock" = "解锁";
+"message.delivery.read" = "已读";
 "message.delivery.sending" = "正在发送";
 "message.delivery.sent" = "已发送";
 "message.edited" = "已编辑";

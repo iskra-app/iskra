@@ -68,12 +68,13 @@ struct RoomTitle: View {
 
 enum DeliveryStatus {
     enum Failure { case server }
-    case sending, sent, failed(Failure)
+    case sending, sent, read, failed(Failure)
 
     var symbol: String {
         switch self {
         case .sending: "clock"
         case .sent: "checkmark"
+        case .read: "eye.fill"
         case .failed: "exclamationmark.circle"
         }
     }
@@ -82,6 +83,7 @@ enum DeliveryStatus {
         switch self {
         case .sending: Strings.Delivery.sending
         case .sent: Strings.Delivery.sent
+        case .read: Strings.Delivery.read
         case .failed: Strings.Room.sendFailedTitle
         }
     }
@@ -124,6 +126,7 @@ struct Message: Identifiable {
     let isEdited: Bool
     var replyTo: ReplyPreview? = nil
     let reactions: [MessageReaction]
+    var carriesReadMark = false
 }
 
 enum ComposerContext {
@@ -152,6 +155,7 @@ struct IskraXTextMessageRow: View {
     var onReaction: ((String?) -> Void)?
     var favorite: (title: LocalizedStringResource, isSaved: Bool, toggle: () -> Void)?
     var readHere: (title: LocalizedStringResource, mark: () -> Void)?
+    var readReceipt: (title: LocalizedStringResource, send: () -> Void)?
 
     var body: some View {
         HStack(alignment: .bottom, spacing: Theme.Spacing.close) {
@@ -220,6 +224,11 @@ struct IskraXTextMessageRow: View {
                 Label { Text(readHere.title) } icon: { Image(systemName: "bookmark") }
             }
         }
+        if let readReceipt {
+            Button(action: readReceipt.send) {
+                Label { Text(readReceipt.title) } icon: { Image(systemName: "eye") }
+            }
+        }
         if let onDelete {
             Button(role: .destructive, action: onDelete) {
                 Label { Text(Strings.MessageMenu.delete) } icon: { Image(systemName: "trash") }
@@ -231,12 +240,17 @@ struct IskraXTextMessageRow: View {
         HStack(spacing: Theme.Spacing.tight) {
             Text(message.timestamp, format: .dateTime.hour().minute())
             if message.isEdited { Text(Strings.MessageMenu.edited) }
-            if let delivery = message.delivery {
+            if let delivery = message.delivery, showsDelivery {
                 Image(systemName: delivery.symbol).accessibilityLabel(Text(delivery.label))
             }
         }
         .font(.caption2)
         .foregroundStyle(.secondary)
+    }
+
+    private var showsDelivery: Bool {
+        if case .read = message.delivery { return message.carriesReadMark }
+        return true
     }
 
     private var reactionLabels: some View {

@@ -51,6 +51,7 @@ enum Strings {
     enum Delivery {
         static let sending = LocalizedStringResource("message.delivery.sending")
         static let sent = LocalizedStringResource("message.delivery.sent")
+        static let read = LocalizedStringResource("message.delivery.read")
     }
 
     enum MessageMenu {

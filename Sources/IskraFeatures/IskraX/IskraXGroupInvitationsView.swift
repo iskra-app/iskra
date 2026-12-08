@@ -233,7 +233,10 @@ struct IskraXGroupInvitationsView: View {
             let snapshot = try await Wire.send(.init(command: "accept_invite", name: title, id: prepared.id,
                                                      eventId: invitation.id, contacts: roster), via: account)
             guard let room = snapshot.room, room.id == invitation.room, room.status == .active,
-                  snapshot.rooms?.contains(room) == true else { throw Wire.Failure.invalid }
+                  snapshot.rooms?.contains(room) == true,
+                  room.direct.map({ $0.hasPeer && !$0.blocked && $0.peer == sender.account }) != false else {
+                throw Wire.Failure.invalid
+            }
             self.prepared = nil
             self.selected = nil
             offers = []
@@ -257,7 +260,9 @@ struct IskraXGroupInviteContactView: View {
     typealias Wire = IskraXGroupWire
 
     let account: IskraXAccountClient
-    let room: Wire.Room
+    let room: Wire.Room?
+    var startsDirect = false
+    var onOpenDirect: ((Wire.Room) -> Void)?
     let onInvite: (Wire.Room, Wire.SyncReport) -> Void
 
     @State private var contacts: [Wire.Contact] = []
@@ -265,13 +270,23 @@ struct IskraXGroupInviteContactView: View {
     @State private var invited: Set<String> = []
     @State private var report: Wire.SyncReport?
     @State private var waitingContact: Wire.Contact?
+    @State private var directRoom: Wire.Room?
     @State private var loaded = false
     @State private var busy = false
     @State private var failed = false
 
+    private var target: Wire.Room? { directRoom ?? room }
+    private var isDirect: Bool { startsDirect || target?.direct != nil }
+    private var availableContacts: [Wire.Contact] {
+        guard isDirect else { return contacts }
+        return contacts.filter { contact in
+            contact.device != nil && (target?.direct.map { $0.peer == contact.account } ?? true)
+        }
+    }
+
     var body: some View {
         List {
-            ForEach(contacts) { contact in
+            ForEach(availableContacts) { contact in
                 Button { selected = contact } label: {
                     IskraXGroupContactLabel(contact: contact)
                 }
@@ -280,7 +295,7 @@ struct IskraXGroupInviteContactView: View {
             if let report {
                 switch report.status {
                 case .synchronized:
-                    Label(IskraXGroupStrings.text("Invitation synchronized"), systemImage: "checkmark")
+                    Label(IskraXGroupStrings.text(isDirect ? "Chat invitation sent" : "Invitation synchronized"), systemImage: "checkmark")
                 case .waitingForRelay:
                     Label(IskraXGroupStrings.text("Invitation queued"), systemImage: "clock")
                     if let waitingContact {
@@ -291,22 +306,26 @@ struct IskraXGroupInviteContactView: View {
                     Text(report.heading).foregroundStyle(.secondary)
                 }
             }
+            if let target, target.direct?.hasPeer == true, target.direct?.blocked == false, let onOpenDirect {
+                Button(IskraXGroupStrings.text("Open direct chat")) { onOpenDirect(target) }
+                    .disabled(busy)
+            }
         }
         .listStyle(.plain)
-        .navigationTitle(IskraXGroupStrings.text("Invite a verified contact"))
+        .navigationTitle(IskraXGroupStrings.text(isDirect ? "Invite a verified device" : "Invite a verified contact"))
         .overlay {
             if busy && !loaded {
                 ProgressView()
-            } else if loaded && contacts.isEmpty {
+            } else if loaded && availableContacts.isEmpty {
                 ContentUnavailableView(IskraXGroupStrings.text("Trusted contacts"), systemImage: "person.badge.key",
                                        description: Text(IskraXGroupStrings.text("Verify a contact in group delivery settings first.")))
             }
         }
         .task { await load() }
-        .confirmationDialog(IskraXGroupStrings.text("Invite this contact to the group?"),
+        .confirmationDialog(IskraXGroupStrings.text(isDirect ? "Invite this device to a direct chat?" : "Invite this contact to the group?"),
                             isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }),
                             titleVisibility: .visible, presenting: selected) { contact in
-            Button(IskraXGroupStrings.text("Send group invitation")) {
+            Button(IskraXGroupStrings.text(isDirect ? "Send chat invitation" : "Send group invitation")) {
                 selected = nil
                 Task { await send(to: contact) }
             }
@@ -330,12 +349,27 @@ struct IskraXGroupInviteContactView: View {
     }
 
     private func send(to contact: Wire.Contact) async {
-        guard contacts.contains(contact), !invited.contains(contact.id) else { return }
+        guard availableContacts.contains(contact), !invited.contains(contact.id), target?.direct?.blocked != true else { return }
         await run {
+            let room: Wire.Room
+            if let target {
+                room = target
+            } else {
+                guard startsDirect else { throw Wire.Failure.invalid }
+                let name = contact.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let title = !name.isEmpty && name.utf8.count <= 128 ? name : String(contact.account.prefix(12))
+                let created = try await Wire.send(.init(command: "create_direct", name: title, account: contact.account), via: account)
+                guard let chat = created.room, chat.status == .active, chat.direct?.peer == contact.account,
+                      chat.direct?.blocked == false, created.rooms?.contains(chat) == true else { throw Wire.Failure.invalid }
+                room = chat
+                directRoom = chat
+            }
             let snapshot = try await Wire.send(.init(command: "invite_contact", room: room.id, account: contact.account,
                                                      device: contact.device), via: account)
             guard let updated = snapshot.room, updated.id == room.id, updated.status == .active,
-                  snapshot.rooms?.contains(updated) != false, let report = snapshot.sync else { throw Wire.Failure.invalid }
+                  snapshot.rooms?.contains(updated) != false, let report = snapshot.sync,
+                  updated.direct?.peer == room.direct?.peer else { throw Wire.Failure.invalid }
+            if isDirect { directRoom = updated }
             if report.status == .synchronized { invited.insert(contact.id) }
             waitingContact = report.status == .waitingForRelay ? contact : nil
             self.report = report

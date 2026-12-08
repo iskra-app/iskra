@@ -6,6 +6,7 @@
 "lock.reason" = "Déverrouiller Iskra";
 "lock.title" = "Iskra est verrouillée";
 "lock.unlock" = "Déverrouiller";
+"message.delivery.read" = "Lu";
 "message.delivery.sending" = "Envoi en cours";
 "message.delivery.sent" = "Envoyé";
 "message.edited" = "modifié";

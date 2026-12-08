@@ -17,11 +17,23 @@ enum IskraXGroupWire {
         let epoch: UInt64
         let status: Status
         let memberCount: Int
+        let direct: Direct?
+
+        var needsDirectInvitation: Bool { status == .active && direct.map { !$0.hasPeer && !$0.blocked } == true }
+    }
+
+    struct Direct: Decodable, Hashable {
+        let peer: String
+        let receipts: Bool
+        let blocked: Bool
+        let peerMember: Bool?
+
+        var hasPeer: Bool { peerMember == true }
     }
 
     struct Line: Decodable, Identifiable {
         typealias Reaction = IskraXNativeConversationClient.Snapshot.Line.Reaction
-        enum Status: String, Decodable { case queued, sent, failed }
+        enum Status: String, Decodable { case queued, sent, read, failed }
 
         let id: String
         let text: String?
@@ -41,13 +53,14 @@ enum IskraXGroupWire {
             reactions.contains { $0.selected && $0.emoji.utf8.elementsEqual(emoji.utf8) }
         }
 
-        func message(quoted: Line?) -> Message? {
+        func message(quoted: Line?, disclosesRead: Bool = false, carriesReadMark: Bool = false) -> Message? {
             guard let timestampMs else { return nil }
             let delivery: DeliveryStatus?
             if outgoing && !deleted {
                 delivery = switch status {
                 case .queued: .sending
                 case .sent: .sent
+                case .read: disclosesRead ? .read : .sent
                 case .failed: .failed(.server)
                 case nil: nil
                 }
@@ -64,7 +77,8 @@ enum IskraXGroupWire {
                            senderID: senderId, senderName: displayName, senderAvatarURL: nil, isOwn: outgoing,
                            timestamp: Date(timeIntervalSince1970: Double(timestampMs) / 1_000), delivery: delivery,
                            isEdited: edited && !deleted, replyTo: deleted ? nil : preview, reactions: deleted ? [] :
-                            reactions.map { MessageReaction(key: $0.emoji, count: $0.count, isMine: $0.selected) })
+                            reactions.map { MessageReaction(key: $0.emoji, count: $0.count, isMine: $0.selected) },
+                           carriesReadMark: carriesReadMark)
         }
     }
 
@@ -274,6 +288,8 @@ enum IskraXGroupWire {
         var account: String?
         var device: String?
         var contacts: [InviteContact]?
+        var enabled: Bool?
+        var blocked: Bool?
     }
 
     static func send(_ request: Request, via client: IskraXAccountClient) async throws -> Snapshot {
@@ -315,7 +331,22 @@ struct IskraXGroupPresentation {
     let lines: [Wire.Line]
     var capabilities: Set<String> = []
 
-    var canCompose: Bool { room.status == .active }
+    var canCompose: Bool {
+        room.status == .active && (room.direct.map { $0.hasPeer && !$0.blocked } ?? true)
+    }
+
+    var disclosesRead: Bool {
+        canCompose && capabilities.contains("native_direct") && room.direct?.receipts == true
+    }
+
+    func canSendReadReceipt(for line: Wire.Line) -> Bool {
+        disclosesRead && !line.outgoing && !line.deleted && line.text != nil && line.senderId == room.direct?.peer
+    }
+
+    var lastReadReceipt: String? {
+        guard disclosesRead else { return nil }
+        return lines.last { $0.outgoing && $0.status == .read && !$0.deleted && $0.text != nil }?.id
+    }
 
     var canChangeMessages: Bool { canCompose && capabilities.contains("group_message_actions") }
 
@@ -334,7 +365,11 @@ struct IskraXGroupPresentation {
     var deliveryNotice: String {
         switch room.status {
         case .active:
-            if capabilities.contains("group_delivery") {
+            if room.direct?.blocked == true {
+                IskraXGroupStrings.text("Contact blocked. Sending and synchronization are paused.")
+            } else if room.needsDirectInvitation {
+                IskraXGroupStrings.text("Invite a verified device to start this chat.")
+            } else if capabilities.contains("group_delivery") {
                 IskraXGroupStrings.text("Queued messages are sent during synchronization.")
             } else {
                 IskraXGroupStrings.text("Messages stay queued until group delivery is available.")
@@ -358,6 +393,11 @@ struct IskraXGroupPresentation {
 struct IskraXGroupWorkspaceView: View {
     typealias Wire = IskraXGroupWire
 
+    private struct DirectSetup: Identifiable {
+        let room: Wire.Room?
+        var id: String { room?.id ?? "new-direct" }
+    }
+
     let account: IskraXAccountClient
     @State private var drafts: IskraXGroupDrafts
     @State private var organization: IskraXGroupOrganization
@@ -368,6 +408,8 @@ struct IskraXGroupWorkspaceView: View {
     @State private var archived = false
     @State private var folder: String?
     @State private var organizationPage: IskraXGroupOrganizationPage?
+    @State private var directSetup: DirectSetup?
+    @State private var directToOpen: Wire.Room?
     @State private var opened = false
     @State private var busy = false
     @State private var failed = false
@@ -388,14 +430,14 @@ struct IskraXGroupWorkspaceView: View {
             if archived || organization.settings?.archivedRooms.isEmpty == false { archiveEntry }
             if !archived, organization.shared, let settings = organization.settings, !settings.folders.isEmpty {
                 Picker(IskraXGroupStrings.text("Folders"), selection: $folder) {
-                    Text(IskraXGroupStrings.text("All groups")).tag(String?.none)
+                    Text(IskraXGroupStrings.text(supportsDirect ? "All chats" : "All groups")).tag(String?.none)
                     ForEach(settings.folders) { folder in Text(folder.name).tag(Optional(folder.id)) }
                 }
             }
             ForEach(visibleRooms) { room in roomRow(room) }
         }
         .listStyle(.plain)
-        .navigationTitle(IskraXGroupStrings.text(archived ? "Archive" : "Native groups"))
+        .navigationTitle(IskraXGroupStrings.text(archived ? "Archive" : (supportsDirect ? "Native chats" : "Native groups")))
         .navigationDestination(item: $selected) { room in
             IskraXGroupConversation(account: account, room: room, drafts: drafts, organization: organization, focus: favoriteFocus) {
                 rooms.removeAll { $0.id == room.id }
@@ -418,14 +460,7 @@ struct IskraXGroupWorkspaceView: View {
                 }
             }
             ToolbarItem(placement: .primaryAction) {
-                Button {
-                    name = ""
-                    showingCreate = true
-                } label: {
-                    Image(systemName: "person.2.badge.plus")
-                        .accessibilityLabel(IskraXGroupStrings.text("New native group"))
-                }
-                .disabled(!opened || busy)
+                newChatButton.disabled(!opened || busy)
             }
         }
         .overlay {
@@ -448,6 +483,23 @@ struct IskraXGroupWorkspaceView: View {
         .pageSheet(item: $organizationPage, onDismiss: { Task { await refreshOrganization() } }) { page in
             IskraXGroupOrganizationView(page: page, organization: organization, rooms: rooms, openFavorite: openFavorite)
         }
+        .pageSheet(item: $directSetup, onDismiss: finishDirectSetup) { setup in
+            NavigationStack {
+                IskraXGroupInviteContactView(account: account, room: setup.room, startsDirect: true,
+                                             onOpenDirect: { room in
+                    directToOpen = room
+                    directSetup = nil
+                }, onInvite: { room, _ in
+                    if let index = rooms.firstIndex(where: { $0.id == room.id }) { rooms[index] = room }
+                    else { rooms.insert(room, at: 0) }
+                })
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(String(app: Strings.Folders.done)) { directSetup = nil }
+                    }
+                }
+            }
+        }
         .alert(IskraXGroupStrings.text("New native group"), isPresented: $showingCreate) {
             TextField(IskraXClassicStrings.text("Chat name"), text: $name)
             Button(String(app: Strings.Folders.add)) { Task { await create() } }
@@ -466,13 +518,52 @@ struct IskraXGroupWorkspaceView: View {
         }
     }
 
+    private var supportsDirect: Bool { capabilities.contains("native_direct") }
+
+    @ViewBuilder private var newChatButton: some View {
+        if supportsDirect {
+            Menu {
+                Button { directSetup = DirectSetup(room: nil) } label: {
+                    Label(IskraXGroupStrings.text("New direct chat"), systemImage: "person")
+                }
+                Button(action: startGroup) {
+                    Label(IskraXGroupStrings.text("New native group"), systemImage: "person.2.badge.plus")
+                }
+            } label: {
+                Image(systemName: "person.2.badge.plus").accessibilityLabel(IskraXGroupStrings.text("New chat"))
+            }
+        } else {
+            Button(action: startGroup) {
+                Image(systemName: "person.2.badge.plus").accessibilityLabel(IskraXGroupStrings.text("New native group"))
+            }
+        }
+    }
+
+    private func startGroup() {
+        name = ""
+        showingCreate = true
+    }
+
+    private func finishDirectSetup() {
+        if let room = directToOpen, room.direct?.hasPeer == true, room.direct?.blocked == false {
+            archived = organization.settings?.archivedRooms.contains(room.id) == true
+            folder = nil
+            favoriteFocus = nil
+            selected = room
+        } else {
+            Task { await load() }
+        }
+        directToOpen = nil
+    }
+
     private var visibleRooms: [Wire.Room] {
         organization.settings?.visibleRooms(rooms, archived: archived, folder: archived ? nil : folder) ?? (archived ? [] : rooms)
     }
 
     private var archiveEntry: some View {
         Button { archived.toggle() } label: {
-            Label(IskraXGroupStrings.text(archived ? "All groups" : "Archive"), systemImage: archived ? "chevron.backward" : "archivebox")
+            Label(IskraXGroupStrings.text(archived ? (supportsDirect ? "All chats" : "All groups") : "Archive"),
+                  systemImage: archived ? "chevron.backward" : "archivebox")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -501,11 +592,23 @@ struct IskraXGroupWorkspaceView: View {
         let pinned = settings?.pinnedRooms.contains(room.id) == true
         let unread = settings?.unreadRooms.contains(room.id) == true
         return Button {
+            if room.needsDirectInvitation {
+                directSetup = DirectSetup(room: room)
+                return
+            }
             favoriteFocus = nil
             selected = room
         } label: {
             HStack(spacing: Theme.Spacing.close) {
-                RoomRow(room: RoomSummary(id: room.id, name: room.name, kind: .group, privacy: .protected))
+                RoomRow(room: RoomSummary(id: room.id, name: room.name, kind: room.direct == nil ? .group : .direct, privacy: .protected))
+                if room.needsDirectInvitation {
+                    Image(systemName: "person.badge.plus").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityLabel(IskraXGroupStrings.text("Invite a verified device"))
+                }
+                if room.direct?.blocked == true {
+                    Image(systemName: "person.crop.circle.badge.xmark").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityLabel(IskraXGroupStrings.text("Contact blocked"))
+                }
                 if pinned {
                     Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary)
                         .accessibilityLabel(IskraXGroupStrings.text("Pinned group"))
@@ -562,7 +665,7 @@ struct IskraXGroupWorkspaceView: View {
     }
 
     private func openFavorite(_ favorite: IskraXGroupOrganization.Settings.Favorite) {
-        guard let room = rooms.first(where: { $0.id == favorite.room && $0.status == .active }),
+        guard let room = rooms.first(where: { $0.id == favorite.room && $0.status == .active && !$0.needsDirectInvitation }),
               organization.settings?.includes(favorite.message, in: room.id) == true else { return }
         Task {
             do {
@@ -672,6 +775,8 @@ struct IskraXGroupConversation: View {
     @State private var showingInfo = false
     @State private var showingDeliverySettings = false
     @State private var syncReport: Wire.SyncReport?
+    @State private var receiptAttempt: (id: String, nonce: String)?
+    @State private var queuedReceipts: Set<String> = []
 
     init(account: IskraXAccountClient, room: Wire.Room, drafts: IskraXGroupDrafts,
          organization: IskraXGroupOrganization? = nil, focus: String? = nil, onEnableSettings: @escaping () -> Void) {
@@ -695,16 +800,19 @@ struct IskraXGroupConversation: View {
     var body: some View {
         let byID = Dictionary(lines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let lastRead = organization.settings?.readAnchor(in: room.id, messages: lines)
+        let lastReceipt = presentation?.lastReadReceipt
         ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(lines) { line in
-                        if let message = line.message(quoted: line.replyTo.flatMap { byID[$0] }) {
+                        if let message = line.message(quoted: line.replyTo.flatMap { byID[$0] },
+                                                      disclosesRead: presentation?.disclosesRead == true,
+                                                      carriesReadMark: lastReceipt == line.id) {
                             #if ISKRA_X_STANDALONE
                             standaloneRow(message, line: line, scroll: scroll)
                                 .id(line.id)
                             #else
-                            MessageRow(message: message, isOneToOne: false,
+                            MessageRow(message: message, isOneToOne: room.direct != nil,
                                        handlers: MessageHandlers(onReply: { replyingTo = line.id }, favorite: favoriteAction(line), onOpenReply: { id in
                                 withAnimation(.smooth) { scroll.scrollTo(id, anchor: .center) }
                             }, supportedActions: [], allowsReply: presentation?.canCompose == true, allowsRetry: false))
@@ -777,7 +885,9 @@ struct IskraXGroupConversation: View {
             }
             ToolbarItem(placement: .principal) {
                 RoomTitle(name: presentation?.room.name ?? room.name, privacy: .protected,
-                          subtitle: IskraXGroupStrings.text("Native Iskra X profile")) { showingInfo = true }
+                          subtitle: IskraXGroupStrings.text(room.direct == nil ? "Native Iskra X profile" : "Native direct chat")) {
+                    showingInfo = true
+                }
                     .disabled(presentation == nil)
             }
         }
@@ -791,6 +901,9 @@ struct IskraXGroupConversation: View {
             if pendingChange != nil {
                 Button(String(app: Strings.Room.tryAgain)) { Task { await commitChange() } }
                 Button(String(app: Strings.Folders.cancel), role: .cancel) { pendingChange = nil }
+            } else if let receiptAttempt {
+                Button(String(app: Strings.Room.tryAgain)) { Task { await sendReadReceipt(receiptAttempt.id) } }
+                Button(String(app: Strings.Folders.cancel), role: .cancel) { self.receiptAttempt = nil }
             } else {
                 Button(String(app: Strings.Room.tryAgain)) { Task { await load() } }
             }
@@ -830,6 +943,14 @@ struct IskraXGroupConversation: View {
                 }, onMembershipChange: { room, messages, report in
                     self.presentation = IskraXGroupPresentation(room: room, lines: messages, capabilities: presentation.capabilities)
                     syncReport = report
+                }, onDirectPolicy: { room, messages in
+                    self.presentation = IskraXGroupPresentation(room: room, lines: messages ?? lines,
+                                                               capabilities: presentation.capabilities)
+                    if room.direct?.receipts != true {
+                        receiptAttempt = nil
+                        queuedReceipts = []
+                    }
+                    syncReport = nil
                 }, onEnableSettings: {
                     showingInfo = false
                     onEnableSettings()
@@ -876,6 +997,37 @@ struct IskraXGroupConversation: View {
         })
     }
 
+    private func readReceiptAction(_ line: Wire.Line) -> (title: LocalizedStringResource, send: () -> Void)? {
+        guard !busy, presentation?.canSendReadReceipt(for: line) == true, !queuedReceipts.contains(line.id) else { return nil }
+        return (IskraXGroupStrings.resource("Send read receipt"), {
+            Task { await sendReadReceipt(line.id) }
+        })
+    }
+
+    private func sendReadReceipt(_ id: String) async {
+        guard !busy, let current = presentation, let line = lines.first(where: { $0.id == id }),
+              current.canSendReadReceipt(for: line), !queuedReceipts.contains(id) else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let latest = try await IskraXGroupPresentation.read(room: room.id, via: account)
+            presentation = latest
+            guard let verified = latest.lines.first(where: { $0.id == id }), latest.canSendReadReceipt(for: verified) else {
+                receiptAttempt = nil
+                throw Wire.Failure.rejected
+            }
+            let nonce = try receiptAttempt.flatMap { $0.id == id ? $0.nonce : nil } ?? IskraXNativeConversationClient.nonce()
+            receiptAttempt = (id, nonce)
+            let response = try await Wire.send(.init(command: "send_read_receipt", room: room.id, nonce: nonce, eventId: id), via: account)
+            guard let messages = response.messages else { throw Wire.Failure.invalid }
+            presentation = IskraXGroupPresentation(room: latest.room, lines: messages, capabilities: latest.capabilities)
+            queuedReceipts.insert(id)
+            receiptAttempt = nil
+            syncReport = nil
+        } catch is CancellationError {
+        } catch { failed = true }
+    }
+
     #if ISKRA_X_STANDALONE
     private func standaloneRow(_ message: Message, line: Wire.Line, scroll: ScrollViewProxy) -> some View {
         let canChange = !busy && pendingChange == nil
@@ -883,7 +1035,7 @@ struct IskraXGroupConversation: View {
         let canDelete = canChange && presentation?.canEditOrDelete(line) == true
         let canReact = canChange && presentation?.canReact(to: line) == true
         return IskraXTextMessageRow(
-            message: message, isOneToOne: false,
+            message: message, isOneToOne: room.direct != nil,
             onReply: presentation?.canCompose == true && editing == nil && !line.deleted ? { replyingTo = line.id } : nil,
             onOpenReply: { id in withAnimation(.smooth) { scroll.scrollTo(id, anchor: .center) } },
             onEdit: canEdit ? { beginEdit(line.id) } : nil,
@@ -892,7 +1044,7 @@ struct IskraXGroupConversation: View {
                 showingDelete = true
             } : nil,
             onReaction: canReact ? { key in beginReaction(line.id, key: key) } : nil,
-            favorite: favoriteAction(line), readHere: readHereAction(line)
+            favorite: favoriteAction(line), readHere: readHereAction(line), readReceipt: readReceiptAction(line)
         )
     }
 
@@ -1098,6 +1250,7 @@ private struct IskraXGroupDetails: View {
     let syncReport: IskraXGroupWire.SyncReport?
     let onInvite: (IskraXGroupWire.Room, IskraXGroupWire.SyncReport) -> Void
     let onMembershipChange: (IskraXGroupWire.Room, [IskraXGroupWire.Line], IskraXGroupWire.SyncReport) -> Void
+    let onDirectPolicy: (IskraXGroupWire.Room, [IskraXGroupWire.Line]?) -> Void
     let onEnableSettings: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var mayEnableSettings = false
@@ -1109,7 +1262,8 @@ private struct IskraXGroupDetails: View {
         NavigationStack {
             Form {
                 Section {
-                    Label(IskraXGroupStrings.text("Native Iskra X profile"), systemImage: "lock.shield")
+                    Label(IskraXGroupStrings.text(presentation.room.direct == nil ? "Native Iskra X profile" : "Native direct chat"),
+                          systemImage: "lock.shield")
                     Label { Text(Strings.Room.participants(presentation.room.memberCount)) }
                     icon: { Image(systemName: "person.2") }
                     LabeledContent(IskraXGroupStrings.text("MLS epoch")) {
@@ -1131,6 +1285,10 @@ private struct IskraXGroupDetails: View {
                 } footer: {
                     Text(presentation.deliveryNotice)
                 }
+                if presentation.capabilities.contains("native_direct"), presentation.room.status == .active,
+                   presentation.room.direct != nil {
+                    IskraXDirectSettingsSection(account: account, room: presentation.room, updated: onDirectPolicy)
+                }
                 if presentation.canCompose, presentation.capabilities.contains("group_membership_controls") {
                     IskraXGroupRosterSection(account: account, room: presentation.room, updated: onMembershipChange)
                 }
@@ -1144,7 +1302,8 @@ private struct IskraXGroupDetails: View {
                         NavigationLink {
                             IskraXGroupInviteContactView(account: account, room: presentation.room, onInvite: onInvite)
                         } label: {
-                            Label(IskraXGroupStrings.text("Invite a verified contact"), systemImage: "person.badge.plus")
+                            Label(IskraXGroupStrings.text(presentation.room.direct == nil ? "Invite a verified contact" : "Invite a verified device"),
+                                  systemImage: "person.badge.plus")
                         }
                     }
                 }
@@ -1164,7 +1323,8 @@ private struct IskraXGroupDetails: View {
             }
         }
         .task {
-            guard presentation.canCompose, presentation.lines.isEmpty, presentation.capabilities.contains("group_shared_drafts"),
+            guard presentation.canCompose, presentation.room.direct == nil, presentation.lines.isEmpty,
+                  presentation.capabilities.contains("group_shared_drafts"),
                   let state = try? await IskraXGroupWire.send(.init(command: "settings_sync_status"), via: account) else { return }
             mayEnableSettings = state.settingsRoom == nil
         }
@@ -1188,6 +1348,68 @@ private struct IskraXGroupDetails: View {
             guard result.settingsRoom == presentation.room.id else { throw IskraXGroupWire.Failure.invalid }
             onEnableSettings()
         } catch { settingsFailed = true }
+    }
+}
+
+private struct IskraXDirectSettingsSection: View {
+    typealias Wire = IskraXGroupWire
+
+    let account: IskraXAccountClient
+    let room: Wire.Room
+    let updated: (Wire.Room, [Wire.Line]?) -> Void
+    @State private var policy: Wire.Direct?
+    @State private var busy = false
+    @State private var confirmingBlock = false
+    @State private var failed = false
+
+    var body: some View {
+        if let direct = policy ?? room.direct {
+            Section {
+                LabeledContent(IskraXGroupStrings.text("Account fingerprint")) {
+                    Text(String(direct.peer.prefix(12))).font(.caption.monospaced()).accessibilityLabel(direct.peer)
+                }
+                Toggle(IskraXGroupStrings.text("Allow read receipts"), isOn: Binding(get: { direct.receipts }, set: { enabled in
+                    Task { await change(.init(command: "set_direct_receipts", room: room.id, enabled: enabled)) }
+                }))
+                .disabled(direct.blocked || !direct.hasPeer)
+                Button(IskraXGroupStrings.text(direct.blocked ? "Unblock contact" : "Block contact"),
+                       role: direct.blocked ? nil : .destructive) {
+                    if direct.blocked { Task { await change(.init(command: "block_direct_contact", room: room.id, blocked: false)) } }
+                    else { confirmingBlock = true }
+                }
+            } footer: {
+                Text(IskraXGroupStrings.text("Choose when to send an encrypted read receipt from a message menu."))
+            }
+            .disabled(busy)
+            .confirmationDialog(IskraXGroupStrings.text("Block this contact?"), isPresented: $confirmingBlock, titleVisibility: .visible) {
+                Button(IskraXGroupStrings.text("Block contact"), role: .destructive) {
+                    Task { await change(.init(command: "block_direct_contact", room: room.id, blocked: true)) }
+                }
+                Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+            } message: {
+                Text(IskraXGroupStrings.text("Sending and synchronization will pause for this chat."))
+            }
+            .alert(String(app: Strings.Problem.title), isPresented: $failed) {
+                Button(String(app: Strings.Problem.ok), role: .cancel) {}
+            }
+        }
+    }
+
+    private func change(_ request: Wire.Request) async {
+        guard !busy, let current = policy ?? room.direct else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await Wire.send(request, via: account)
+            guard let updatedRoom = result.room, updatedRoom.id == room.id, let next = updatedRoom.direct,
+                  next.peer == current.peer, request.enabled.map({ $0 == next.receipts }) != false,
+                  request.blocked.map({ $0 == next.blocked }) != false else { throw Wire.Failure.invalid }
+            policy = next
+            updated(updatedRoom, nil)
+            let timeline = try await Wire.send(.init(command: "timeline", room: room.id), via: account)
+            updated(updatedRoom, timeline.messages)
+        } catch is CancellationError {
+        } catch { failed = true }
     }
 }
 

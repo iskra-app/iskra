@@ -130,5 +130,52 @@ struct IskraXGroupWireTests {
         #expect(!roster.mayRemove(.init(account: account, device: account, local: false, owner: true)))
         #expect(throws: (any Error).self) { try Wire.Roster(Wire.decode(payload(canRemove: false))) }
     }
+
+    @Test("Direct chat requires a verified peer and read receipt permission without changing group composition")
+    func directPolicy() throws {
+        typealias Wire = IskraXGroupWire
+        let payload = Data("""
+        {"version":1,"data":{"rooms":[
+          {"id":"a","name":"Group","profile":"native","epoch":1,"status":"active","member_count":2},
+          {"id":"b","name":"Pending direct","profile":"native","epoch":0,"status":"active","member_count":1,
+           "direct":{"peer":"peer","receipts":false,"blocked":false,"peer_member":false}},
+          {"id":"c","name":"Blocked direct","profile":"native","epoch":1,"status":"active","member_count":2,
+           "direct":{"peer":"peer","receipts":false,"blocked":true,"peer_member":true}},
+          {"id":"d","name":"Active direct","profile":"native","epoch":1,"status":"active","member_count":2,
+           "direct":{"peer":"peer","receipts":true,"blocked":false,"peer_member":true}},
+          {"id":"e","name":"Older bridge","profile":"native","epoch":0,"status":"active","member_count":1,
+           "direct":{"peer":"peer","receipts":false,"blocked":false}}],
+         "messages":[
+          {"id":"1","text":"Peer","sender_id":"peer","timestamp_ms":1000,"outgoing":false,"edited":false,"deleted":false,"reactions":[]},
+          {"id":"2","text":"Own","sender_id":"own","timestamp_ms":2000,"outgoing":true,"edited":false,"deleted":false,"reactions":[],"status":"read"},
+          {"id":"3","sender_id":"peer","timestamp_ms":3000,"outgoing":false,"edited":false,"deleted":true,"reactions":[]},
+          {"id":"4","text":"Another author","sender_id":"another","timestamp_ms":4000,"outgoing":false,"edited":false,"deleted":false,"reactions":[]}]}}
+        """.utf8)
+        let state = try Wire.decode(payload)
+        let lines = try #require(state.messages)
+        let rooms = try #require(state.rooms)
+        let chats = rooms.map { IskraXGroupPresentation(room: $0, lines: lines, capabilities: ["native_direct"]) }
+        #expect(chats.map(\.canCompose) == [true, false, false, true, false])
+        #expect(rooms.map(\.needsDirectInvitation) == [false, true, false, false, true])
+        #expect(chats.map(\.disclosesRead) == [false, false, false, true, false])
+        #expect(lines.map(chats[3].canSendReadReceipt) == [true, false, false, false])
+        #expect(chats[3].lastReadReceipt == "2")
+        #expect(chats[2].lastReadReceipt == nil)
+        #expect(lines[1].message(quoted: nil)?.delivery == .sent)
+        let read = lines[1].message(quoted: nil, disclosesRead: true, carriesReadMark: true)
+        #expect(read?.delivery == .read && read?.carriesReadMark == true)
+    }
+
+    @Test("Direct receipt keeps the target and nonce separate from local read settings")
+    func directReceiptRequest() throws {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let receipt = IskraXGroupWire.Request(command: "send_read_receipt", room: "room", nonce: "stable", eventId: "incoming")
+        let flags = IskraXGroupWire.Request(command: "set_direct_receipts", room: "room", enabled: false)
+        let body = try #require(JSONSerialization.jsonObject(with: encoder.encode(receipt)) as? [String: String])
+        let policy = try #require(JSONSerialization.jsonObject(with: encoder.encode(flags)) as? [String: AnyHashable])
+        #expect(body == ["command": "send_read_receipt", "room": "room", "nonce": "stable", "event_id": "incoming"])
+        #expect(policy == ["command": "set_direct_receipts", "room": "room", "enabled": false])
+    }
 }
 #endif

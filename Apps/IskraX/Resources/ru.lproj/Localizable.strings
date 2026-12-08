@@ -6,6 +6,7 @@
 "lock.reason" = "Разблокировать Iskra";
 "lock.title" = "Iskra заблокирована";
 "lock.unlock" = "Разблокировать";
+"message.delivery.read" = "Прочитано";
 "message.delivery.sending" = "Отправляется";
 "message.delivery.sent" = "Отправлено";
 "message.edited" = "изменено";

@@ -6,6 +6,7 @@
 "lock.reason" = "Iskra のロックを解除";
 "lock.title" = "Iskra はロックされています";
 "lock.unlock" = "ロックを解除";
+"message.delivery.read" = "既読";
 "message.delivery.sending" = "送信中";
 "message.delivery.sent" = "送信済み";
 "message.edited" = "編集済み";

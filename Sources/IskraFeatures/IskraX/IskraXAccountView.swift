@@ -228,7 +228,7 @@ struct IskraXAccountView: View {
                     }
                     if groupsAvailable, selected.active, !selected.quarantined, !selected.conflicted, !selected.needsKeyRefresh {
                         NavigationLink(value: Page.groups) {
-                            Label(IskraXGroupStrings.text("Native groups"), systemImage: "person.2")
+                            Label(IskraXGroupStrings.text("Native chats"), systemImage: "person.2")
                         }
                         .buttonStyle(.glassSecondary)
                         .disabled(!ready)

@@ -6,6 +6,7 @@
 "lock.reason" = "Iskra entsperren";
 "lock.title" = "Iskra ist gesperrt";
 "lock.unlock" = "Entsperren";
+"message.delivery.read" = "Gelesen";
 "message.delivery.sending" = "Wird gesendet";
 "message.delivery.sent" = "Gesendet";
 "message.edited" = "bearbeitet";

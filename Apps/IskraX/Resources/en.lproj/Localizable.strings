@@ -6,6 +6,7 @@
 "lock.reason" = "Unlock Iskra";
 "lock.title" = "Iskra is locked";
 "lock.unlock" = "Unlock";
+"message.delivery.read" = "Read";
 "message.delivery.sending" = "Sending";
 "message.delivery.sent" = "Sent";
 "message.edited" = "edited";
