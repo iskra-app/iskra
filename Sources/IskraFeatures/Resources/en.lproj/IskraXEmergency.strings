@@ -1,0 +1,17 @@
+"Emergency lock" = "Emergency lock";
+"Iskra X is locked" = "Iskra X is locked";
+"Use a recovery kit or link this device again. You can also open a recovery archive for reading." = "Use a recovery kit or link this device again. You can also open a recovery archive for reading.";
+"Erase all local Iskra X accounts and data on this device. Other devices, cloud copies and Matrix accounts are kept." = "Erase all local Iskra X accounts and data on this device. Other devices, cloud copies and Matrix accounts are kept.";
+"Erase local Iskra X data?" = "Erase local Iskra X data?";
+"Erase local data" = "Erase local data";
+"Retry emergency lock" = "Retry emergency lock";
+"Emergency lock could not finish. Retry before using recovery." = "Emergency lock could not finish. Retry before using recovery.";
+"Emergency PIN" = "Emergency PIN";
+"Set emergency PIN" = "Set emergency PIN";
+"Remove emergency PIN" = "Remove emergency PIN";
+"Confirm emergency PIN" = "Confirm emergency PIN";
+"Enter emergency PIN" = "Enter emergency PIN";
+"Incorrect emergency PIN" = "Incorrect emergency PIN";
+"The emergency PINs don't match" = "The emergency PINs don't match";
+"Entering the emergency PIN here erases the local Iskra X data on this device." = "Entering the emergency PIN here erases the local Iskra X data on this device.";
+"Could not set the emergency PIN" = "Could not set the emergency PIN";

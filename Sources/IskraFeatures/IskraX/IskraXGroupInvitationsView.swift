@@ -1,0 +1,375 @@
+#if DEBUG || ISKRA_X_STANDALONE
+#if !ISKRA_X_STANDALONE
+import IskraCore
+#endif
+import IskraDesign
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct IskraXGroupInvitationsView: View {
+    typealias Wire = IskraXGroupWire
+
+    let account: IskraXAccountClient
+    var describing: Wire.Room?
+    @State private var drafts: IskraXGroupDrafts
+
+    @State private var witness = ""
+    @State private var prepared: Wire.PreparedInvite?
+    @State private var offers: [Wire.InviteHint] = []
+    @State private var selected: Wire.InviteHint?
+    @State private var name = ""
+    @State private var joined: Wire.Room?
+    @State private var loaded = false
+    @State private var busy = false
+    @State private var failed = false
+    @State private var importing = false
+    @State private var exporting = false
+    @State private var document: IskraXAccountsDocument?
+    @State private var groupCard: Wire.ContactCard?
+    @State private var trusted: [Wire.Contact] = []
+    @State private var selectedDevices: Set<String> = []
+
+    init(account: IskraXAccountClient, describing: Wire.Room? = nil, drafts: IskraXGroupDrafts? = nil) {
+        self.account = account
+        self.describing = describing
+        _drafts = State(initialValue: drafts ?? IskraXGroupDrafts(account: account))
+    }
+
+    var body: some View {
+        Form {
+            if let groupCard {
+                offerSection(groupCard.descriptor, fingerprint: groupCard.fingerprint)
+            } else if let prepared {
+                offerSection(prepared.descriptor, fingerprint: prepared.fingerprint)
+                incomingSection
+            } else {
+                prepareSection
+            }
+        }
+        .formStyle(.groupedRows)
+        .disabled(busy || !loaded)
+        .overlay { if busy && !loaded { ProgressView() } }
+        .navigationTitle(IskraXGroupStrings.text(describing == nil ? "Group invitations" : "Your group contact descriptor"))
+        .navigationDestination(item: $joined) { room in
+            IskraXGroupConversation(account: account, room: room, drafts: drafts) { joined = nil }
+                .id(room.id)
+        }
+        .task { if !loaded { await restore() } }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json, .data]) { result in
+            if case let .success(url) = result { importWitness(url) }
+        }
+        .fileExporter(isPresented: $exporting, document: document, contentType: .json,
+                      defaultFilename: "iskra-group-contact") { result in
+            if case let .failure(error) = result, (error as NSError).code != NSUserCancelledError { failed = true }
+            document = nil
+        }
+        .alert(String(app: Strings.Problem.title), isPresented: $failed) {
+            Button(String(app: Strings.Problem.ok), role: .cancel) {}
+            if !loaded { Button(String(app: Strings.Room.tryAgain)) { Task { await restore() } } }
+        }
+    }
+
+    private var prepareSection: some View {
+        Section {
+            Button(IskraXGroupStrings.text("Choose witness configuration")) { importing = true }
+            if !witness.isEmpty {
+                Label(IskraXGroupStrings.text("Witness configuration selected"), systemImage: "checkmark.circle")
+            }
+            Button(IskraXGroupStrings.text(describing == nil ? "Prepare group invitation" : "Prepare group contact descriptor")) {
+                Task { await prepare() }
+            }
+                .disabled(witness.isEmpty)
+        } footer: {
+            Text(IskraXGroupStrings.text("Choose your independently trusted witness configuration to prepare a contact descriptor."))
+        }
+    }
+
+    private func offerSection(_ descriptor: String, fingerprint: String) -> some View {
+        Section {
+            Button {
+                document = IskraXAccountsDocument(data: Data(descriptor.utf8))
+                exporting = true
+            } label: {
+                Label(IskraXGroupStrings.text("Export contact descriptor"), systemImage: "square.and.arrow.up")
+            }
+            LabeledContent(IskraXGroupStrings.text("Contact fingerprint")) {
+                Text(fingerprint).monospaced().textSelection(.enabled)
+            }
+        } footer: {
+            Text(IskraXGroupStrings.text(describing == nil
+                                        ? "Share the descriptor with the inviter and compare the fingerprint through a separate trusted channel."
+                                        : "Share this descriptor with the recipient and compare the fingerprint through a separate trusted channel."))
+        }
+    }
+
+    private var incomingSection: some View {
+        Section {
+            Button(IskraXGroupStrings.text("Check for group invitations")) { Task { await check() } }
+            ForEach(offers) { invitation in
+                Button {
+                    if selected?.id != invitation.id { name = ""; selectedDevices = [] }
+                    selected = invitation
+                } label: {
+                    VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+                        Text(IskraXGroupStrings.text("Unverified invitation origin")).font(.subheadline)
+                        Text(invitation.account).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                        LabeledContent(IskraXGroupStrings.text("Group fingerprint")) {
+                            Text(String(invitation.room.prefix(12))).font(.caption.monospaced())
+                                .accessibilityLabel(invitation.room)
+                        }
+                    }
+                }
+            }
+            if let selected {
+                TextField(IskraXGroupStrings.text("Chat name"), text: $name)
+                if let sender = verifiedSender(for: selected) {
+                    additionalDevices(excluding: sender)
+                } else {
+                    Text(IskraXGroupStrings.text("Verify the inviter's group contact descriptor before accepting."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Button(IskraXGroupStrings.text("Accept group invitation")) { Task { await accept(selected) } }
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || verifiedSender(for: selected) == nil)
+            }
+        } footer: {
+            Text(IskraXGroupStrings.text("The inviter and the Welcome are verified when you accept."))
+        }
+    }
+
+    @ViewBuilder
+    private func additionalDevices(excluding sender: Wire.Contact) -> some View {
+        let otherCards = trusted.filter { $0.device != nil && $0.id != sender.id }
+        if !otherCards.isEmpty {
+            DisclosureGroup(IskraXGroupStrings.text("Other verified group devices")) {
+                ForEach(otherCards) { contact in
+                    Toggle(isOn: Binding(get: { selectedDevices.contains(contact.id) }, set: { chosen in
+                        if chosen { _ = selectedDevices.insert(contact.id) } else { selectedDevices.remove(contact.id) }
+                    })) {
+                        IskraXGroupContactLabel(contact: contact)
+                    }
+                    .disabled(selectedDevices.count >= 15 && !selectedDevices.contains(contact.id))
+                }
+            }
+        }
+    }
+
+    private func verifiedSender(for hint: Wire.InviteHint) -> Wire.Contact? {
+        let candidates = trusted.filter { $0.account == hint.account && $0.device != nil }
+        if let device = hint.device { return candidates.first { $0.device == device } }
+        return candidates.count == 1 ? candidates.first : nil
+    }
+
+    private func importWitness(_ url: URL) {
+        do {
+            let bytes = try IskraXAccountsWire.read(url, maxSize: 64 * 1024)
+            guard let text = String(data: bytes, encoding: .utf8), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw Wire.Failure.invalid
+            }
+            witness = text
+        } catch { failed = true }
+    }
+
+    private func restore() async {
+        if describing != nil { loaded = true; return }
+        await run {
+            let snapshot = try await Wire.send(.init(command: "delivery_settings"), via: account)
+            prepared = snapshot.invite
+            trusted = snapshot.contacts ?? []
+            loaded = true
+        }
+    }
+
+    private func prepare() async {
+        guard prepared == nil, !witness.isEmpty else { return }
+        let configuration = witness
+        await run {
+            if let describing {
+                let snapshot = try await Wire.send(.init(command: "describe_group", room: describing.id, witness: configuration), via: account)
+                guard let card = snapshot.contactCard, !card.descriptor.isEmpty,
+                      IskraXGroupDeliveryInput.fingerprint(card.fingerprint) != nil else { throw Wire.Failure.invalid }
+                groupCard = card
+            } else {
+                let snapshot = try await Wire.send(.init(command: "prepare_invite", witness: configuration), via: account)
+                guard let invitation = snapshot.invite, !invitation.descriptor.isEmpty,
+                      IskraXGroupDeliveryInput.fingerprint(invitation.fingerprint) != nil else { throw Wire.Failure.invalid }
+                prepared = invitation
+            }
+            witness = ""
+        }
+    }
+
+    private func check() async {
+        guard let prepared else { return }
+        await run {
+            let settings = try await Wire.send(.init(command: "delivery_settings"), via: account)
+            trusted = settings.contacts ?? []
+            selectedDevices.formIntersection(Set(trusted.map(\.id)))
+            guard settings.invite?.id == prepared.id else {
+                self.prepared = settings.invite
+                offers = []
+                selected = nil
+                selectedDevices = []
+                return
+            }
+            let snapshot = try await Wire.send(.init(command: "receive_invites", id: prepared.id), via: account)
+            guard let items = snapshot.invites else { throw Wire.Failure.invalid }
+            offers = items
+            if let selected, !items.contains(selected) {
+                self.selected = nil
+                name = ""
+                selectedDevices = []
+            }
+        }
+    }
+
+    private func accept(_ invitation: Wire.InviteHint) async {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let prepared, selected == invitation, offers.contains(invitation), !title.isEmpty,
+              let sender = verifiedSender(for: invitation) else { return }
+        let roster = selectedDevices.isEmpty ? nil : trusted.filter {
+            $0.id == sender.id || selectedDevices.contains($0.id)
+        }.compactMap { contact in contact.device.map { Wire.InviteContact(account: contact.account, device: $0) } }
+        await run {
+            let snapshot = try await Wire.send(.init(command: "accept_invite", name: title, id: prepared.id,
+                                                     eventId: invitation.id, contacts: roster), via: account)
+            guard let room = snapshot.room, room.id == invitation.room, room.status == .active,
+                  snapshot.rooms?.contains(room) == true else { throw Wire.Failure.invalid }
+            self.prepared = nil
+            self.selected = nil
+            offers = []
+            name = ""
+            selectedDevices = []
+            joined = room
+        }
+    }
+
+    private func run(_ operation: () async throws -> Void) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do { try await operation() }
+        catch is CancellationError {}
+        catch { failed = true }
+    }
+}
+
+struct IskraXGroupInviteContactView: View {
+    typealias Wire = IskraXGroupWire
+
+    let account: IskraXAccountClient
+    let room: Wire.Room
+    let onInvite: (Wire.Room, Wire.SyncReport) -> Void
+
+    @State private var contacts: [Wire.Contact] = []
+    @State private var selected: Wire.Contact?
+    @State private var invited: Set<String> = []
+    @State private var report: Wire.SyncReport?
+    @State private var waitingContact: Wire.Contact?
+    @State private var loaded = false
+    @State private var busy = false
+    @State private var failed = false
+
+    var body: some View {
+        List {
+            ForEach(contacts) { contact in
+                Button { selected = contact } label: {
+                    IskraXGroupContactLabel(contact: contact)
+                }
+                .disabled(busy || invited.contains(contact.id))
+            }
+            if let report {
+                switch report.status {
+                case .synchronized:
+                    Label(IskraXGroupStrings.text("Invitation synchronized"), systemImage: "checkmark")
+                case .waitingForRelay:
+                    Label(IskraXGroupStrings.text("Invitation queued"), systemImage: "clock")
+                    if let waitingContact {
+                        Button(String(app: Strings.Room.tryAgain)) { Task { await send(to: waitingContact) } }
+                            .disabled(busy)
+                    }
+                case .waitingForContact, .routeRequired:
+                    Text(report.heading).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .navigationTitle(IskraXGroupStrings.text("Invite a verified contact"))
+        .overlay {
+            if busy && !loaded {
+                ProgressView()
+            } else if loaded && contacts.isEmpty {
+                ContentUnavailableView(IskraXGroupStrings.text("Trusted contacts"), systemImage: "person.badge.key",
+                                       description: Text(IskraXGroupStrings.text("Verify a contact in group delivery settings first.")))
+            }
+        }
+        .task { await load() }
+        .confirmationDialog(IskraXGroupStrings.text("Invite this contact to the group?"),
+                            isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }),
+                            titleVisibility: .visible, presenting: selected) { contact in
+            Button(IskraXGroupStrings.text("Send group invitation")) {
+                selected = nil
+                Task { await send(to: contact) }
+            }
+            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        } message: { contact in
+            Text(contact.name ?? contact.account)
+        }
+        .alert(String(app: Strings.Problem.title), isPresented: $failed) {
+            Button(String(app: Strings.Problem.ok), role: .cancel) {}
+            if !loaded { Button(String(app: Strings.Room.tryAgain)) { Task { await load() } } }
+        }
+    }
+
+    private func load() async {
+        await run {
+            let snapshot = try await Wire.send(.init(command: "delivery_settings"), via: account)
+            guard let contacts = snapshot.contacts else { throw Wire.Failure.invalid }
+            self.contacts = contacts
+            loaded = true
+        }
+    }
+
+    private func send(to contact: Wire.Contact) async {
+        guard contacts.contains(contact), !invited.contains(contact.id) else { return }
+        await run {
+            let snapshot = try await Wire.send(.init(command: "invite_contact", room: room.id, account: contact.account,
+                                                     device: contact.device), via: account)
+            guard let updated = snapshot.room, updated.id == room.id, updated.status == .active,
+                  snapshot.rooms?.contains(updated) != false, let report = snapshot.sync else { throw Wire.Failure.invalid }
+            if report.status == .synchronized { invited.insert(contact.id) }
+            waitingContact = report.status == .waitingForRelay ? contact : nil
+            self.report = report
+            onInvite(updated, report)
+        }
+    }
+
+    private func run(_ operation: () async throws -> Void) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do { try await operation() }
+        catch is CancellationError {}
+        catch { failed = true }
+    }
+}
+
+struct IskraXGroupContactLabel: View {
+    let contact: IskraXGroupWire.Contact
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+            Text(contact.name ?? String(contact.account.prefix(12))).font(.body)
+            if let device = contact.device {
+                LabeledContent(IskraXGroupStrings.text("Device fingerprint")) {
+                    Text(String(device.prefix(12))).accessibilityLabel(device)
+                }
+                .font(.caption.monospaced()).foregroundStyle(.secondary)
+            }
+            Text(contact.fingerprint).font(.caption.monospaced()).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel([contact.name, contact.account, contact.device, contact.fingerprint]
+            .compactMap { $0 }.joined(separator: ", "))
+    }
+}
+#endif

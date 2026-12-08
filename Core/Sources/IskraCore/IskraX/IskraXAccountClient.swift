@@ -1,0 +1,406 @@
+#if DEBUG || ISKRA_X_STANDALONE
+import CryptoKit
+import Darwin
+import Foundation
+import Security
+
+/// Separate database and key service for the account SDK. Never opens Matrix or fixture state.
+public actor IskraXAccountClient {
+    private static let lifecycle = NSLock()
+    private struct ClassicSession {
+        let library: IskraXClassicLibrary
+        let handle: UInt64
+    }
+
+    private struct GroupSession: Sendable {
+        let library: IskraXLibrary
+        let handle: UInt64
+        let request: IskraXLibrary.Request
+        let free: IskraXLibrary.Free
+        let close: IskraXLibrary.Close
+    }
+
+    private typealias OpenGroups = @convention(c) (UInt64, UnsafePointer<CChar>, UnsafePointer<UInt8>) -> UInt64
+    private static let classicSessions = IskraXScopedSessions<ClassicSession>()
+    private static let groupSessions = IskraXScopedSessions<GroupSession>()
+    private struct StoreScope {
+        var probeID: UUID?
+        var directory: String { probeID.map { "Iskra-X-Account-Probe-\($0)" } ?? "Iskra-X-Accounts" }
+        var keyName: String { probeID?.uuidString ?? "storage-v1" }
+        var pinKey: String { probeID.map { "emergency-pin-probe-\($0)" } ?? "emergency-pin-verifier-v1" }
+        var marker: URL {
+            URL.applicationSupportDirectory.appending(component: "Iskra-X-Emergency-Lock" + (probeID.map { "-\($0)" } ?? ""))
+        }
+
+        var state: EmergencyState? {
+            let file = marker
+            guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+            guard let byte = try? Data(contentsOf: file).first, let state = EmergencyState(rawValue: byte) else {
+                return .erasing
+            }
+            return state
+        }
+
+        func write(_ state: EmergencyState) throws {
+            let parent = marker.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            try Data([state.rawValue]).write(to: marker, options: .atomic)
+        }
+    }
+
+    private enum EmergencyState: UInt8 {
+        case erasing = 1
+        case recoveryOnly = 2
+    }
+
+    private let library: IskraXLibrary
+    private var id: UInt64 = 0
+    private var recoveryOnly = false
+    private var scope = StoreScope()
+    private let classicSessionID = UUID()
+    private let groupSessionID = UUID()
+
+    public init() throws {
+        library = try IskraXLibrary(scope: "account")
+    }
+
+    public func open(probeID: UUID? = nil) throws {
+        try Self.lifecycle.withLock {
+            guard id == 0 else { return }
+            scope = StoreScope(probeID: probeID)
+            if scope.state == .erasing {
+                try completeErasure()
+            }
+            recoveryOnly = scope.state == .recoveryOnly
+            id = try library.openStore(directory: scope.directory, filename: "accounts.sqlite3",
+                                       keychain: AppEnvironment.iskraXAccountKeychain, keyName: scope.keyName,
+                                       recoveryOnly: recoveryOnly)
+        }
+    }
+
+    public func request(_ body: Data) throws -> Data {
+        try Task.checkCancellation()
+        return try Self.lifecycle.withLock {
+            guard id != 0, scope.state == (recoveryOnly ? .recoveryOnly : nil) else {
+                throw IskraXFixtureClient.Failure.storage
+            }
+            return try accountRequest(body)
+        }
+    }
+
+    private func accountRequest(_ body: Data) throws -> Data {
+        let output = body.withUnsafeBytes { buffer in
+            library.request(id, buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count)
+        }
+        guard let output else { throw IskraXFixtureClient.Failure.invalidResponse }
+        defer { library.free(output) }
+        return Data(bytes: output, count: strlen(output))
+    }
+
+    public func close() {
+        Self.lifecycle.withLock { closeAccount() }
+    }
+
+    private func closeAccount() {
+        Self.classicSessions.close(classicSessionID)
+        Self.groupSessions.close(groupSessionID)
+        guard id != 0 else { return }
+        library.close(id)
+        id = 0
+    }
+
+    public func supportsClassic() -> Bool {
+        Self.lifecycle.withLock {
+            id != 0 && !recoveryOnly && scope.state == nil &&
+                library.symbol("iskra_x_accounts_open_classic") != nil &&
+                library.symbol("iskra_x_accounts_request_classic") != nil &&
+                (try? IskraXClassicLibrary()) != nil
+        }
+    }
+
+    public func openClassic(relay: URL) throws {
+        try openClassic(relay: relay, fixtureCertificate: nil)
+    }
+
+    public func openClassicFixture(relay: URL, certificate: String) throws {
+        let host = URLComponents(url: relay, resolvingAgainstBaseURL: false)?.host
+        guard relay.scheme == "wss", let host, ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host),
+              certificate.utf8.count <= 16_384, Data(base64Encoded: certificate) != nil else {
+            throw IskraXFixtureClient.Failure.invalidResponse
+        }
+        try openClassic(relay: relay, fixtureCertificate: certificate)
+    }
+
+    private func openClassic(relay: URL, fixtureCertificate: String?) throws {
+        try Task.checkCancellation()
+        try Self.lifecycle.withLock {
+            guard id != 0, !recoveryOnly, scope.state == nil, fixtureCertificate == nil || scope.probeID != nil,
+                  let open = library.symbol("iskra_x_accounts_open_classic"),
+                  var master = try AppEnvironment.iskraXAccountKeychain.data(for: scope.keyName), master.count == 32 else {
+                throw IskraXFixtureClient.Failure.storage
+            }
+            defer { master.resetBytes(in: 0..<master.count) }
+            let classic = try IskraXClassicLibrary()
+            var options = ["relay": relay.absoluteString, "consent": "marmot_classic"]
+            options["tls_certificate"] = fixtureCertificate
+            let configuration = try JSONSerialization.data(withJSONObject: options)
+            let directory = URL.applicationSupportDirectory.appending(component: scope.directory, directoryHint: .isDirectory)
+                .appending(component: "classic", directoryHint: .isDirectory)
+            let bridge = unsafeBitCast(open, to: IskraXClassicLibrary.BridgeOpen.self)
+            Self.classicSessions.close(classicSessionID)
+            let handle = directory.path.withCString { path in
+                master.withUnsafeBytes { bytes in
+                    configuration.withUnsafeBytes { config in
+                        bridge(id, path, bytes.bindMemory(to: UInt8.self).baseAddress!,
+                               config.bindMemory(to: UInt8.self).baseAddress, config.count, classic.open)
+                    }
+                }
+            }
+            guard handle != 0 else { throw IskraXFixtureClient.Failure.storage }
+            Self.classicSessions.add(classicSessionID, scope: scope.directory, session: .init(library: classic, handle: handle)) {
+                $0.library.close($0.handle)
+            }
+        }
+    }
+
+    public func requestClassic(_ body: Data) throws -> Data {
+        try Task.checkCancellation()
+        return try Self.lifecycle.withLock {
+            guard id != 0, !recoveryOnly, scope.state == nil, let session = Self.classicSessions.get(classicSessionID),
+                  let request = library.symbol("iskra_x_accounts_request_classic") else {
+                throw IskraXFixtureClient.Failure.storage
+            }
+            let bridge = unsafeBitCast(request, to: IskraXClassicLibrary.BridgeRequest.self)
+            let output = body.withUnsafeBytes { bytes in
+                bridge(id, session.handle, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, session.library.request)
+            }
+            guard let output else { throw IskraXFixtureClient.Failure.invalidResponse }
+            defer { session.library.free(output) }
+            return Data(bytes: output, count: strlen(output))
+        }
+    }
+
+    public func closeClassic() {
+        Self.lifecycle.withLock { Self.classicSessions.close(classicSessionID) }
+    }
+
+    public func supportsGroupWorkspace() -> Bool {
+        Self.lifecycle.withLock {
+            id != 0 && !recoveryOnly && scope.state == nil &&
+                ["open", "request", "free", "close"].allSatisfy { library.symbol("iskra_x_group_workspace_\($0)") != nil }
+        }
+    }
+
+    public func openGroupWorkspace() throws {
+        try Task.checkCancellation()
+        try Self.lifecycle.withLock {
+            guard id != 0, !recoveryOnly, scope.state == nil,
+                  let open = library.symbol("iskra_x_group_workspace_open"),
+                  let request = library.symbol("iskra_x_group_workspace_request"),
+                  let free = library.symbol("iskra_x_group_workspace_free"),
+                  let close = library.symbol("iskra_x_group_workspace_close"),
+                  var master = try AppEnvironment.iskraXAccountKeychain.data(for: scope.keyName), master.count == 32 else {
+                throw IskraXFixtureClient.Failure.storage
+            }
+            defer { master.resetBytes(in: 0..<master.count) }
+            let identity = try groupWorkspaceIdentity()
+            let directory = URL.applicationSupportDirectory.appending(component: scope.directory, directoryHint: .isDirectory)
+                .appending(component: "native-groups", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                     attributes: [.posixPermissions: 0o700])
+            let database = directory.appending(component: "\(identity).sqlite3")
+            let storageKey = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: master),
+                                                    salt: Data("Iskra X native group storage v1".utf8),
+                                                    info: Data(identity.utf8), outputByteCount: 32)
+            let openGroup = unsafeBitCast(open, to: OpenGroups.self)
+            Self.groupSessions.close(groupSessionID)
+            let handle = database.path.withCString { path in
+                storageKey.withUnsafeBytes { key in openGroup(id, path, key.bindMemory(to: UInt8.self).baseAddress!) }
+            }
+            guard handle != 0 else { throw IskraXFixtureClient.Failure.storage }
+            let session = GroupSession(library: library, handle: handle,
+                                       request: unsafeBitCast(request, to: IskraXLibrary.Request.self),
+                                       free: unsafeBitCast(free, to: IskraXLibrary.Free.self),
+                                       close: unsafeBitCast(close, to: IskraXLibrary.Close.self))
+            Self.groupSessions.add(groupSessionID, scope: scope.directory, session: session) { $0.close($0.handle) }
+        }
+    }
+
+    private func groupWorkspaceIdentity() throws -> String {
+        struct Device: Decodable { let id: String; let local: Bool }
+        struct Account: Decodable { let id: String; let active: Bool; let devices: [Device] }
+        struct List: Decodable { let selected: String?; let accounts: [Account] }
+        struct Reply: Decodable { let version: Int; let data: List? }
+
+        let body = Data(#"{"command":"list"}"#.utf8)
+        let reply = try JSONDecoder().decode(Reply.self, from: accountRequest(body))
+        guard reply.version == 1, let list = reply.data, let root = list.selected,
+              let record = list.accounts.first(where: { $0.id == root && $0.active }),
+              let device = record.devices.first(where: \.local)?.id,
+              [root, device].allSatisfy({ value in
+                  value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+              }) else { throw IskraXFixtureClient.Failure.invalidResponse }
+        return "\(root)-\(device)"
+    }
+
+    public func requestGroupWorkspace(_ body: Data) async throws -> Data {
+        try Task.checkCancellation()
+        let session = try Self.lifecycle.withLock {
+            guard id != 0, !recoveryOnly, scope.state == nil, let session = Self.groupSessions.get(groupSessionID) else {
+                throw IskraXFixtureClient.Failure.storage
+            }
+            return session
+        }
+        // Keep the loaded ABI alive while Rust is working. Closing its session
+        // cancels in-flight relay I/O without holding the app lifecycle lock.
+        let pending = Task.detached {
+            try Task.checkCancellation()
+            return try withExtendedLifetime(session.library) {
+                let output = body.withUnsafeBytes { bytes in
+                    session.request(session.handle, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+                }
+                guard let output else { throw IskraXFixtureClient.Failure.invalidResponse }
+                defer { session.free(output) }
+                return Data(bytes: output, count: strlen(output))
+            }
+        }
+        let response = try await withTaskCancellationHandler {
+            try await pending.value
+        } onCancel: {
+            pending.cancel()
+        }
+        try Task.checkCancellation()
+        return try Self.lifecycle.withLock {
+            guard id != 0, !recoveryOnly, scope.state == nil,
+                  Self.groupSessions.get(groupSessionID)?.handle == session.handle else {
+                throw IskraXFixtureClient.Failure.storage
+            }
+            return response
+        }
+    }
+
+    public func closeGroupWorkspace() {
+        Self.lifecycle.withLock { Self.groupSessions.close(groupSessionID) }
+    }
+
+    public func removeProbeData(_ probeID: UUID) throws {
+        try Self.lifecycle.withLock {
+            guard id == 0, scope.probeID == probeID else { throw IskraXFixtureClient.Failure.storage }
+            try AppEnvironment.iskraXAccountKeychain.removeItem(for: scope.keyName)
+            try AppEnvironment.iskraXAccountKeychain.removeItem(for: scope.pinKey)
+            try removeIfPresent(URL.applicationSupportDirectory.appending(component: scope.directory, directoryHint: .isDirectory))
+            try removeIfPresent(scope.marker)
+        }
+    }
+
+    /// Scope is every Iskra X account under the local storage key. The account
+    /// marker is outside the database, so an interrupted erasure cannot open it.
+    public func emergencyLock() throws {
+        try Self.lifecycle.withLock {
+            guard id != 0 || scope.state != nil else { throw IskraXFixtureClient.Failure.storage }
+            try scope.write(.erasing)
+            try completeErasure()
+        }
+    }
+
+    public func isEmergencyLocked() -> Bool {
+        Self.lifecycle.withLock { scope.state != nil }
+    }
+
+    public func hasEmergencyPIN() throws -> Bool {
+        try Self.lifecycle.withLock {
+            guard scope.state == nil else { return false }
+            return try AppEnvironment.iskraXAccountKeychain.data(for: scope.pinKey)?.count == 48
+        }
+    }
+
+    public func configureEmergencyPIN(_ pin: String?) throws {
+        try Self.lifecycle.withLock {
+            guard id != 0, scope.state == nil else { throw IskraXFixtureClient.Failure.storage }
+            let keychain = AppEnvironment.iskraXAccountKeychain
+            guard let pin else {
+                try keychain.removeItem(for: scope.pinKey)
+                return
+            }
+            var stored = Data(count: 48)
+            defer { stored.resetBytes(in: 0..<stored.count) }
+            let randomStatus = stored.withUnsafeMutableBytes { bytes in
+                SecRandomCopyBytes(kSecRandomDefault, 16, bytes.baseAddress!)
+            }
+            guard randomStatus == errSecSuccess, validPIN(pin, stored: &stored, verify: false) else {
+                throw IskraXFixtureClient.Failure.invalidKey
+            }
+            try keychain.set(stored, for: scope.pinKey)
+        }
+    }
+
+    public func submitEmergencyPIN(_ pin: String) throws -> Bool {
+        try Self.lifecycle.withLock {
+            guard scope.state == nil,
+                  var stored = try AppEnvironment.iskraXAccountKeychain.data(for: scope.pinKey),
+                  stored.count == 48 else { return false }
+            defer { stored.resetBytes(in: 0..<stored.count) }
+            guard validPIN(pin, stored: &stored, verify: true) else { return false }
+            try scope.write(.erasing)
+            try completeErasure()
+            return true
+        }
+    }
+
+    private func validPIN(_ pin: String, stored: inout Data, verify: Bool) -> Bool {
+        guard let function = library.emergencyPIN else { return false }
+        var input = Data(pin.utf8)
+        defer { input.resetBytes(in: 0..<input.count) }
+        return input.withUnsafeBytes { passcode in
+            stored.withUnsafeMutableBytes { record in
+                let base = record.bindMemory(to: UInt8.self).baseAddress!
+                return function(passcode.bindMemory(to: UInt8.self).baseAddress, passcode.count,
+                                UnsafePointer(base), base.advanced(by: 16), verify ? 1 : 0) != 0
+            }
+        }
+    }
+
+    public func finishEmergencyRecovery() throws -> Bool {
+        try Self.lifecycle.withLock {
+            guard recoveryOnly, scope.state == .recoveryOnly,
+                  let recovered = library.recovered, recovered(id) != 0 else { return false }
+            try FileManager.default.removeItem(at: scope.marker)
+            closeAccount()
+            return true
+        }
+    }
+
+    private func completeErasure() throws {
+        Self.classicSessions.close(scope: scope.directory)
+        Self.groupSessions.close(scope: scope.directory)
+        guard let invalidate = library.invalidate, invalidate() != 0 else {
+            throw IskraXFixtureClient.Failure.storage
+        }
+        id = 0
+        try AppEnvironment.iskraXAccountKeychain.removeItem(for: scope.keyName)
+        try AppEnvironment.iskraXAccountKeychain.removeItem(for: scope.pinKey)
+        let directories = scope.probeID == nil
+            ? [scope.directory, "Iskra-X-Vault-Cache", "Iskra-X-Attachments"] : [scope.directory]
+        for directory in directories {
+            let location = URL.applicationSupportDirectory.appending(component: directory, directoryHint: .isDirectory)
+            try removeIfPresent(location)
+        }
+        try scope.write(.recoveryOnly)
+    }
+
+    private func removeIfPresent(_ location: URL) throws {
+        if FileManager.default.fileExists(atPath: location.path) {
+            try FileManager.default.removeItem(at: location)
+        }
+    }
+
+    deinit {
+        let account = id
+        Self.lifecycle.withLock {
+            Self.classicSessions.close(classicSessionID)
+            Self.groupSessions.close(groupSessionID)
+            if account != 0 { library.close(account) }
+        }
+    }
+}
+#endif

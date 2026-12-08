@@ -233,7 +233,9 @@ struct MessageComposer: View {
          isAttaching: Bool = false,
          panel: AttachPanelKind? = nil,
          locking: LockGesture = LockGesture(),
-         onEditLast: (() -> Bool)? = nil) {
+         onEditLast: (() -> Bool)? = nil,
+         textOnly: Bool = false) {
+        self.textOnly = textOnly
         _draft = draft
         self.onEditLast = onEditLast
         self.context = context
@@ -272,6 +274,7 @@ struct MessageComposer: View {
     /// ↑ in an empty field, on a Mac: edit the last message you sent, as in Telegram and Slack.
     /// Answers whether there was one; with none, the key goes on to the field as usual.
     private let onEditLast: (() -> Bool)?
+    private let textOnly: Bool
 
     @FocusState private var isFocused: Bool
 
@@ -402,7 +405,7 @@ struct MessageComposer: View {
                         // moment it is queued and uploads it whenever there is a network to upload it
                         // with, tomorrow if need be. The composer is the one part of this app that keeps
                         // working with no network at all, and it keeps working for photographs too.
-                        if voice == nil {
+                        if voice == nil, !textOnly {
                             attachButton
                         }
 
@@ -472,13 +475,14 @@ struct MessageComposer: View {
                                    action: onSend)
                                 // A caption may be emptied — that takes it off the photo.
                                 .disabled(isEmpty && !context.message.hasCaption)
-                        } else if !hasSomethingToSend {
+                        } else if !hasSomethingToSend, !textOnly {
                             recordButton
                         } else {
                             button(systemImage: "arrow.up",
                                    label: Strings.Room.send,
                                    isPrimary: true,
                                    action: onSend)
+                                .disabled(textOnly && !hasSomethingToSend)
                                 #if os(iOS)
                                 // ⌘-Return on an iPad keyboard. On a Mac the field's own key handler
                                 // takes it, and a shortcut here as well would send twice.

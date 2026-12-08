@@ -1,5 +1,7 @@
 import SwiftUI
+#if !ISKRA_X_STANDALONE
 import IskraCore
+#endif
 import IskraDesign
 #if os(iOS)
 import UIKit
@@ -22,9 +24,11 @@ import AppKit
 /// button above it, there to be read and pressed. A window of its own covers those too.
 extension View {
     func lockShield(appLock: AppLock, phase: ScenePhase, accent: AccentTheme,
-                    colorScheme: ColorScheme?) -> some View {
+                    colorScheme: ColorScheme?, emergencyPIN: EmergencyPINAction? = nil,
+                    recoveryOnly: Bool = false) -> some View {
         modifier(LockShieldModifier(appLock: appLock, phase: phase, accent: accent,
-                                    colorScheme: colorScheme))
+                                    colorScheme: colorScheme, emergencyPIN: emergencyPIN,
+                                    recoveryOnly: recoveryOnly))
     }
 }
 
@@ -33,6 +37,8 @@ private struct LockShieldModifier: ViewModifier {
     let phase: ScenePhase
     let accent: AccentTheme
     let colorScheme: ColorScheme?
+    let emergencyPIN: EmergencyPINAction?
+    let recoveryOnly: Bool
 
     #if os(macOS)
     /// Whether Iskra is the app in front. A Mac window that another app has been switched to stays
@@ -55,11 +61,13 @@ private struct LockShieldModifier: ViewModifier {
             // of that one window, a window shared on a call — and in that picture the conversation
             // would be there in full. Unanimated, for the same reason the cover is.
             .overlay {
-                if appLock.isLocked || cover { ShieldBackground().transition(.identity) }
+                if locking || cover { ShieldBackground().transition(.identity) }
             }
             #endif
             .onAppear(perform: update)
             .onChange(of: appLock.isLocked) { update() }
+            .onChange(of: emergencyPIN != nil) { update() }
+            .onChange(of: recoveryOnly) { update() }
             .onChange(of: cover) { update() }
             .onChange(of: accent) { update() }
             .onChange(of: colorScheme) { update() }
@@ -76,14 +84,16 @@ private struct LockShieldModifier: ViewModifier {
     /// Synchronous on purpose, like the cover itself: the switcher's photograph is taken while the
     /// app is `.inactive`, and a window that arrived a runloop late would be photographed absent.
     private func update() {
-        if appLock.isLocked {
-            ShieldWindows.shared.show(shield(LockScreen(appLock: appLock)))
+        if locking {
+            ShieldWindows.shared.show(shield(LockScreen(appLock: appLock, emergencyPIN: emergencyPIN)))
         } else if cover {
             ShieldWindows.shared.show(shield(PrivacyCover()))
         } else {
             ShieldWindows.shared.hide()
         }
     }
+
+    private var locking: Bool { appLock.isLocked && !recoveryOnly }
 
     private func shield(_ view: some View) -> AnyView {
         AnyView(view

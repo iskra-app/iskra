@@ -1,0 +1,17 @@
+"Emergency lock" = "緊急ロック";
+"Iskra X is locked" = "Iskra X はロックされています";
+"Use a recovery kit or link this device again. You can also open a recovery archive for reading." = "復旧キットを使うか、このデバイスを再度リンクしてください。復旧アーカイブを読み取り専用で開くこともできます。";
+"Erase all local Iskra X accounts and data on this device. Other devices, cloud copies and Matrix accounts are kept." = "このデバイス上の Iskra X のアカウントとローカルデータをすべて消去します。ほかのデバイス、クラウドのコピー、Matrix アカウントは保持されます。";
+"Erase local Iskra X data?" = "Iskra X のローカルデータを消去しますか？";
+"Erase local data" = "ローカルデータを消去";
+"Retry emergency lock" = "緊急ロックを再試行";
+"Emergency lock could not finish. Retry before using recovery." = "緊急ロックを完了できませんでした。復旧の前に再試行してください。";
+"Emergency PIN" = "緊急 PIN";
+"Set emergency PIN" = "緊急 PIN を設定";
+"Remove emergency PIN" = "緊急 PIN を削除";
+"Confirm emergency PIN" = "緊急 PIN を確認";
+"Enter emergency PIN" = "緊急 PIN を入力";
+"Incorrect emergency PIN" = "緊急 PIN が正しくありません";
+"The emergency PINs don't match" = "緊急 PIN が一致しません";
+"Entering the emergency PIN here erases the local Iskra X data on this device." = "ここで緊急 PIN を入力すると、このデバイス上の Iskra X のローカルデータが消去されます。";
+"Could not set the emergency PIN" = "緊急 PIN を設定できませんでした";

@@ -1,0 +1,1099 @@
+#if DEBUG || ISKRA_X_STANDALONE
+#if !ISKRA_X_STANDALONE
+import IskraCore
+#endif
+import IskraDesign
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// This account runtime uses the existing sign-in and recovery form styles.
+struct IskraXAccountView: View {
+    private enum Page: Hashable {
+        case register, recover, verify, devices, pairing, witness, trust, emergency, classic, groups
+    }
+
+    private enum Input {
+        case recoveryKit, pin, proof, archive, offer, approval, pairingImage, fingerprintImage, registry
+    }
+
+    private enum Purpose {
+        case publish, restore
+    }
+
+    private struct Account: Decodable, Identifiable {
+        let id: String
+        let name: String
+        let npub: String
+        let active: Bool
+        let canManage: Bool
+        let conflicted: Bool
+        let quarantined: Bool
+        let needsKeyRefresh: Bool
+        let devices: [Device]
+    }
+
+    private struct Device: Decodable, Identifiable {
+        let id: String
+        let label: String
+        let role: String
+        let local: Bool
+    }
+
+    private struct SavedApproval: Decodable, Identifiable {
+        let session: String
+        let label: String
+        var id: String { session }
+    }
+
+    private struct SaveItem {
+        let document: IskraXAccountsDocument
+        let name: String
+        let type: UTType
+    }
+
+    @State private var client: IskraXAccountClient?
+    @State private var path: [Page] = []
+    @State private var busy = true
+    @State private var problem: LocalizedStringKey?
+    @State private var accounts: [Account] = []
+    @State private var selectedID: String?
+    @State private var classicAvailable = false
+    @State private var groupsAvailable = false
+    @State private var pendingConfirmed = false
+    @State private var pending = false
+    @State private var approvals: [SavedApproval] = []
+    @State private var name = ""
+    @State private var deviceName = ""
+    @State private var importsNsec = false
+    @State private var nsec = ""
+    @State private var password = ""
+    @State private var recoveryKey = ""
+    @State private var displayedKey = ""
+    @State private var generatedKit: Data?
+    @State private var inputKit: Data?
+    @State private var pin: [String: Any]?
+    @State private var checkpointUpdate: [String: Any]?
+    @State private var checkpointRequest: [String: Any]?
+    @State private var purpose: Purpose?
+    @State private var openedArchive = false
+    @State private var archiveText = ""
+    @State private var fingerprint = ""
+    @State private var ledger: [String: Any]?
+    @State private var pairOffer: [String: Any]?
+    @State private var pairApproval: [String: Any]?
+    @State private var pairSession = ""
+    @State private var displayedQR = ""
+    @State private var enteredQR = ""
+    @State private var revokeDevice: Device?
+    @State private var askingRevocation = false
+    @State private var input = Input.recoveryKit
+    @State private var importing = false
+    @State private var exporting = false
+    @State private var saveItem: SaveItem?
+    @State private var emergencyLocked = false
+    @State private var emergencyRecoveryReady = false
+    @State private var confirmingEmergency = false
+    @State private var hasEmergencyPIN = false
+    @State private var settingEmergencyPIN = false
+    @Environment(\.appLock) private var appLock
+    #if os(iOS)
+    @State private var scanning = false
+    @State private var scanPurpose = Input.fingerprintImage
+    #endif
+
+    private var selected: Account? { accounts.first { $0.id == selectedID } }
+    private var ready: Bool { client != nil && !busy }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            form("Iskra X") {
+                if emergencyLocked {
+                    emergencyRecovery
+                } else {
+                    accountList
+                }
+            }
+                .navigationDestination(for: Page.self) { destination($0) }
+        }
+        .task { await open() }
+        .onDisappear {
+            IskraXEmergencyPresentation.shared.pinAction = nil
+        }
+        .onChange(of: path) { _, pages in
+            if pages.isEmpty {
+                clearInputs()
+                if openedArchive {
+                    openedArchive = false
+                    Task { _ = try? await command("close_recovery") }
+                }
+            }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.data, .image, .json], onCompletion: receive)
+        .fileExporter(isPresented: $exporting, document: saveItem?.document,
+                      contentType: saveItem?.type ?? .data, defaultFilename: saveItem?.name) { result in
+            if case let .failure(error) = result, !Self.cancelled(error) { problem = "Couldn't save the file" }
+            saveItem = nil
+        }
+        #if os(iOS)
+        .pageSheet(isPresented: $scanning) {
+            IskraXCodeScanner { acceptCode($0, for: scanPurpose) }
+        }
+        #endif
+        .pageSheet(isPresented: $settingEmergencyPIN) {
+            IskraXEmergencyPINPrompt(setup: true) { pin in
+                guard let client else { throw IskraXAccountsWire.Failure.invalid }
+                try await client.configureEmergencyPIN(pin)
+                await updateEmergencyPresentation()
+                return true
+            }
+        }
+        .alert(String(app: Strings.Problem.title), isPresented: Binding(
+            get: { problem != nil }, set: { if !$0 { problem = nil } }
+        )) {
+            Button(role: .cancel) { problem = nil } label: { Text(Strings.Recovery.close) }
+        } message: {
+            if let problem { label(problem) }
+        }
+        .confirmationDialog(revokeDevice == nil
+                            ? String(localized: "Revoke all other devices?", table: "IskraXAccounts", bundle: .module)
+                            : String(localized: "Revoke this device?", table: "IskraXAccounts", bundle: .module),
+                            isPresented: $askingRevocation, titleVisibility: .visible) {
+            Button(role: .destructive) {
+                if let device = revokeDevice {
+                    startExport("revoke", ["id": device.id, "password": password])
+                } else {
+                    startExport("revoke_others", ["password": password])
+                }
+            } label: { label(revokeDevice == nil ? "Revoke other devices" : "Revoke device") }
+        }
+        .confirmationDialog(String(localized: "Erase local Iskra X data?", table: "IskraXEmergency", bundle: .module),
+                            isPresented: $confirmingEmergency, titleVisibility: .visible) {
+            Button(role: .destructive) { emergencyLock() } label: {
+                emergencyLabel("Erase local data")
+            }
+        } message: {
+            emergencyLabel(IskraXEmergencyPresentation.erasureDescription)
+        }
+    }
+
+    private var accountList: some View {
+        VStack(spacing: Theme.Spacing.generous) {
+            SparkGlyph().frame(width: 48, height: 48).accessibilityHidden(true)
+            if busy && client == nil { ProgressView() }
+            if client != nil {
+                ForEach(accounts) { account in
+                    Button {
+                        run {
+                            _ = try await command("select", ["id": account.id])
+                            try await refresh()
+                        }
+                    } label: {
+                        HStack(spacing: Theme.Spacing.close) {
+                            VStack(alignment: .leading) {
+                                Text(account.name).font(.headline)
+                                Text(account.npub).font(.caption.monospaced())
+                                    .lineLimit(1).truncationMode(.middle)
+                                if !account.active {
+                                    accountStatus(account).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                            if selectedID == account.id { Image(systemName: "checkmark") }
+                        }
+                    }
+                    .buttonStyle(.glassSecondary)
+                    .disabled(busy || !account.active)
+                    if account.needsKeyRefresh && !pending {
+                        secondary("Update device keys", icon: "key.viewfinder") {
+                            run {
+                                let offer = try await command("pair_refresh", ["account": account.id])
+                                path.append(.pairing)
+                                try showOffer(offer)
+                            }
+                        }
+                    }
+                }
+                if pending {
+                    action("Resume recovery kit setup") { resumeExport() }
+                }
+                if let selected {
+                    link("Devices", .devices, icon: "laptopcomputer.and.iphone")
+                    if selected.active { link("Verify a contact", .trust, icon: "checkmark.shield") }
+                    if classicAvailable, selected.active, !selected.quarantined, !selected.conflicted, !selected.needsKeyRefresh {
+                        NavigationLink(value: Page.classic) {
+                            Label(IskraXClassicStrings.text("Compatible Marmot chats"), systemImage: "bubble.left.and.bubble.right")
+                        }
+                        .buttonStyle(.glassSecondary)
+                        .disabled(!ready)
+                    }
+                    if groupsAvailable, selected.active, !selected.quarantined, !selected.conflicted, !selected.needsKeyRefresh {
+                        NavigationLink(value: Page.groups) {
+                            Label(IskraXGroupStrings.text("Native groups"), systemImage: "person.2")
+                        }
+                        .buttonStyle(.glassSecondary)
+                        .disabled(!ready)
+                    }
+                    if selected.canManage {
+                        link("Recovery checkpoint", .witness, icon: "lock.shield")
+                    }
+                }
+                Button { path.append(.register) } label: { Text(Strings.SignIn.createAccount) }
+                    .buttonStyle(.glassAction)
+                    .disabled(!ready || pending)
+                link("Restore from a recovery kit", .recover, icon: "arrow.counterclockwise")
+                link("Link a device", .pairing, icon: "qrcode")
+                NavigationLink(value: Page.emergency) {
+                    Label { emergencyLabel("Emergency lock") } icon: { Image(systemName: "lock.fill") }
+                }
+                .buttonStyle(.glassSecondary)
+                .disabled(!ready)
+            }
+        }
+    }
+
+    private var emergencyRecovery: some View {
+        VStack(spacing: Theme.Spacing.generous) {
+            IskraXEmergencyHeader(locked: true)
+            if emergencyRecoveryReady {
+                if pending { action("Resume recovery kit setup") { resumeExport() } }
+                link("Restore from a recovery kit", .recover, icon: "arrow.counterclockwise")
+                link("Link a device", .pairing, icon: "qrcode")
+            } else if busy {
+                ProgressView()
+            } else {
+                emergencyLabel("Emergency lock could not finish. Retry before using recovery.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Button { retryEmergencyLock() } label: { emergencyLabel("Retry emergency lock") }
+                    .buttonStyle(.glassSecondary)
+                    .disabled(client == nil)
+            }
+        }
+    }
+
+    private var emergency: some View {
+        VStack(spacing: Theme.Spacing.generous) {
+            IskraXEmergencyHeader(locked: false)
+            if let appLock {
+                emergencyPINSettings(appLock)
+            }
+            Button(role: .destructive) { confirmingEmergency = true } label: {
+                emergencyLabel("Erase local data")
+            }
+            .buttonStyle(.glassAction)
+            .disabled(!ready)
+        }
+    }
+
+    private func emergencyPINSettings(_ lock: AppLock) -> some View {
+        @Bindable var lock = lock
+        return VStack(spacing: Theme.Spacing.roomy) {
+            Toggle(isOn: $lock.isEnabled) {
+                Label(Strings.Settings.lockEnable, systemImage: "lock.fill")
+            }
+            .accentControl()
+            .disabled(!lock.canAuthenticate || !ready)
+
+            if lock.isEnabled {
+                Button { settingEmergencyPIN = true } label: { emergencyLabel("Set emergency PIN") }
+                    .buttonStyle(.glassSecondary)
+                    .disabled(!ready)
+            }
+            if hasEmergencyPIN {
+                Button(role: .destructive) {
+                    run {
+                        guard let client else { throw IskraXAccountsWire.Failure.invalid }
+                        try await client.configureEmergencyPIN(nil)
+                        await updateEmergencyPresentation()
+                    }
+                } label: { emergencyLabel("Remove emergency PIN") }
+                    .buttonStyle(.glassSecondary)
+                    .disabled(!ready)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func destination(_ page: Page) -> some View {
+        switch page {
+        case .register: form("Set up an account") { registration }
+        case .recover: form("Restore from a recovery kit") { recovery }
+        case .verify: form("Verify a recovery kit") { verification }
+        case .devices: form("Devices") { devices }
+        case .pairing: form("Link a device") { pairing }
+        case .witness: form("Recovery checkpoint") { witness }
+        case .trust: form("Verify a contact") { trust }
+        case .classic:
+            if let client, selected?.active == true, !emergencyLocked {
+                IskraXClassicChatView(account: client)
+            }
+        case .groups:
+            if let client, selected?.active == true, !emergencyLocked {
+                IskraXGroupWorkspaceView(account: client)
+            }
+        case .emergency:
+            ScrollView {
+                emergency
+                    .frame(maxWidth: Theme.Size.signInColumn)
+                    .frame(maxWidth: .infinity)
+                    .padding(Theme.Spacing.generous)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .navigationTitle(emergencyLabel("Emergency lock"))
+        }
+    }
+
+    private var registration: some View {
+        VStack(spacing: Theme.Spacing.roomy) {
+            field("Account name", $name)
+            field("Device name", $deviceName)
+            Toggle(isOn: $importsNsec) { label("Import a Nostr account") }
+            if importsNsec { secret("Nostr secret key", $nsec) }
+            secret("Recovery password", $password)
+            action("Create recovery kit") {
+                var fields: [String: Any] = ["name": name, "device": deviceName, "password": password]
+                if importsNsec { fields["nsec"] = nsec }
+                startExport("register", fields)
+            }
+            .disabled(name.isEmpty || deviceName.isEmpty || password.isEmpty || (importsNsec && nsec.isEmpty))
+        }
+    }
+
+    private var verification: some View {
+        VStack(spacing: Theme.Spacing.roomy) {
+            if purpose == .publish {
+                checkpointExchange
+            } else {
+                if !displayedKey.isEmpty {
+                    label("Save this recovery key separately from the kit. You will need the key and password to open it.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Text(displayedKey).font(.body.monospaced()).privacySensitive()
+                    action("Save recovery kit") {
+                        guard let generatedKit else { return }
+                        save(generatedKit, "recovery.iskra", type: .data)
+                    }
+                }
+                secondary("Open the saved recovery kit", icon: "folder") { choose(.recoveryKit) }
+                if inputKit != nil { label("Recovery kit selected").font(.caption) }
+                secret("Recovery key", $recoveryKey)
+                secret("Recovery password", $password)
+                action("Verify saved kit") { confirmExport() }
+                    .disabled(inputKit == nil || recoveryKey.isEmpty || password.isEmpty)
+                secondary("Cancel recovery kit setup", icon: "xmark") {
+                    run {
+                        _ = try await command("cancel_export")
+                        try await refresh()
+                        path = []
+                    }
+                }
+            }
+        }
+    }
+
+    private var recovery: some View {
+        VStack(spacing: Theme.Spacing.roomy) {
+            if !openedArchive {
+                secondary("Open the saved recovery kit", icon: "folder") { choose(.recoveryKit) }
+                if inputKit != nil { label("Recovery kit selected").font(.caption) }
+                pinPicker
+                secret("Recovery key", $recoveryKey)
+                secret("Recovery password", $password)
+                action("Open recovery kit") { openRecovery() }
+                    .disabled(inputKit == nil || recoveryKey.isEmpty || password.isEmpty)
+            } else {
+                label("Archive access is read-only until the latest recovery kit is confirmed.")
+                    .font(.callout).foregroundStyle(.secondary)
+                secondary("Open archive segment", icon: "archivebox") { choose(.archive) }
+                if !archiveText.isEmpty {
+                    Text(archiveText).frame(maxWidth: .infinity, alignment: .leading).privacySensitive()
+                }
+                if purpose == .restore {
+                    field("Device name", $deviceName)
+                    secret("Password for the new recovery kit", $password)
+                    checkpointExchange
+                }
+                secondary("Close archive", icon: "xmark.circle") {
+                    run {
+                        _ = try await command("close_recovery")
+                        openedArchive = false
+                        clearInputs()
+                    }
+                }
+            }
+        }
+    }
+
+    private var devices: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.roomy) {
+            if let selected {
+                ForEach(selected.devices) { device in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(device.label)
+                            label(device.role == "manager" ? "Can manage devices" : "Linked device")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if device.local {
+                            label("This device").font(.caption).foregroundStyle(.secondary)
+                        } else if selected.canManage {
+                            Button(role: .destructive) {
+                                revokeDevice = device
+                                askingRevocation = true
+                            } label: { label("Revoke device") }
+                                .disabled(password.isEmpty || busy || selected.conflicted)
+                        }
+                    }
+                }
+                secondary("Open device registry", icon: "folder") { choose(.registry) }
+                if let ledger {
+                    secondary("Update device registry", icon: "arrow.trianglehead.clockwise") {
+                        run {
+                            _ = try await command("sync_ledger", ["ledger": ledger])
+                            try await refresh()
+                        }
+                    }
+                }
+                if selected.canManage || selected.conflicted { management(selected) }
+                link("Link a device", .pairing, icon: "qrcode")
+            }
+        }
+    }
+
+    private func management(_ account: Account) -> some View {
+        VStack(spacing: Theme.Spacing.roomy) {
+            secret("Password for the new recovery kit", $password)
+            if account.conflicted {
+                secondary("Resolve device conflict", icon: "checkmark.shield") {
+                    startExport("resolve_conflict", ["password": password])
+                }
+                .disabled(password.isEmpty)
+            } else {
+                if account.devices.count > 1 {
+                    secondary("Revoke other devices", icon: "xmark.shield") {
+                        revokeDevice = nil
+                        askingRevocation = true
+                    }
+                    .disabled(password.isEmpty)
+                }
+                secondary("Rotate the Nostr key", icon: "key") {
+                    startExport("rotate", ["root": false, "password": password])
+                }
+                .disabled(password.isEmpty)
+                secondary("Rotate the root key", icon: "lock.rotation") {
+                    startExport("rotate", ["root": true, "password": password])
+                }
+                .disabled(password.isEmpty)
+                secondary("Refresh recovery kit", icon: "arrow.clockwise") {
+                    startExport("refresh_recovery_kit", ["password": password])
+                }
+                .disabled(password.isEmpty)
+            }
+        }
+        .disabled(busy)
+    }
+
+    private var witness: some View {
+        VStack(spacing: Theme.Spacing.roomy) {
+            label("Keep the trusted checkpoint key separately from your recovery kit.")
+                .font(.callout).foregroundStyle(.secondary)
+            pinPicker
+            secret("Password for the new recovery kit", $password)
+            action("Set up recovery checkpoint") {
+                guard let pin else { return }
+                startExport("configure_witness", ["pin": pin, "password": password])
+            }
+            .disabled(pin == nil || password.isEmpty)
+        }
+    }
+
+    private var checkpointExchange: some View {
+        VStack(spacing: Theme.Spacing.roomy) {
+            if let checkpointUpdate {
+                secondary("Save checkpoint update", icon: "square.and.arrow.up") {
+                    saveJSON(checkpointUpdate, "checkpoint-update.json")
+                }
+            }
+            secondary("Save checkpoint request", icon: "arrow.up.document") {
+                if purpose == .restore, let checkpointRequest {
+                    saveJSON(checkpointRequest, "checkpoint-request.json")
+                } else {
+                    run {
+                        let reply = try await command("witness_challenge")
+                        guard let request = reply["freshness_request"] as? [String: Any] else {
+                            throw IskraXAccountsWire.Failure.invalid
+                        }
+                        saveJSON(request, "checkpoint-request.json")
+                    }
+                }
+            }
+            secondary("Open checkpoint response", icon: "checkmark.shield") { choose(.proof) }
+                .disabled(purpose == .restore && (deviceName.isEmpty || password.isEmpty))
+        }
+    }
+
+    private var trust: some View {
+        VStack(spacing: Theme.Spacing.roomy) {
+            if let selected {
+                QRCodeImage(text: selected.id).frame(width: 180, height: 180)
+                Text(selected.id).font(.caption.monospaced()).textSelection(.enabled)
+                secondary("Save my device registry", icon: "square.and.arrow.up") {
+                    run {
+                        let reply = try await command("export_ledger")
+                        guard let ledger = reply["ledger"] as? [String: Any] else {
+                            throw IskraXAccountsWire.Failure.invalid
+                        }
+                        saveJSON(ledger, "device-registry.json")
+                    }
+                }
+            }
+            label("Check your contact's root fingerprint with them before trusting their registry.")
+                .font(.callout).foregroundStyle(.secondary)
+            fingerprintPicker
+            secondary("Open device registry", icon: "folder") { choose(.registry) }
+            action("Trust the verified contact") {
+                guard let ledger else { return }
+                run {
+                    _ = try await command("trust", ["fingerprint": fingerprint, "ledger": ledger])
+                    path = []
+                }
+            }
+            .disabled(fingerprint.count != 64 || ledger == nil)
+        }
+    }
+
+    private var pairing: some View {
+        VStack(spacing: Theme.Spacing.roomy) {
+            label("On the new device").font(.headline).accessibilityAddTraits(.isHeader)
+            fingerprintPicker
+            field("Device name", $deviceName)
+            action("Prepare a pairing request") {
+                run {
+                    let output = try await command("pair_offer", ["root": fingerprint, "label": deviceName])
+                    try showOffer(output)
+                }
+            }
+            .disabled(fingerprint.count != 64 || deviceName.isEmpty)
+            secondary("Open pairing approval", icon: "folder") { choose(.approval) }
+            if selected != nil && !emergencyLocked {
+                Divider()
+                label("On the trusted device").font(.headline).accessibilityAddTraits(.isHeader)
+                secondary("Open pairing request", icon: "folder") { choose(.offer) }
+                ForEach(approvals) { approval in
+                    Button(approval.label) {
+                        run { try showApproval(await command("pair_approval", ["session": approval.session])) }
+                    }.buttonStyle(.glassSecondary).disabled(busy)
+                }
+            }
+            if !displayedQR.isEmpty {
+                QRCodeImage(text: displayedQR).frame(width: 200, height: 200).privacySensitive()
+            }
+            secret("Pairing QR code", $enteredQR)
+            scanButton(for: .pairingImage)
+            secondary("Read pairing code from QR image", icon: "qrcode.viewfinder") { choose(.pairingImage) }
+            if let pairOffer {
+                secret("Password for the new recovery kit", $password)
+                action("Approve pairing") {
+                    run {
+                        var fields: [String: Any] = ["offer": pairOffer, "code": enteredQR]
+                        if !password.isEmpty { fields["password"] = password }
+                        let reply = try await command("pair_approve", fields)
+                        if reply["recovery_key"] != nil {
+                            try acceptExport(reply)
+                        } else {
+                            try showApproval(reply)
+                        }
+                        enteredQR = ""
+                        try await refresh()
+                    }
+                }
+                .disabled(enteredQR.isEmpty)
+            }
+            if let pairApproval {
+                if pairSession.isEmpty { field("Pairing session", $pairSession) }
+                action("Finish pairing") {
+                    run {
+                        guard let data = Data(base64Encoded: enteredQR) else { throw IskraXAccountsWire.Failure.invalid }
+                        _ = try await command("pair_finish", [
+                            "session": pairSession, "approval": pairApproval,
+                            "code": try IskraXAccountsWire.object(in: data)
+                        ])
+                        try await finishEmergencyRecovery()
+                        try await refresh()
+                        path = []
+                    }
+                }
+                .disabled(enteredQR.isEmpty || pairSession.isEmpty)
+            }
+        }
+    }
+
+    private var fingerprintPicker: some View {
+        VStack(spacing: Theme.Spacing.close) {
+            field("Root fingerprint", $fingerprint)
+            scanButton(for: .fingerprintImage)
+            secondary("Read fingerprint from QR image", icon: "qrcode.viewfinder") { choose(.fingerprintImage) }
+        }
+    }
+
+    @ViewBuilder
+    private func scanButton(for purpose: Input) -> some View {
+        #if os(iOS)
+        Button {
+            scanPurpose = purpose
+            scanning = true
+        } label: {
+            Label(String(app: Strings.QR.scan), systemImage: "camera.viewfinder")
+        }
+        .buttonStyle(.glassSecondary)
+        .disabled(!ready)
+        #endif
+    }
+
+    private func acceptCode(_ value: String, for purpose: Input) -> Bool {
+        switch purpose {
+        case .fingerprintImage:
+            guard value.utf8.count == 64, value.utf8.allSatisfy({
+                (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+            }) else { return false }
+            fingerprint = value
+            return true
+        case .pairingImage:
+            guard value.utf8.count <= 1200, let decoded = Data(base64Encoded: value),
+                  let code = try? IskraXAccountsWire.object(in: decoded) else { return false }
+            let offer = (code["offer"] as? [UInt8])?.count == 32 && (code["secret"] as? [UInt8])?.count == 32
+            let approval = (code["approval"] as? [UInt8])?.count == 32
+            guard offer || approval else { return false }
+            enteredQR = value
+            return true
+        default: return false
+        }
+    }
+
+    private var pinPicker: some View {
+        VStack(spacing: Theme.Spacing.close) {
+            secondary("Open the separately trusted checkpoint key", icon: "lock.shield") { choose(.pin) }
+            if pin != nil { label("Checkpoint key selected").font(.caption) }
+        }
+    }
+
+    // MARK: - Actions
+
+    private func open() async {
+        #if DEBUG
+        let emergencyProbe = CommandLine.arguments.contains("--probe-iskra-x-emergency")
+        let classicProbe = CommandLine.arguments.contains("--probe-iskra-x-classic")
+        if emergencyProbe || classicProbe || CommandLine.arguments.contains("--probe-iskra-x-accounts") {
+            do {
+                if emergencyProbe {
+                    try await IskraXAccountsWire.probeEmergency()
+                    FileHandle.standardOutput.write(Data("Iskra X emergency: wrong PIN preserved account, valid PIN erased, recovery-only enforced\n".utf8))
+                } else if classicProbe {
+                    try await IskraXClassicProbe.run(arguments: CommandLine.arguments)
+                    FileHandle.standardOutput.write(Data("Iskra X Marmot: explicit profile, two-way WSS text and reopen verified\n".utf8))
+                } else {
+                    try await IskraXAccountsWire.probe()
+                    FileHandle.standardOutput.write(Data("Iskra X accounts: verified saved kit, reopened account, archive-only without checkpoint\n".utf8))
+                }
+                exit(0)
+            } catch {
+                let area = emergencyProbe ? "emergency" : (classicProbe ? "Marmot" : "accounts")
+                FileHandle.standardOutput.write(Data("Iskra X \(area): verification failed\n".utf8))
+                exit(1)
+            }
+        }
+        #endif
+        do {
+            let opened = try IskraXAccountClient()
+            client = opened
+            emergencyLocked = await opened.isEmergencyLocked()
+            await updateEmergencyPresentation()
+            try await opened.open()
+            emergencyRecoveryReady = emergencyLocked
+            try await refresh()
+        } catch {
+            if !emergencyLocked { client = nil }
+            show(error)
+        }
+        busy = false
+    }
+
+    private func command(_ name: String, _ fields: [String: Any] = [:]) async throws -> [String: Any] {
+        guard let client else { throw IskraXAccountsWire.Failure.invalid }
+        return try await IskraXAccountsWire.send(name, to: client, fields: fields)
+    }
+
+    private func refresh() async throws {
+        let result = try await command("list")
+        guard let list = result["accounts"] else { throw IskraXAccountsWire.Failure.invalid }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        accounts = try decoder.decode([Account].self, from: JSONSerialization.data(withJSONObject: list))
+        selectedID = result["selected"] as? String
+        classicAvailable = await client?.supportsClassic() == true
+        groupsAvailable = await client?.supportsGroupWorkspace() == true
+        let staged = result["pending_export"] as? [String: Any]
+        pending = staged != nil
+        pendingConfirmed = staged?["confirmed"] as? Bool == true
+        if let values = result["paired_approvals"] as? [[String: Any]] {
+            approvals = try decoder.decode([SavedApproval].self, from: JSONSerialization.data(withJSONObject: values))
+        }
+    }
+
+    private func resumeExport() {
+        if pendingConfirmed {
+            run {
+                let result = try await command("pending_witness_update")
+                try setCheckpointUpdate(result)
+                path = [.verify]
+            }
+        } else {
+            path = [.verify]
+        }
+    }
+
+    private func emergencyLock() {
+        guard let client else { return }
+        run {
+            concealAccounts()
+            do {
+                try await client.emergencyLock()
+                try await reopenForRecovery(client)
+            } catch {
+                await updateEmergencyPresentation()
+                throw error
+            }
+        }
+    }
+
+    private func retryEmergencyLock() {
+        guard let client else { return }
+        run {
+            // Opening resumes an interrupted purge. It also preserves any new staged recovery
+            // on a device where the purge is already complete and opening failed afterward.
+            if !(await client.isEmergencyLocked()) {
+                try await client.emergencyLock()
+            }
+            try await reopenForRecovery(client)
+        }
+    }
+
+    private func concealAccounts() {
+        emergencyLocked = true
+        emergencyRecoveryReady = false
+        openedArchive = false
+        exporting = false
+        importing = false
+        saveItem = nil
+        #if os(iOS)
+        scanning = false
+        #endif
+        clearInputs()
+        path = []
+        accounts = []
+        approvals = []
+        selectedID = nil
+        pending = false
+        pendingConfirmed = false
+    }
+
+    private func reopenForRecovery(_ client: IskraXAccountClient) async throws {
+        await updateEmergencyPresentation()
+        try await client.open()
+        try await refresh()
+        emergencyRecoveryReady = true
+    }
+
+    private func updateEmergencyPresentation() async {
+        let presentation = IskraXEmergencyPresentation.shared
+        if let client {
+            presentation.recoveryOnly = await client.isEmergencyLocked()
+            hasEmergencyPIN = (try? await client.hasEmergencyPIN()) ?? false
+        } else {
+            hasEmergencyPIN = false
+        }
+        presentation.pinAction = hasEmergencyPIN ? submitEmergencyPIN : nil
+    }
+
+    private func submitEmergencyPIN(_ pin: String) async throws -> Bool {
+        guard ready, let client else { throw IskraXAccountsWire.Failure.invalid }
+        busy = true
+        defer { busy = false }
+        do {
+            guard try await client.submitEmergencyPIN(pin) else { return false }
+            concealAccounts()
+            try await reopenForRecovery(client)
+            return true
+        } catch {
+            if await client.isEmergencyLocked() {
+                concealAccounts()
+                await updateEmergencyPresentation()
+            }
+            throw error
+        }
+    }
+
+    private func finishEmergencyRecovery() async throws {
+        guard emergencyLocked, let client else { return }
+        if try await client.finishEmergencyRecovery() {
+            try await client.open()
+            emergencyLocked = false
+            emergencyRecoveryReady = false
+            await updateEmergencyPresentation()
+        }
+    }
+
+    private func startExport(_ name: String, _ fields: [String: Any]) {
+        run { try acceptExport(await command(name, fields)) }
+    }
+
+    private func acceptExport(_ reply: [String: Any]) throws {
+        guard let key = reply["recovery_key"] as? String else { throw IskraXAccountsWire.Failure.invalid }
+        generatedKit = try IskraXAccountsWire.bytes(reply, key: "file")
+        displayedKey = key
+        inputKit = nil
+        recoveryKey = ""
+        password = ""
+        nsec = ""
+        purpose = nil
+        checkpointUpdate = nil
+        pending = true
+        if path.last != .verify { path.append(.verify) }
+    }
+
+    private func confirmExport() {
+        guard let inputKit else { return }
+        run {
+            let result = try await command("confirm_export", [
+                "file": inputKit.base64EncodedString(), "password": password, "recovery_key": recoveryKey
+            ])
+            displayedKey = ""
+            generatedKit = nil
+            password = ""
+            recoveryKey = ""
+            if result["witness_update"] is [String: Any] {
+                try setCheckpointUpdate(result)
+            } else {
+                try await finishEmergencyRecovery()
+                try await refresh()
+                path = []
+            }
+        }
+    }
+
+    private func setCheckpointUpdate(_ result: [String: Any]) throws {
+        guard let update = result["witness_update"] as? [String: Any],
+              let ledger = result["ledger"] as? [String: Any] else {
+            throw IskraXAccountsWire.Failure.invalid
+        }
+        checkpointUpdate = ["witness_update": update, "ledger": ledger]
+        purpose = .publish
+        pendingConfirmed = true
+    }
+
+    private func openRecovery() {
+        guard let inputKit else { return }
+        run {
+            var input: [String: Any] = [
+                "file": inputKit.base64EncodedString(), "password": password, "recovery_key": recoveryKey
+            ]
+            if let pin { input["pin"] = pin }
+            let result = try await command("open_recovery", input)
+            openedArchive = result["access"] as? String == "archive_only"
+            checkpointRequest = result["freshness_request"] as? [String: Any]
+            purpose = checkpointRequest == nil ? nil : .restore
+            password = ""
+            recoveryKey = ""
+        }
+    }
+
+    private func showOffer(_ output: [String: Any]) throws {
+        guard let code = output["pairing_code"] as? String,
+              let session = output["session"] as? String,
+              let offer = output["offer"] as? [String: Any] else {
+            throw IskraXAccountsWire.Failure.invalid
+        }
+        displayedQR = code
+        pairSession = session
+        saveJSON(offer, "pairing-request.json")
+    }
+
+    private func showApproval(_ reply: [String: Any]) throws {
+        guard let approval = reply["approval"] as? [String: Any],
+              let confirmation = reply["confirmation"] as? [String: Any],
+              let session = reply["session"] as? String else {
+            throw IskraXAccountsWire.Failure.invalid
+        }
+        displayedQR = try JSONSerialization.data(withJSONObject: confirmation).base64EncodedString()
+        saveJSON(["session": session, "approval": approval], "pairing-approval.json")
+    }
+
+    private func choose(_ input: Input) {
+        self.input = input
+        importing = true
+    }
+
+    private func receive(_ result: Result<URL, Error>) {
+        let input = self.input
+        if case let .failure(error) = result, Self.cancelled(error) { return }
+        run {
+            let data = try IskraXAccountsWire.read(result.get())
+            switch input {
+            case .recoveryKit: inputKit = data
+            case .pin: pin = try IskraXAccountsWire.object(in: data)
+            case .offer: pairOffer = try IskraXAccountsWire.object(in: data)
+            case .approval:
+                let file = try IskraXAccountsWire.object(in: data)
+                pairApproval = file["approval"] as? [String: Any] ?? file
+                pairSession = file["session"] as? String ?? pairSession
+            case .registry: ledger = try IskraXAccountsWire.object(in: data)
+            case .pairingImage, .fingerprintImage:
+                guard QRCode.read(imageData: data).contains(where: { acceptCode($0, for: input) }) else {
+                    throw IskraXAccountsWire.Failure.invalid
+                }
+            case .proof: try await acceptProof(data)
+            case .archive:
+                let segment = try IskraXAccountsWire.object(in: data)
+                let reply = try await command("read_archive", ["segment": segment])
+                let plaintext = try IskraXAccountsWire.bytes(reply, key: "archive_segment")
+                guard let text = String(data: plaintext, encoding: .utf8) else {
+                    throw IskraXAccountsWire.Failure.invalid
+                }
+                archiveText = text
+            }
+        }
+    }
+
+    private func acceptProof(_ data: Data) async throws {
+        let proof = try IskraXAccountsWire.object(in: data)
+        if purpose == .publish {
+            let result = try await command("confirm_witness", ["proof": proof])
+            if result["retired"] as? Bool != true { try await finishEmergencyRecovery() }
+            try await refresh()
+            path = []
+            if result["retired"] as? Bool == true { problem = "A newer recovery kit has already been confirmed" }
+        } else {
+            try acceptExport(await command("recover", ["proof": proof, "device": deviceName, "password": password]))
+            openedArchive = false
+        }
+    }
+
+    private func saveJSON(_ object: [String: Any], _ name: String) {
+        do { try save(JSONSerialization.data(withJSONObject: object), name, type: .json) }
+        catch { show(error) }
+    }
+
+    private func save(_ data: Data, _ name: String, type: UTType) {
+        saveItem = SaveItem(document: IskraXAccountsDocument(data: data), name: name, type: type)
+        exporting = true
+    }
+
+    private func run(_ operation: @escaping @MainActor () async throws -> Void) {
+        guard ready else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do { try await operation() } catch { show(error) }
+        }
+    }
+
+    private func clearInputs() {
+        name = ""
+        deviceName = ""
+        importsNsec = false
+        nsec = ""
+        password = ""
+        recoveryKey = ""
+        displayedKey = ""
+        enteredQR = ""
+        displayedQR = ""
+        archiveText = ""
+        inputKit = nil
+        generatedKit = nil
+        pin = nil
+        purpose = nil
+        checkpointRequest = nil
+        checkpointUpdate = nil
+        fingerprint = ""
+        ledger = nil
+        pairOffer = nil
+        pairApproval = nil
+        pairSession = ""
+    }
+
+    private func show(_ error: Error) {
+        if let failure = error as? IskraXAccountsWire.Failure, case let .refused(code) = failure {
+            switch code {
+            case "pending": problem = "A recovery kit must be verified before continuing"
+            case "wrong_export": problem = "Choose the same recovery kit you saved"
+            case "checkpoint", "expired": problem = "The checkpoint response is stale or doesn't match"
+            case "invalid_account", "wrong_identity": problem = "The file or credentials could not be verified"
+            default: problem = "The account operation could not be completed"
+            }
+        } else {
+            problem = "The account operation could not be completed"
+        }
+    }
+
+    private static func cancelled(_ error: Error) -> Bool {
+        (error as NSError).domain == NSCocoaErrorDomain && (error as NSError).code == NSUserCancelledError
+    }
+
+    // MARK: - Shared Iskra form styles
+
+    private func label(_ key: LocalizedStringKey) -> Text {
+        Text(key, tableName: "IskraXAccounts", bundle: .module)
+    }
+
+    private func emergencyLabel(_ key: LocalizedStringKey) -> Text {
+        Text(key, tableName: "IskraXEmergency", bundle: .module)
+    }
+
+    private func accountStatus(_ account: Account) -> Text {
+        if account.needsKeyRefresh { return label("Device keys need updating") }
+        if account.conflicted { return label("Conflicting device records") }
+        if account.quarantined { return label("Device checkpoint requires recovery") }
+        return label("Device access revoked")
+    }
+
+    private func field(_ title: LocalizedStringKey, _ binding: Binding<String>) -> some View {
+        TextField("", text: binding, prompt: label(title))
+            .entryField()
+            .accessibilityLabel(label(title))
+    }
+
+    private func secret(_ title: LocalizedStringKey, _ binding: Binding<String>) -> some View {
+        SecureField("", text: binding, prompt: label(title))
+            .entryField()
+            .privacySensitive()
+            .accessibilityLabel(label(title))
+    }
+
+    private func action(_ title: LocalizedStringKey, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) { label(title) }.buttonStyle(.glassAction).disabled(!ready)
+    }
+
+    private func secondary(_ title: LocalizedStringKey, icon: String, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) { Label { label(title) } icon: { Image(systemName: icon) } }
+            .buttonStyle(.glassSecondary)
+            .disabled(!ready)
+    }
+
+    private func link(_ title: LocalizedStringKey, _ destination: Page, icon: String) -> some View {
+        NavigationLink(value: destination) { Label { label(title) } icon: { Image(systemName: icon) } }
+            .buttonStyle(.glassSecondary)
+            .disabled(!ready)
+    }
+
+    private func form<Content: View>(_ title: LocalizedStringKey, @ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            content()
+                .frame(maxWidth: Theme.Size.signInColumn)
+                .frame(maxWidth: .infinity)
+                .padding(Theme.Spacing.generous)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .navigationTitle(label(title))
+    }
+}
+#endif

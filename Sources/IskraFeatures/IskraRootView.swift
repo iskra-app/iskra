@@ -14,7 +14,43 @@ public struct IskraRootView: View {
     /// The lock over the whole app. Made once, here, from the App-Group settings so the choice is
     /// one the notification extension could also read. Off by default, so it changes nothing until
     /// the user turns it on in settings.
-    @State private var appLock = AppLock(defaults: UserDefaults(suiteName: AppEnvironment.appGroupIdentifier))
+    @State private var appLock = AppLock(defaults: Self.lockDefaults)
+
+    private static var usesIskraXAccounts: Bool {
+        #if DEBUG
+        CommandLine.arguments.contains("--iskra-x-accounts")
+            || CommandLine.arguments.contains("--probe-iskra-x-accounts")
+            || CommandLine.arguments.contains("--probe-iskra-x-emergency")
+            || CommandLine.arguments.contains("--probe-iskra-x-classic")
+        #else
+        false
+        #endif
+    }
+
+    private static var lockDefaults: UserDefaults? {
+        #if DEBUG
+        if CommandLine.arguments.contains("--probe-iskra-x-accounts")
+            || CommandLine.arguments.contains("--probe-iskra-x-emergency")
+            || CommandLine.arguments.contains("--probe-iskra-x-classic")
+            || CommandLine.arguments.contains("--probe-iskra-x-native-chat") { return nil }
+        #endif
+        if usesIskraXAccounts { return .standard }
+        return UserDefaults(suiteName: AppEnvironment.appGroupIdentifier)
+    }
+
+    private var emergencyPIN: EmergencyPINAction? {
+        #if DEBUG
+        if Self.usesIskraXAccounts { return IskraXEmergencyPresentation.shared.pinAction }
+        #endif
+        return nil
+    }
+
+    private var emergencyRecoveryOnly: Bool {
+        #if DEBUG
+        if Self.usesIskraXAccounts { return IskraXEmergencyPresentation.shared.recoveryOnly }
+        #endif
+        return false
+    }
 
     @State private var selectedRoomID: String?
 
@@ -165,8 +201,20 @@ public struct IskraRootView: View {
         Group {
             switch phase {
             case .starting:
-                ProgressView()
-                    .task { await restore() }
+                #if DEBUG
+                if Self.usesIskraXAccounts {
+                    IskraXAccountView()
+                } else if CommandLine.arguments.contains("--iskra-x-native-chat")
+                    || CommandLine.arguments.contains("--probe-iskra-x-native-chat") {
+                    IskraXNativeChatView()
+                } else if CommandLine.arguments.contains("--iskra-x-fixture") {
+                    IskraXFixtureView()
+                } else {
+                    ProgressView().task { await restore() }
+                }
+                #else
+                ProgressView().task { await restore() }
+                #endif
 
             case .signedOut:
                 // Straight to signing in. There used to be slides first, and after signing in a
@@ -524,7 +572,7 @@ public struct IskraRootView: View {
         // The widget hides its faces behind the lock, so turning the lock on or off is something it
         // has to be told about at once — not with the next message.
         .onChange(of: appLock.isEnabled) {
-            WidgetRefresh.directoryChanged()
+            if !Self.usesIskraXAccounts { WidgetRefresh.directoryChanged() }
         }
         // The cover the app wears on its way out, so that the picture iOS keeps for the app switcher
         // is a padlock and not somebody's conversation — see `PrivacyCover` — and the shield,
@@ -535,7 +583,8 @@ public struct IskraRootView: View {
         // the app as it leaves; a cover that fades in is photographed half-transparent, with the
         // conversation legible straight through it.
         .lockShield(appLock: appLock, phase: scenePhase, accent: accent,
-                    colorScheme: appearance.colorScheme)
+                    colorScheme: appearance.colorScheme, emergencyPIN: emergencyPIN,
+                    recoveryOnly: emergencyRecoveryOnly)
         // Driving the lock is separate from the sync teardown below: the lock cares about every trip
         // away, signed in or not, and on the Mac as well as the phone.
         .onChange(of: scenePhase) { _, phase in

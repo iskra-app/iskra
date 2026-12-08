@@ -69,7 +69,7 @@ extension PreviewKind {
 }
 
 extension LastMessageMark {
-    init(_ delivery: DeliveryStatus) {
+    public init(_ delivery: DeliveryStatus) {
         switch delivery {
         case .sending: self = .sending
         case .sent: self = .sent

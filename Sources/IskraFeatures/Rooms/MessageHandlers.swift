@@ -22,6 +22,12 @@ import IskraCore
 /// Every closure defaults to doing nothing, so a preview or a test can name only the one it
 /// cares about.
 struct MessageHandlers {
+    /// Alternate conversation stores can expose a smaller operation set without
+    /// leaving buttons that have no matching SDK command.
+    enum Action: CaseIterable, Hashable {
+        case react, edit, delete, pin, report, discard
+    }
+
     /// Starts the room's send queue again, for the one message shape that can ask for it:
     /// a failure the SDK called recoverable.
     var onRetry: () -> Void = {}
@@ -51,6 +57,9 @@ struct MessageHandlers {
     /// Pins the message to the top of the room, or takes it off again. One callback, because
     /// the user is pressing one item whose word depends on where the message already is.
     var onTogglePin: () -> Void = {}
+
+    /// Alternate stores may save a local reference using their own verified state.
+    var favorite: (title: LocalizedStringResource, isSaved: Bool, toggle: () -> Void)?
 
     /// Goes to the message this one is answering. Pressed on the quote; only `RoomView` can
     /// actually scroll the conversation, so it is reported upward.
@@ -89,4 +98,8 @@ struct MessageHandlers {
     /// See `TimelineStore.readerIDs(of:)`.
     var countReaders: (() -> Int)?
     var loadReaders: (() async -> [Reader])?
+
+    var supportedActions = Set(Action.allCases)
+    var allowsReply = true
+    var allowsRetry = true
 }

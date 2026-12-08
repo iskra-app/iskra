@@ -110,6 +110,16 @@ public struct AppEnvironment: Sendable {
         return prefix + "wtf.iskra.shared"
     }
 
+    #if DEBUG
+    static var iskraXFixtureKeychain: Keychain {
+        Keychain(service: "wtf.iskra.x.fixture", accessGroup: keychainAccessGroup)
+    }
+
+    static var iskraXAccountKeychain: Keychain {
+        Keychain(service: "wtf.iskra.x.accounts", accessGroup: keychainAccessGroup)
+    }
+    #endif
+
     /// Shared with the notification and share extensions. Requires the entitlements in
     /// `Apps/project.yml`, the App Group registered *and enabled on the App ID*, and —
     /// on macOS — this machine registered as a device.

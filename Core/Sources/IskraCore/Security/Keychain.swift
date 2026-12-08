@@ -68,6 +68,19 @@ public struct Keychain: Sendable {
         }
     }
 
+    /// Insert a key without replacing a value saved by another writer.
+    func insertIfMissing(_ data: Data, for key: String) throws -> Bool {
+        var query = baseQuery(for: key)
+        query[kSecValueData] = data
+        query[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(query as CFDictionary, nil)
+        switch status {
+        case errSecSuccess: return true
+        case errSecDuplicateItem: return false
+        default: throw KeychainError.unexpectedStatus(status)
+        }
+    }
+
     public func data(for key: String) throws -> Data? {
         var query = baseQuery(for: key)
         query[kSecReturnData] = true

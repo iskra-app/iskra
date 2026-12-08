@@ -1,0 +1,1091 @@
+#if DEBUG || ISKRA_X_STANDALONE
+#if !ISKRA_X_STANDALONE
+import IskraCore
+#endif
+import IskraDesign
+import SwiftUI
+
+enum IskraXGroupWire {
+    enum Failure: Error { case invalid, rejected }
+    enum Profile: String, Decodable, Hashable { case native }
+
+    struct Room: Decodable, Hashable, Identifiable {
+        enum Status: String, Decodable, Hashable { case active, removed, conflict }
+        let id: String
+        let name: String
+        let profile: Profile
+        let epoch: UInt64
+        let status: Status
+        let memberCount: Int
+    }
+
+    struct Line: Decodable, Identifiable {
+        typealias Reaction = IskraXNativeConversationClient.Snapshot.Line.Reaction
+        enum Status: String, Decodable { case queued, sent, failed }
+
+        let id: String
+        let text: String?
+        let timestampMs: Int64?
+        let senderId: String
+        let senderName: String?
+        let outgoing: Bool
+        let status: Status?
+        let edited: Bool
+        let deleted: Bool
+        let replyTo: String?
+        let reactions: [Reaction]
+
+        var displayName: String { senderName ?? senderId }
+
+        func hasOwnReaction(_ emoji: String) -> Bool {
+            reactions.contains { $0.selected && $0.emoji.utf8.elementsEqual(emoji.utf8) }
+        }
+
+        func message(quoted: Line?) -> Message? {
+            guard let timestampMs else { return nil }
+            let delivery: DeliveryStatus?
+            if outgoing && !deleted {
+                delivery = switch status {
+                case .queued: .sending
+                case .sent: .sent
+                case .failed: .failed(.server)
+                case nil: nil
+                }
+            } else {
+                delivery = nil
+            }
+            let preview = replyTo.map { target in
+                if let quoted, quoted.id == target, !quoted.deleted, let text = quoted.text {
+                    return ReplyPreview(eventID: target, senderName: quoted.displayName, senderID: quoted.senderId, text: text)
+                }
+                return ReplyPreview(eventID: target, senderName: nil, text: String(localized: CoreStrings.Reply.unavailable))
+            }
+            return Message(id: id, kind: deleted ? .deleted : text.map(MessageKind.text) ?? .unreadable,
+                           senderID: senderId, senderName: displayName, senderAvatarURL: nil, isOwn: outgoing,
+                           timestamp: Date(timeIntervalSince1970: Double(timestampMs) / 1_000), delivery: delivery,
+                           isEdited: edited && !deleted, replyTo: deleted ? nil : preview, reactions: deleted ? [] :
+                            reactions.map { MessageReaction(key: $0.emoji, count: $0.count, isMine: $0.selected) })
+        }
+    }
+
+    struct Snapshot: Decodable {
+        let capabilities: [String]?
+        let room: Room?
+        let rooms: [Room]?
+        let messages: [Line]?
+        let route: Route?
+        let routes: [Route]?
+        let contacts: [Contact]?
+        let contact: Contact?
+        let sync: SyncReport?
+        let invite: PreparedInvite?
+        let invites: [InviteHint]?
+        let contactCard: ContactCard?
+        let settingsRoom: String?
+        let settingsSync: SettingsSyncReport?
+        let draft: String?
+        let shared: Bool?
+        let members: [Member]?
+        let canRemove: Bool?
+    }
+
+    struct Route: Decodable, Equatable {
+        let slot: Int?
+        let relay: String
+        let address: String
+        let tlsFingerprint: String
+    }
+
+    struct RouteInput: Encodable, Equatable {
+        let relay: String
+        let address: String
+        let caDer: String
+    }
+
+    struct Contact: Decodable, Equatable, Identifiable {
+        let account: String
+        let device: String?
+        let fingerprint: String
+        let name: String?
+        var id: String { device.map { "\(account):\($0)" } ?? account }
+    }
+
+    struct ContactCard: Decodable, Equatable {
+        let descriptor: String
+        let fingerprint: String
+    }
+
+    struct PreparedInvite: Decodable, Equatable {
+        let id: String
+        let descriptor: String
+        let fingerprint: String
+    }
+
+    struct InviteHint: Decodable, Equatable, Identifiable {
+        let id: String
+        let account: String
+        let device: String?
+        let room: String
+        let epoch: UInt64
+    }
+
+    struct InviteContact: Encodable {
+        let account: String
+        let device: String
+    }
+
+    struct Member: Decodable, Equatable, Identifiable {
+        let account: String
+        let device: String
+        let local: Bool
+        let owner: Bool
+
+        var id: String { "\(account):\(device)" }
+
+        var hasValidIdentity: Bool {
+            [account, device].allSatisfy { identifier in
+                identifier.utf8.count == 64 && identifier.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+            }
+        }
+    }
+
+    struct Roster {
+        let members: [Member]
+        private let canRemove: Bool
+
+        init(_ snapshot: Snapshot) throws {
+            guard let members = snapshot.members, let canRemove = snapshot.canRemove,
+                  members.allSatisfy(\.hasValidIdentity), Set(members.map(\.id)).count == members.count,
+                  members.count(where: \.local) == 1, members.first(where: \.local)?.owner == canRemove else {
+                throw Failure.invalid
+            }
+            self.members = members
+            self.canRemove = canRemove
+        }
+
+        func mayRemove(_ member: Member) -> Bool {
+            canRemove && !member.local && members.contains(member)
+        }
+    }
+
+    enum MessageChange: Encodable {
+        case edit(String)
+        case delete
+        case reaction(emoji: String, present: Bool)
+
+        private enum CodingKeys: String, CodingKey { case kind, text, emoji, present }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case let .edit(text):
+                try container.encode("edit", forKey: .kind)
+                try container.encode(text, forKey: .text)
+            case .delete:
+                try container.encode("delete", forKey: .kind)
+            case let .reaction(emoji, present):
+                try container.encode("reaction", forKey: .kind)
+                try container.encode(emoji, forKey: .emoji)
+                try container.encode(present, forKey: .present)
+            }
+        }
+
+        func isApplied(to line: Line) -> Bool {
+            switch self {
+            case let .edit(text): line.text?.utf8.elementsEqual(text.utf8) == true && !line.deleted
+            case .delete: line.deleted
+            case let .reaction(emoji, present): !line.deleted && line.hasOwnReaction(emoji) == present
+            }
+        }
+
+        static func acceptsEmoji(_ emoji: String) -> Bool {
+            guard emoji.utf8.count <= 128, emoji.count == 1, let first = emoji.unicodeScalars.first,
+                  first.properties.isEmoji, !first.properties.isEmojiModifier,
+                  !emoji.unicodeScalars.contains(where: { $0.properties.isWhitespace || $0.properties.generalCategory == .control })
+            else { return false }
+            if first.isASCII {
+                let suffix = emoji.unicodeScalars.dropFirst().map(\.value)
+                return suffix == [0x20e3] || suffix == [0xfe0f, 0x20e3]
+            }
+            if (0x1f1e6...0x1f1ff).contains(first.value) {
+                return emoji.unicodeScalars.count == 2 && emoji.unicodeScalars.allSatisfy { (0x1f1e6...0x1f1ff).contains($0.value) }
+            }
+            return emoji.unicodeScalars.last?.value != 0x200d
+        }
+    }
+
+    struct SyncReport: Decodable, Equatable {
+        enum Status: String, Decodable {
+            case synchronized
+            case waitingForRelay = "waiting_for_relay"
+            case waitingForContact = "waiting_for_contact"
+            case routeRequired = "route_required"
+        }
+
+        let published: Int
+        let received: Int
+        let queued: Int
+        let status: Status
+
+        var heading: String {
+            switch status {
+            case .synchronized: IskraXGroupStrings.text("Group synchronized")
+            case .waitingForRelay: IskraXGroupStrings.text("Waiting for the relay")
+            case .waitingForContact: IskraXGroupStrings.text("Waiting for contact verification")
+            case .routeRequired: IskraXGroupStrings.text("Set up a relay to synchronize")
+            }
+        }
+    }
+
+    struct SettingsSyncReport: Decodable, Equatable {
+        let status: SyncReport.Status
+        let published: Int
+        let received: Int
+
+        var heading: String {
+            if status == .synchronized { return IskraXGroupStrings.text("Drafts synchronized") }
+            return SyncReport(published: published, received: received, queued: 0, status: status).heading
+        }
+    }
+
+    private struct Reply: Decodable {
+        let version: Int
+        let data: Snapshot?
+        let error: String?
+    }
+
+    struct Request: Encodable {
+        let command: String
+        var name: String?
+        var room: String?
+        var nonce: String?
+        var text: String?
+        var replyTo: String?
+        var route: RouteInput?
+        var slot: Int?
+        var descriptor: String?
+        var expectedFingerprint: String?
+        var witness: String?
+        var id: String?
+        var eventId: String?
+        var change: MessageChange?
+        var account: String?
+        var device: String?
+        var contacts: [InviteContact]?
+    }
+
+    static func send(_ request: Request, via client: IskraXAccountClient) async throws -> Snapshot {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        var body = try encoder.encode(request)
+        defer { body.resetBytes(in: 0..<body.count) }
+        guard body.count <= 128 * 1024 else { throw Failure.invalid }
+        var response = try await client.requestGroupWorkspace(body)
+        defer { response.resetBytes(in: 0..<response.count) }
+        return try decode(response)
+    }
+
+    static func decode(_ data: Data) throws -> Snapshot {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let reply = try decoder.decode(Reply.self, from: data)
+        guard reply.version == 1 else { throw Failure.invalid }
+        if reply.error != nil { throw Failure.rejected }
+        guard let snapshot = reply.data else { throw Failure.invalid }
+        return snapshot
+    }
+}
+
+enum IskraXGroupStrings {
+    static func text(_ key: String.LocalizationValue) -> String {
+        String(localized: key, table: "IskraXChats", bundle: .module)
+    }
+}
+
+struct IskraXGroupPresentation {
+    typealias Wire = IskraXGroupWire
+
+    let room: Wire.Room
+    let lines: [Wire.Line]
+    var capabilities: Set<String> = []
+
+    var canCompose: Bool { room.status == .active }
+
+    var canChangeMessages: Bool { canCompose && capabilities.contains("group_message_actions") }
+
+    func canReact(to line: Wire.Line) -> Bool {
+        canChangeMessages && !line.deleted && line.text != nil
+    }
+
+    func canEditOrDelete(_ line: Wire.Line) -> Bool {
+        canReact(to: line) && line.outgoing
+    }
+
+    var queuedCount: Int {
+        lines.count { $0.outgoing && !$0.deleted && $0.status == .queued }
+    }
+
+    var deliveryNotice: String {
+        switch room.status {
+        case .active:
+            if capabilities.contains("group_delivery") {
+                IskraXGroupStrings.text("Queued messages are sent during synchronization.")
+            } else {
+                IskraXGroupStrings.text("Messages stay queued until group delivery is available.")
+            }
+        case .removed: IskraXGroupStrings.text("This device was removed from the group.")
+        case .conflict: IskraXGroupStrings.text("Group state needs reconciliation.")
+        }
+    }
+
+    static func read(room id: String, via account: IskraXAccountClient) async throws -> Self {
+        let list = try await Wire.send(.init(command: "list"), via: account)
+        guard list.capabilities?.contains("native_groups") == true, let room = list.rooms?.first(where: { $0.id == id }) else {
+            throw Wire.Failure.invalid
+        }
+        let timeline = try await Wire.send(.init(command: "timeline", room: id), via: account)
+        guard let lines = timeline.messages else { throw Wire.Failure.invalid }
+        return Self(room: room, lines: lines, capabilities: Set(list.capabilities ?? []))
+    }
+}
+
+struct IskraXGroupWorkspaceView: View {
+    typealias Wire = IskraXGroupWire
+
+    let account: IskraXAccountClient
+    @State private var drafts: IskraXGroupDrafts
+
+    @State private var rooms: [Wire.Room] = []
+    @State private var selected: Wire.Room?
+    @State private var opened = false
+    @State private var busy = false
+    @State private var failed = false
+    @State private var showingCreate = false
+    @State private var showingDeliverySettings = false
+    @State private var capabilities: Set<String> = []
+    @State private var name = ""
+    @State private var closing: Task<Void, Never>?
+
+    init(account: IskraXAccountClient) {
+        self.account = account
+        _drafts = State(initialValue: IskraXGroupDrafts(account: account))
+    }
+
+    var body: some View {
+        List {
+            ForEach(rooms) { room in
+                Button { selected = room } label: {
+                    RoomRow(room: RoomSummary(id: room.id, name: room.name, kind: .group, privacy: .protected))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .listStyle(.plain)
+        .navigationTitle(IskraXGroupStrings.text("Native groups"))
+        .navigationDestination(item: $selected) { room in
+            IskraXGroupConversation(account: account, room: room, drafts: drafts) {
+                rooms.removeAll { $0.id == room.id }
+                selected = nil
+                Task { await load() }
+            }
+            .id(room.id)
+        }
+        .toolbar {
+            if capabilities.contains("group_delivery") || capabilities.contains("group_contacts") || capabilities.contains("group_invites") {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showingDeliverySettings = true } label: {
+                        Image(systemName: "gearshape")
+                            .accessibilityLabel(IskraXGroupStrings.text("Group delivery settings"))
+                    }
+                    .disabled(!opened || busy)
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    name = ""
+                    showingCreate = true
+                } label: {
+                    Image(systemName: "person.2.badge.plus")
+                        .accessibilityLabel(IskraXGroupStrings.text("New native group"))
+                }
+                .disabled(!opened || busy)
+            }
+        }
+        .overlay {
+            if busy, !opened { ProgressView() }
+        }
+        .task { await load() }
+        .refreshable { await load() }
+        .onDisappear {
+            if selected == nil {
+                opened = false
+                closing = Task {
+                    await drafts.flushAll()
+                    await account.closeGroupWorkspace()
+                }
+            }
+        }
+        .pageSheet(isPresented: $showingDeliverySettings, onDismiss: { Task { await load() } }) {
+            IskraXGroupDeliverySettingsView(account: account, capabilities: capabilities, drafts: drafts)
+        }
+        .alert(IskraXGroupStrings.text("New native group"), isPresented: $showingCreate) {
+            TextField(IskraXClassicStrings.text("Chat name"), text: $name)
+            Button(String(app: Strings.Folders.add)) { Task { await create() } }
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        }
+        .alert(String(app: Strings.Problem.title), isPresented: $failed) {
+            Button(String(app: Strings.Room.tryAgain)) { Task { await load() } }
+            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        }
+    }
+
+    private func load() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            await closing?.value
+            closing = nil
+            if !opened { try await account.openGroupWorkspace() }
+            let reply = try await Wire.send(.init(command: "list"), via: account)
+            guard !Task.isCancelled, reply.capabilities?.contains("native_groups") == true, let rooms = reply.rooms else {
+                throw Wire.Failure.invalid
+            }
+            self.rooms = rooms
+            capabilities = Set(reply.capabilities ?? [])
+            opened = true
+        } catch is CancellationError {
+        } catch {
+            if !Task.isCancelled {
+                rooms = []
+                capabilities = []
+                opened = false
+                failed = true
+            }
+        }
+    }
+
+    private func create() async {
+        guard opened, !busy else { return }
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let reply = try await Wire.send(.init(command: "create", name: title), via: account)
+            guard let room = reply.room, let rooms = reply.rooms, rooms.contains(room) else { throw Wire.Failure.invalid }
+            self.rooms = rooms
+            selected = room
+        } catch { failed = true }
+    }
+}
+
+struct IskraXGroupConversation: View {
+    typealias Wire = IskraXGroupWire
+    let account: IskraXAccountClient
+    let room: Wire.Room
+    let drafts: IskraXGroupDrafts
+    let onEnableSettings: () -> Void
+
+    #if ISKRA_X_STANDALONE
+    private struct EditDraft {
+        let id: String
+        let original: String
+        let message: Message
+        var text: String
+    }
+
+    private struct PendingChange {
+        let id: String
+        let change: Wire.MessageChange
+        let nonce: String
+        let original: String?
+    }
+
+    @State private var editing: EditDraft?
+    @State private var pendingChange: PendingChange?
+    @State private var deleteTarget: String?
+    @State private var showingDelete = false
+    @State private var reactionTarget: String?
+    @State private var showingReaction = false
+    @State private var emoji = ""
+    #endif
+
+    @State private var presentation: IskraXGroupPresentation?
+    @State private var draft = ""
+    @State private var replyingTo: String?
+    @State private var attempt: (text: String, reply: String?, nonce: String)?
+    @State private var busy = false
+    @State private var failed = false
+    @State private var showingInfo = false
+    @State private var showingDeliverySettings = false
+    @State private var syncReport: Wire.SyncReport?
+
+    private var lines: [Wire.Line] { presentation?.lines ?? [] }
+    private var storesDraft: Bool { presentation?.capabilities.contains("group_shared_drafts") == true }
+    private var currentDraft: String { storesDraft ? drafts.rooms[room.id]?.text ?? "" : draft }
+    private var composing: Binding<String> { Binding(get: { currentDraft }, set: updateDraft) }
+
+    private func updateDraft(_ text: String) {
+        if storesDraft { drafts.change(text, in: room.id) } else { draft = text }
+    }
+
+    var body: some View {
+        let byID = Dictionary(lines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        ScrollViewReader { scroll in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(lines) { line in
+                        if let message = line.message(quoted: line.replyTo.flatMap { byID[$0] }) {
+                            #if ISKRA_X_STANDALONE
+                            standaloneRow(message, line: line, scroll: scroll)
+                                .id(line.id)
+                            #else
+                            MessageRow(message: message, isOneToOne: false,
+                                       handlers: MessageHandlers(onReply: { replyingTo = line.id }, onOpenReply: { id in
+                                withAnimation(.smooth) { scroll.scrollTo(id, anchor: .center) }
+                            }, supportedActions: [], allowsReply: presentation?.canCompose == true, allowsRetry: false))
+                            .id(line.id)
+                            #endif
+                        } else {
+                            unclocked(line).id(line.id)
+                        }
+                    }
+                }
+                .padding(.horizontal, Theme.Spacing.roomy)
+                .padding(.vertical, Theme.Spacing.close)
+            }
+            .defaultScrollAnchor(.bottom)
+        }
+        #if !ISKRA_X_STANDALONE
+        .messageMenuLayer()
+        #endif
+        .refreshable { await load() }
+        .overlay {
+            if busy, presentation == nil { ProgressView() }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if let presentation {
+                if let syncReport { syncStatus(syncReport) }
+                if presentation.canCompose {
+                    VStack(spacing: Theme.Spacing.tight) {
+                        Text(presentation.deliveryNotice).font(.caption).foregroundStyle(.secondary)
+                        #if ISKRA_X_STANDALONE
+                        standaloneComposer.disabled(busy || pendingChange != nil)
+                        #else
+                        MessageComposer(draft: composing, context: replyContext, onCancelContext: { replyingTo = nil },
+                                        onSend: { Task { await send() } }, onChoosePhoto: {}, onChooseFile: {}, textOnly: true)
+                            .disabled(busy)
+                        #endif
+                        if storesDraft, drafts.rooms[room.id]?.failed == true {
+                            Button {
+                                Task { await drafts.flush(room.id) }
+                            } label: {
+                                Label(IskraXGroupStrings.text("Draft not saved. Try again"), systemImage: "exclamationmark.circle")
+                            }
+                            .font(.caption)
+                        }
+                    }
+                } else {
+                    Text(presentation.deliveryNotice).padding(Theme.Spacing.roomy)
+                }
+            }
+        }
+        .navigationTitle(presentation?.room.name ?? room.name)
+        .toolbar {
+            if let presentation, presentation.canCompose, presentation.capabilities.contains("group_delivery") {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { Task { await synchronize() } } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .accessibilityLabel(IskraXGroupStrings.text("Synchronize group"))
+                    }
+                    .disabled(busy)
+                }
+            }
+            ToolbarItem(placement: .principal) {
+                RoomTitle(name: presentation?.room.name ?? room.name, privacy: .protected,
+                          subtitle: IskraXGroupStrings.text("Native Iskra X profile")) { showingInfo = true }
+                    .disabled(presentation == nil)
+            }
+        }
+        .task { await load() }
+        .onDisappear {
+            drafts.focus(false, in: room.id)
+            Task { await drafts.flush(room.id) }
+        }
+        .alert(String(app: Strings.Problem.title), isPresented: $failed) {
+            #if ISKRA_X_STANDALONE
+            if pendingChange != nil {
+                Button(String(app: Strings.Room.tryAgain)) { Task { await commitChange() } }
+                Button(String(app: Strings.Folders.cancel), role: .cancel) { pendingChange = nil }
+            } else {
+                Button(String(app: Strings.Room.tryAgain)) { Task { await load() } }
+            }
+            #else
+            Button(String(app: Strings.Room.tryAgain)) { Task { await load() } }
+            #endif
+        }
+        #if ISKRA_X_STANDALONE
+        .alert(String(app: Strings.MessageMenu.deleteConfirmTitle), isPresented: $showingDelete, presenting: deleteTarget) { id in
+            Button(String(app: Strings.MessageMenu.delete), role: .destructive) {
+                Task { await startChange(.delete, id: id) }
+            }
+            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        } message: { _ in
+            Text(Strings.MessageMenu.deleteConfirmMessage)
+        }
+        .alert(String(app: Strings.MessageMenu.addReaction), isPresented: $showingReaction, presenting: reactionTarget) { id in
+            TextField(String(app: Strings.MessageMenu.emoji), text: $emoji)
+            Button(String(app: Strings.MessageMenu.addReaction)) {
+                let entered = emoji
+                Task { await startChange(.reaction(emoji: entered, present: true), id: id) }
+            }
+            .disabled(!Wire.MessageChange.acceptsEmoji(emoji))
+            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        }
+        #endif
+        .pageSheet(isPresented: $showingInfo) {
+            if let presentation {
+                IskraXGroupDetails(account: account, presentation: presentation, syncReport: syncReport, onInvite: { room, report in
+                    self.presentation = IskraXGroupPresentation(room: room, lines: presentation.lines,
+                                                                capabilities: presentation.capabilities)
+                    syncReport = report
+                }, onMembershipChange: { room, messages, report in
+                    self.presentation = IskraXGroupPresentation(room: room, lines: messages, capabilities: presentation.capabilities)
+                    syncReport = report
+                }, onEnableSettings: {
+                    showingInfo = false
+                    onEnableSettings()
+                })
+            }
+        }
+        .pageSheet(isPresented: $showingDeliverySettings, onDismiss: {
+            syncReport = nil
+            if storesDraft { Task { try? await drafts.restore(room.id) } }
+        }) {
+            if let presentation {
+                IskraXGroupDeliverySettingsView(account: account, capabilities: presentation.capabilities, drafts: drafts)
+            }
+        }
+    }
+
+    #if ISKRA_X_STANDALONE
+    private func standaloneRow(_ message: Message, line: Wire.Line, scroll: ScrollViewProxy) -> some View {
+        let canChange = !busy && pendingChange == nil
+        let canEdit = canChange && editing == nil && presentation?.canEditOrDelete(line) == true
+        let canDelete = canChange && presentation?.canEditOrDelete(line) == true
+        let canReact = canChange && presentation?.canReact(to: line) == true
+        return IskraXTextMessageRow(
+            message: message, isOneToOne: false,
+            onReply: presentation?.canCompose == true && editing == nil && !line.deleted ? { replyingTo = line.id } : nil,
+            onOpenReply: { id in withAnimation(.smooth) { scroll.scrollTo(id, anchor: .center) } },
+            onEdit: canEdit ? { beginEdit(line.id) } : nil,
+            onDelete: canDelete ? {
+                deleteTarget = line.id
+                showingDelete = true
+            } : nil,
+            onReaction: canReact ? { key in beginReaction(line.id, key: key) } : nil
+        )
+    }
+
+    private var standaloneComposer: some View {
+        let text = Binding(get: { editing?.text ?? currentDraft }, set: { value in
+            if editing != nil { editing?.text = value } else { updateDraft(value) }
+        })
+        let context = editing.map { ComposerContext.editing($0.message) } ?? replyContext
+        let canSubmit = editing.map {
+            $0.text.utf8.count <= 16 * 1024 && !$0.text.utf8.elementsEqual($0.original.utf8)
+        } ?? true
+        return IskraXTextComposer(draft: text, context: context, onCancelContext: {
+            if editing != nil { editing = nil } else { replyingTo = nil }
+        }, canSubmit: canSubmit, onFocusChange: { focused in
+            if storesDraft { drafts.focus(focused, in: room.id) }
+        }, onSend: {
+            if let editing {
+                Task { await startChange(.edit(editing.text), id: editing.id, original: editing.original) }
+            } else {
+                Task { await send() }
+            }
+        })
+    }
+
+    private func beginEdit(_ id: String) {
+        guard !busy, pendingChange == nil, editing == nil, let line = lines.first(where: { $0.id == id }),
+              presentation?.canEditOrDelete(line) == true, let text = line.text,
+              let message = line.message(quoted: nil) else { return }
+        editing = EditDraft(id: id, original: text, message: message, text: text)
+    }
+
+    private func beginReaction(_ id: String, key: String?) {
+        guard !busy, pendingChange == nil, let line = lines.first(where: { $0.id == id }),
+              presentation?.canReact(to: line) == true else { return }
+        if let key {
+            let present = !line.hasOwnReaction(key)
+            Task { await startChange(.reaction(emoji: key, present: present), id: id) }
+        } else {
+            reactionTarget = id
+            emoji = ""
+            showingReaction = true
+        }
+    }
+
+    private func startChange(_ change: Wire.MessageChange, id: String, original: String? = nil) async {
+        guard !busy, pendingChange == nil else { return }
+        if case let .reaction(emoji, _) = change, !Wire.MessageChange.acceptsEmoji(emoji) { return }
+        if case let .edit(text) = change,
+           text.utf8.count > 16 * 1024 || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+        do {
+            pendingChange = PendingChange(id: id, change: change, nonce: try IskraXNativeConversationClient.nonce(), original: original)
+            await commitChange()
+        } catch { failed = true }
+    }
+
+    private func commitChange() async {
+        guard !busy, let attempt = pendingChange else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let latest = try await IskraXGroupPresentation.read(room: room.id, via: account)
+            presentation = latest
+            guard latest.canChangeMessages, let current = latest.lines.first(where: { $0.id == attempt.id }),
+                  authorized(attempt.change, line: current) else {
+                pendingChange = nil
+                if editing?.id == attempt.id { editing = nil }
+                throw Wire.Failure.rejected
+            }
+            syncReport = nil
+            if !attempt.change.isApplied(to: current) {
+                if let original = attempt.original, current.text?.utf8.elementsEqual(original.utf8) != true {
+                    pendingChange = nil
+                    editing = nil
+                    throw Wire.Failure.rejected
+                }
+                let result = try await Wire.send(.init(command: "change_message", room: room.id, nonce: attempt.nonce,
+                                                      eventId: attempt.id, change: attempt.change), via: account)
+                guard let messages = result.messages, let line = messages.first(where: { $0.id == attempt.id }),
+                      attempt.change.isApplied(to: line) else { throw Wire.Failure.invalid }
+                presentation = IskraXGroupPresentation(room: latest.room, lines: messages, capabilities: latest.capabilities)
+            }
+            if case .edit = attempt.change { editing = nil }
+            if case .delete = attempt.change {
+                if editing?.id == attempt.id { editing = nil }
+                if replyingTo == attempt.id { replyingTo = nil }
+            }
+            pendingChange = nil
+        } catch { failed = true }
+    }
+
+    private func authorized(_ change: Wire.MessageChange, line: Wire.Line) -> Bool {
+        switch change {
+        case .edit: line.outgoing && !line.deleted && line.text != nil
+        case .delete: line.outgoing && (line.deleted || line.text != nil)
+        case .reaction: !line.deleted && line.text != nil
+        }
+    }
+    #endif
+
+    private func syncStatus(_ report: Wire.SyncReport) -> some View {
+        VStack(spacing: Theme.Spacing.tight) {
+            Text(report.heading).font(.caption.weight(.medium))
+            if report.status == .routeRequired || report.status == .waitingForContact {
+                Button(IskraXGroupStrings.text("Group delivery settings")) { showingDeliverySettings = true }
+                    .font(.caption)
+            }
+        }
+        .foregroundStyle(.secondary)
+    }
+
+    private var replyContext: ComposerContext? {
+        guard let id = replyingTo, let line = lines.first(where: { $0.id == id && !$0.deleted }),
+              let message = line.message(quoted: nil) else { return nil }
+        return .replying(message)
+    }
+
+    private func unclocked(_ line: Wire.Line) -> some View {
+        let body = line.deleted ? String(localized: CoreStrings.Preview.deleted)
+            : line.text ?? String(localized: CoreStrings.Preview.unreadable)
+        return VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+            if !line.outgoing { Text(line.displayName).font(.caption).foregroundStyle(.secondary) }
+            Text(body).messageBubble(line.outgoing ? .own : .incoming)
+        }
+        .frame(maxWidth: .infinity, alignment: line.outgoing ? .trailing : .leading)
+    }
+
+    private func load() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let latest = try await IskraXGroupPresentation.read(room: room.id, via: account)
+            guard !Task.isCancelled else { return }
+            if presentation?.room != latest.room || presentation?.queuedCount != latest.queuedCount { syncReport = nil }
+            presentation = latest
+            if latest.canCompose, storesDraft { try? await drafts.restore(room.id) }
+        } catch is CancellationError {
+        } catch {
+            if !Task.isCancelled {
+                presentation = nil
+                syncReport = nil
+                showingInfo = false
+                failed = true
+            }
+        }
+    }
+
+    private func send() async {
+        let text = currentDraft
+        let draftRevision = drafts.rooms[room.id]?.revision
+        let reply = replyingTo
+        guard let presentation, presentation.canCompose, !busy,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if reply != nil, replyContext == nil { failed = true; return }
+        busy = true
+        defer { busy = false }
+        do {
+            let nonce: String
+            if let attempt, attempt.text.utf8.elementsEqual(text.utf8), attempt.reply == reply { nonce = attempt.nonce }
+            else {
+                nonce = try IskraXNativeConversationClient.nonce()
+                attempt = (text, reply, nonce)
+            }
+            let result = try await Wire.send(.init(command: "send", room: room.id, nonce: nonce, text: text, replyTo: reply),
+                                             via: account)
+            guard let messages = result.messages else { throw Wire.Failure.invalid }
+            self.presentation = IskraXGroupPresentation(room: presentation.room, lines: messages,
+                                                        capabilities: presentation.capabilities)
+            syncReport = nil
+            attempt = nil
+            if currentDraft.utf8.elementsEqual(text.utf8), replyingTo == reply,
+               !storesDraft || drafts.rooms[room.id]?.revision == draftRevision {
+                updateDraft("")
+                replyingTo = nil
+                if storesDraft { await drafts.flush(room.id) }
+            }
+        } catch { failed = true }
+    }
+
+    private func synchronize() async {
+        guard let presentation, presentation.canCompose, presentation.capabilities.contains("group_delivery"), !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let snapshot = try await Wire.send(.init(command: "sync", room: room.id), via: account)
+            guard let updated = snapshot.room, updated.id == room.id, let messages = snapshot.messages,
+                  let report = snapshot.sync, report.published >= 0, report.received >= 0, report.queued >= 0 else {
+                throw Wire.Failure.invalid
+            }
+            self.presentation = IskraXGroupPresentation(room: updated, lines: messages, capabilities: presentation.capabilities)
+            syncReport = report
+            if updated.status == .active, storesDraft { try? await drafts.restore(room.id) }
+        } catch is CancellationError {
+        } catch { failed = true }
+    }
+}
+
+private struct IskraXGroupDetails: View {
+    let account: IskraXAccountClient
+    let presentation: IskraXGroupPresentation
+    let syncReport: IskraXGroupWire.SyncReport?
+    let onInvite: (IskraXGroupWire.Room, IskraXGroupWire.SyncReport) -> Void
+    let onMembershipChange: (IskraXGroupWire.Room, [IskraXGroupWire.Line], IskraXGroupWire.SyncReport) -> Void
+    let onEnableSettings: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var mayEnableSettings = false
+    @State private var confirmingSettings = false
+    @State private var enablingSettings = false
+    @State private var settingsFailed = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Label(IskraXGroupStrings.text("Native Iskra X profile"), systemImage: "lock.shield")
+                    Label { Text(Strings.Room.participants(presentation.room.memberCount)) }
+                    icon: { Image(systemName: "person.2") }
+                    LabeledContent(IskraXGroupStrings.text("MLS epoch")) {
+                        Text(presentation.room.epoch, format: .number.grouping(.never))
+                    }
+                }
+                Section {
+                    LabeledContent(IskraXGroupStrings.text("Queued messages")) {
+                        Text(presentation.queuedCount, format: .number)
+                    }
+                    if let syncReport {
+                        LabeledContent(IskraXGroupStrings.text("Relay acknowledgements")) {
+                            Text(syncReport.published, format: .number)
+                        }
+                        LabeledContent(IskraXGroupStrings.text("Messages received")) {
+                            Text(syncReport.received, format: .number)
+                        }
+                    }
+                } footer: {
+                    Text(presentation.deliveryNotice)
+                }
+                if presentation.canCompose, presentation.capabilities.contains("group_membership_controls") {
+                    IskraXGroupRosterSection(account: account, room: presentation.room, updated: onMembershipChange)
+                }
+                if presentation.canCompose, presentation.capabilities.contains("group_invites") {
+                    Section {
+                        NavigationLink {
+                            IskraXGroupInvitationsView(account: account, describing: presentation.room)
+                        } label: {
+                            Label(IskraXGroupStrings.text("Your group contact descriptor"), systemImage: "person.text.rectangle")
+                        }
+                        NavigationLink {
+                            IskraXGroupInviteContactView(account: account, room: presentation.room, onInvite: onInvite)
+                        } label: {
+                            Label(IskraXGroupStrings.text("Invite a verified contact"), systemImage: "person.badge.plus")
+                        }
+                    }
+                }
+                if mayEnableSettings {
+                    Section {
+                        Button(IskraXGroupStrings.text("Use group for draft sync")) { confirmingSettings = true }
+                            .disabled(enablingSettings)
+                    }
+                }
+            }
+            .formStyle(.groupedRows)
+            .navigationTitle(IskraXGroupStrings.text("Group details"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(String(app: Strings.Folders.done)) { dismiss() }
+                }
+            }
+        }
+        .task {
+            guard presentation.canCompose, presentation.lines.isEmpty, presentation.capabilities.contains("group_shared_drafts"),
+                  let state = try? await IskraXGroupWire.send(.init(command: "settings_sync_status"), via: account) else { return }
+            mayEnableSettings = state.settingsRoom == nil
+        }
+        .alert(IskraXGroupStrings.text("Use group for draft sync"), isPresented: $confirmingSettings) {
+            Button(IskraXGroupStrings.text("Enable draft sync")) { Task { await enableSettings() } }
+            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        } message: {
+            Text(IskraXGroupStrings.text("Use an empty group with only your devices. It will move out of the chat list."))
+        }
+        .alert(IskraXGroupStrings.text("Draft sync needs an empty group with only your verified devices."), isPresented: $settingsFailed) {
+            Button(String(app: Strings.Problem.ok), role: .cancel) {}
+        }
+    }
+
+    private func enableSettings() async {
+        guard mayEnableSettings, !enablingSettings else { return }
+        enablingSettings = true
+        defer { enablingSettings = false }
+        do {
+            let result = try await IskraXGroupWire.send(.init(command: "enable_settings_sync", room: presentation.room.id), via: account)
+            guard result.settingsRoom == presentation.room.id else { throw IskraXGroupWire.Failure.invalid }
+            onEnableSettings()
+        } catch { settingsFailed = true }
+    }
+}
+
+private struct IskraXGroupRosterSection: View {
+    typealias Wire = IskraXGroupWire
+
+    let account: IskraXAccountClient
+    let room: Wire.Room
+    let updated: (Wire.Room, [Wire.Line], Wire.SyncReport) -> Void
+    @State private var roster: Wire.Roster?
+    @State private var removeTarget: Wire.Member?
+    @State private var confirmingRemoval = false
+    @State private var busy = false
+    @State private var failed = false
+    @State private var status: Wire.SyncReport.Status?
+
+    var body: some View {
+        Section(IskraXGroupStrings.text("Group members")) {
+            if let roster {
+                ForEach(roster.members) { member in
+                    HStack {
+                        memberDetails(member)
+                        if roster.mayRemove(member) {
+                            Spacer(minLength: Theme.Spacing.close)
+                            Button(role: .destructive) {
+                                removeTarget = member
+                                confirmingRemoval = true
+                            } label: {
+                                Image(systemName: "person.badge.minus")
+                                    .accessibilityLabel(IskraXGroupStrings.text("Remove device from group"))
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+                Button(IskraXGroupStrings.text("Update group keys")) { Task { await change() } }
+                if let status, status != .synchronized {
+                    Text(Wire.SyncReport(published: 0, received: 0, queued: 0, status: status).heading)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if busy { ProgressView() }
+        }
+        .disabled(busy)
+        .task(id: room.epoch) { await load() }
+        .alert(IskraXGroupStrings.text("Remove device from group?"), isPresented: $confirmingRemoval, presenting: removeTarget) { member in
+            Button(IskraXGroupStrings.text("Remove device from group"), role: .destructive) { Task { await change(removing: member) } }
+            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        } message: { member in
+            Text(member.device).monospaced()
+        }
+        .alert(String(app: Strings.Problem.title), isPresented: $failed) {
+            Button(String(app: Strings.Room.tryAgain)) { Task { await load() } }
+            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        }
+    }
+
+    private func memberDetails(_ member: Wire.Member) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+            if member.local { Text(IskraXGroupStrings.text("This device")).font(.headline) }
+            if member.owner { Text(IskraXGroupStrings.text("Group owner")).font(.caption).foregroundStyle(.secondary) }
+            LabeledContent(IskraXGroupStrings.text("Account fingerprint")) {
+                Text(String(member.account.prefix(12))).font(.caption.monospaced()).accessibilityLabel(member.account)
+            }
+            LabeledContent(IskraXGroupStrings.text("Device fingerprint")) {
+                Text(String(member.device.prefix(12))).font(.caption.monospaced()).accessibilityLabel(member.device)
+            }
+        }
+    }
+
+    private func read() async throws -> Wire.Roster {
+        try await Wire.Roster(Wire.send(.init(command: "group_members", room: room.id), via: account))
+    }
+
+    private func load() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do { roster = try await read() }
+        catch is CancellationError {}
+        catch {
+            roster = nil
+            failed = true
+        }
+    }
+
+    private func change(removing member: Wire.Member? = nil) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let current = try await read()
+            if let member, !current.mayRemove(member) {
+                roster = current
+                throw Wire.Failure.rejected
+            }
+            let command = member == nil ? "rekey_group" : "remove_group_member"
+            let request = Wire.Request(command: command, room: room.id, account: member?.account, device: member?.device)
+            let response = try await Wire.send(request, via: account)
+            guard let result = response.room, result.id == room.id, result.epoch >= room.epoch,
+                  let messages = response.messages, let report = response.sync,
+                  report.published >= 0, report.received >= 0, report.queued >= 0 else { throw Wire.Failure.invalid }
+            status = report.status
+            roster = nil
+            updated(result, messages, report)
+            if result.status == .active { roster = try await read() }
+        } catch is CancellationError {} catch { failed = true }
+    }
+}
+#endif

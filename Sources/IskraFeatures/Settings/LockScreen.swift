@@ -1,6 +1,10 @@
 import SwiftUI
+#if !ISKRA_X_STANDALONE
 import IskraCore
+#endif
 import IskraDesign
+
+typealias EmergencyPINAction = @MainActor (String) async throws -> Bool
 
 /// The shield the app wears while it is locked. An opaque cover — so nothing behind it can be read
 /// or screenshotted — with the one thing to do: unlock. It asks the system for Face ID, Touch ID,
@@ -10,8 +14,12 @@ import IskraDesign
 /// It carries no way out but authentication. A "Cancel" here would be a lock with a back door.
 struct LockScreen: View {
     let appLock: AppLock
+    var emergencyPIN: EmergencyPINAction?
 
     @State private var isAuthenticating = false
+    #if DEBUG || ISKRA_X_STANDALONE
+    @State private var enteringEmergencyPIN = false
+    #endif
 
     var body: some View {
         ZStack {
@@ -34,11 +42,27 @@ struct LockScreen: View {
                 }
                 .buttonStyle(.glassAction)
                 .disabled(isAuthenticating)
+                #if DEBUG || ISKRA_X_STANDALONE
+                if emergencyPIN != nil {
+                    Button { enteringEmergencyPIN = true } label: {
+                        Text("Enter emergency PIN", tableName: "IskraXEmergency", bundle: .module)
+                    }
+                    .buttonStyle(.glassSecondary)
+                    .disabled(isAuthenticating)
+                }
+                #endif
             }
             .padding(Theme.Spacing.generous)
         }
         // Ask straight away — the button is the retry, not the first ask.
         .task { unlock() }
+        #if DEBUG || ISKRA_X_STANDALONE
+        .pageSheet(isPresented: $enteringEmergencyPIN) {
+            if let emergencyPIN {
+                IskraXEmergencyPINPrompt(setup: false, submit: emergencyPIN)
+            }
+        }
+        #endif
     }
 
     private func unlock() {

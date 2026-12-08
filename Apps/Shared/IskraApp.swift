@@ -62,6 +62,16 @@ struct IskraApp: App {
             BridgeProbe.runAndExit()
         }
 
+        if IskraXClassicProbe.wasRequested {
+            IskraXClassicProbe.runAndExit()
+        }
+        if IskraXNativeProbe.wasRequested {
+            IskraXNativeProbe.runAndExit()
+        }
+        if IskraXGroupProbe.wasRequested {
+            IskraXGroupProbe.runAndExit()
+        }
+
         // `Iskra --probe-notification <roomID> <eventID>` decrypts one event the way the
         // notification extension will. A push carries nothing but those two identifiers, so
         // this needs no push gateway to be honest — see NotificationProbe, and ROADMAP stage 7.

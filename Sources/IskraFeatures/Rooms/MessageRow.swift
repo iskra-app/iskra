@@ -103,7 +103,7 @@ struct MessageRow: View {
         // out from under its own reactions left them hanging in the air where it had been.
         .swipeToReply(message,
                       dragsToward: message.isOwn ? .leading : .trailing,
-                      onReply: handlers.onReply)
+                      onReply: handlers.onReply, enabled: handlers.allowsReply)
         .padding(.top, opensDay ? 0
                                 : message.isContinuation ? Theme.Spacing.withinRun
                                                          : Theme.Spacing.betweenSenders)
@@ -211,9 +211,9 @@ struct MessageRow: View {
                     // so the clock is exactly where it was.
                     HStack(alignment: .center, spacing: Theme.Spacing.close) {
                         SendFailureBadge(failure: failure,
-                                         onRetry: handlers.onRetry,
+                                         onRetry: handlers.allowsRetry ? handlers.onRetry : nil,
                                          onSendAnyway: handlers.onSendAnyway,
-                                         onDiscard: handlers.onDiscard)
+                                         onDiscard: handlers.supportedActions.contains(.discard) ? handlers.onDiscard : nil)
                         actionableContent
                     }
                 } else {
@@ -290,7 +290,8 @@ struct MessageRow: View {
                         onToggle: handlers.onToggleReaction,
                         onShowReactors: handlers.loadReactors == nil ? nil : { key in
                             reactorsRequest = ReactorsRequest(filter: key)
-                        })
+                        },
+                        allowChanges: handlers.supportedActions.contains(.react))
             .reactorsSheet($reactorsRequest, reactions: message.reactions, load: handlers.loadReactors,
                            loadReaders: handlers.loadReaders)
     }
@@ -370,6 +371,7 @@ struct BubbleReactions: View {
     let message: Message
     let onToggle: (String) -> Void
     var onShowReactors: ((String) -> Void)?
+    var allowChanges = true
 
     var body: some View {
         ReactionCluster(isOwn: message.isOwn) {
@@ -379,6 +381,7 @@ struct BubbleReactions: View {
                              onShowReactors: onShowReactors.map { show in { show(reaction.key) } }) {
                     onToggle(reaction.key)
                 }
+                .disabled(!allowChanges)
                 // From nothing, and back to it: a reaction is a small event, and the one place in a
                 // conversation that is allowed to pop. The fade hides the last speck of glass.
                 .transition(.asymmetric(insertion: .scale(scale: 0.01),
@@ -598,13 +601,13 @@ struct SendFailureBadge: View {
 
     /// Sends this one message again. Only ever offered where that can work — see
     /// `SendFailure.canRetry`.
-    let onRetry: () -> Void
+    let onRetry: (() -> Void)?
 
     /// Sends it past a verification that no longer holds — see `SendFailure.canSendAnyway`.
     var onSendAnyway: () -> Void = {}
 
-    /// Throws the message away. Always offered, because it always works.
-    let onDiscard: () -> Void
+    /// Drop the failed send when the active conversation store supports it.
+    let onDiscard: (() -> Void)?
 
     @State private var isShowingReason = false
 
@@ -634,15 +637,19 @@ struct SendFailureBadge: View {
         }
         .buttonStyle(.plain)
         .popover(isPresented: $isShowingReason) {
-            SendFailureReason(failure: failure, onRetry: {
-                isShowingReason = false
-                onRetry()
+            SendFailureReason(failure: failure, onRetry: onRetry.map { retry in
+                {
+                    isShowingReason = false
+                    retry()
+                }
             }, onSendAnyway: {
                 isShowingReason = false
                 onSendAnyway()
-            }, onDiscard: {
-                isShowingReason = false
-                onDiscard()
+            }, onDiscard: onDiscard.map { discard in
+                {
+                    isShowingReason = false
+                    discard()
+                }
             })
             // Without this an iPhone turns the popover into a half-height sheet, which is
             // a whole ceremony for one sentence.
@@ -663,9 +670,9 @@ struct SendFailureBadge: View {
 /// simulator and hoping.
 struct SendFailureReason: View {
     let failure: SendFailure
-    let onRetry: () -> Void
+    let onRetry: (() -> Void)?
     var onSendAnyway: () -> Void = {}
-    let onDiscard: () -> Void
+    let onDiscard: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.close) {
@@ -685,7 +692,7 @@ struct SendFailureReason: View {
                 // the message up, fail on the very same thing, and hand back the very same
                 // red badge — a button that does that is worse than no button, because it
                 // looks like the app is working on a problem it cannot touch.
-                if failure.canRetry {
+                if failure.canRetry, let onRetry {
                     Button(action: onRetry) {
                         Label(Strings.Message.Delivery.sendAgain, systemImage: "arrow.clockwise")
                             .frame(maxWidth: .infinity)
@@ -704,18 +711,16 @@ struct SendFailureReason: View {
                     .buttonStyle(.primaryAction)
                 }
 
-                // Always offered, and on the failures above it is the only thing here: a
-                // message the queue can never get out is otherwise stuck to the timeline for
-                // good, retried on every launch, with a red badge that says so and no way to
-                // answer it. This is that way. It is destructive and looks it — but what it
-                // destroys is a message nobody has ever seen.
-                Button(role: .destructive, action: onDiscard) {
-                    Label(Strings.Message.Delivery.discard, systemImage: "trash")
-                        .frame(maxWidth: .infinity)
+                // Where the store supports removal, the failed item can be cleared locally.
+                if let onDiscard {
+                    Button(role: .destructive, action: onDiscard) {
+                        Label(Strings.Message.Delivery.discard, systemImage: "trash")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                    .destructiveTint()
                 }
-                .buttonStyle(.bordered)
-                .tint(.red)
-                .destructiveTint()
             }
             .padding(.top, Theme.Spacing.tight)
         }

@@ -710,7 +710,7 @@ public struct RoomListView: View {
     }
 }
 
-private extension View {
+extension View {
     /// The list's own look, or the Mac's.
     ///
     /// `.plain` is the app's: flat rows, hairlines drawn by hand between them, and a row that fills

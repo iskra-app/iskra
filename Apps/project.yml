@@ -109,11 +109,34 @@ targetTemplates:
           /usr/libexec/PlistBuddy -c "Delete :IskraCommit" "$SRCROOT/$INFOPLIST_FILE" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :IskraCommit string $commit" "$SRCROOT/$INFOPLIST_FILE"
 
+  IskraXFixture:
+    postBuildScripts:
+      - name: Embed the optional Iskra X SDKs
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          destination="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          embed() {
+            input="$1"
+            name="$2"
+            if [ "$CONFIGURATION" != Debug ] || [ -z "$input" ]; then
+              rm -f "$destination/$name"
+              return
+            fi
+            test -f "$input"
+            mkdir -p "$destination"
+            install -m 755 "$input" "$destination/$name"
+            /usr/bin/install_name_tool -id "@rpath/$name" "$destination/$name"
+            /usr/bin/codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$destination/$name"
+          }
+          embed "${ISKRA_X_FIXTURE_LIBRARY:-}" libiskra_x_sdk.dylib
+          embed "${ISKRA_X_CLASSIC_LIBRARY:-}" libiskra_x_classic.dylib
+
 targets:
   Iskra (iOS):
     type: application
     platform: iOS
-    templates: [Stamped]
+    templates: [Stamped, IskraXFixture]
     scheme: {}
     sources:
       - path: Shared
@@ -543,7 +566,7 @@ targets:
   Iskra (macOS):
     type: application
     platform: macOS
-    templates: [Stamped]
+    templates: [Stamped, IskraXFixture]
     sources:
       - path: Shared
       - path: ../icons/iskra-spark.icon

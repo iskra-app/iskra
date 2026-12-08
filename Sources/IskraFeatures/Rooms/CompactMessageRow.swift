@@ -191,7 +191,7 @@ struct CompactMessageRow: View {
             // one thing this layout guarantees.
             if case let .failed(failure)? = message.delivery {
                 SendFailureBadge(failure: failure,
-                                 onRetry: handlers.onRetry,
+                                 onRetry: handlers.allowsRetry ? handlers.onRetry : nil,
                                  onSendAnyway: handlers.onSendAnyway,
                                  onDiscard: handlers.onDiscard)
             }

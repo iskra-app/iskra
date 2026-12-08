@@ -295,7 +295,7 @@ struct MessageActions<Content: View>: View {
             // reason to guard it here as well as in the menu. A double tap that puts no pill on
             // the message reads as an app that did not notice the tap, so somebody would tap
             // again, harder, and go on tapping. See `isOffline`.
-            guard message.canReact, !isOffline else { return }
+            guard canReact else { return }
             quickTaps += 1
             handlers.onToggleReaction(quickReaction)
         }
@@ -321,7 +321,7 @@ struct MessageActions<Content: View>: View {
             id: message.id,
             anchor: rect,
             isOwn: message.isOwn,
-            canReact: message.canReact && !isOffline,
+            canReact: canReact,
             mine: Set(message.reactions.filter(\.isMine).map(\.key)),
             content: AnyView(lifted),
             isPicture: message.isPicture,
@@ -356,7 +356,8 @@ struct MessageActions<Content: View>: View {
             .overlay {
                 // To be seen, not pressed: under an open menu a press means closing it.
                 if carriesReactions {
-                    BubbleReactions(message: message, onToggle: handlers.onToggleReaction)
+                    BubbleReactions(message: message, onToggle: handlers.onToggleReaction,
+                                    allowChanges: handlers.supportedActions.contains(.react))
                         .allowsHitTesting(false)
                 }
             }
@@ -374,7 +375,7 @@ struct MessageActions<Content: View>: View {
     /// not things to do, and the menu shows them only as lines to read.
     @ViewBuilder
     private var spokenActions: some View {
-        if message.canReact && !isOffline {
+        if canReact {
             let isMine = message.reactions.contains { $0.key == quickReaction && $0.isMine }
             Button(String(app: isMine ? Strings.Message.Menu.removeQuick(quickReaction)
                                       : Strings.Message.Menu.addQuick(quickReaction))) {
@@ -385,6 +386,10 @@ struct MessageActions<Content: View>: View {
         ForEach(sections.flatMap(\.actions).filter { $0.manner != .fact }) { action in
             Button(String(app: action.title), action: action.perform)
         }
+    }
+
+    private var canReact: Bool {
+        handlers.supportedActions.contains(.react) && message.canReact && !isOffline
     }
 
     // MARK: - What the menu offers
@@ -439,7 +444,7 @@ struct MessageActions<Content: View>: View {
     private var doing: [MessageMenuAction] {
         var actions: [MessageMenuAction] = []
 
-        if message.canReply {
+        if handlers.allowsReply, message.canReply {
             actions.append(MessageMenuAction(title: Strings.Message.Menu.reply,
                                              systemImage: "arrowshape.turn.up.left",
                                              perform: handlers.onReply))
@@ -453,7 +458,7 @@ struct MessageActions<Content: View>: View {
                                              perform: onOpenThread))
         }
 
-        if message.canEdit && !isOffline {
+        if handlers.supportedActions.contains(.edit), message.canEdit, !isOffline {
             actions.append(MessageMenuAction(title: Strings.Message.Menu.edit,
                                              systemImage: "pencil",
                                              perform: handlers.onEdit))
@@ -497,10 +502,16 @@ struct MessageActions<Content: View>: View {
         // room's state and needs the power level for it — and that refusal is said in an alert
         // rather than predicted here, because a menu item that quietly disappears teaches the
         // user nothing about why.
-        if message.canReply && !isOffline {
+        if handlers.supportedActions.contains(.pin), message.canReply, !isOffline {
             actions.append(MessageMenuAction(title: isPinned ? Strings.Message.Menu.unpin : Strings.Message.Menu.pin,
                                              systemImage: isPinned ? "pin.slash" : "pin",
                                              perform: handlers.onTogglePin))
+        }
+
+        if let favorite = handlers.favorite, !message.isDeleted {
+            actions.append(MessageMenuAction(title: favorite.title,
+                                             systemImage: favorite.isSaved ? "star.slash" : "star",
+                                             perform: favorite.toggle))
         }
 
         // Several at once: forward them together, copy them as one piece of text, delete a run of
@@ -545,7 +556,8 @@ struct MessageActions<Content: View>: View {
         var actions: [MessageMenuAction] = []
 
         // Your own, or — for a moderator the room allows it — anybody's.
-        if (message.canDelete || (handlers.canDeleteOthers && message.canBeDeletedByModerator)) && !isOffline {
+        if handlers.supportedActions.contains(.delete),
+           (message.canDelete || (handlers.canDeleteOthers && message.canBeDeletedByModerator)), !isOffline {
             actions.append(MessageMenuAction(title: Strings.Message.Menu.delete,
                                              systemImage: "trash",
                                              manner: .destructive,
@@ -555,7 +567,7 @@ struct MessageActions<Content: View>: View {
         // Reporting is for somebody else's message — you do not flag your own — and only one the
         // server has, since a report points at an event ID. A deleted message has nothing left to
         // report. Offline there is no moderator to reach.
-        if !message.isOwn && !message.isDeleted && !isOffline {
+        if handlers.supportedActions.contains(.report), !message.isOwn, !message.isDeleted, !isOffline {
             actions.append(MessageMenuAction(title: Strings.Message.Menu.report,
                                              systemImage: "exclamationmark.bubble",
                                              manner: .destructive,
@@ -697,6 +709,7 @@ struct SwipeToReply: ViewModifier {
     let dragsToward: HorizontalEdge
 
     let onReply: () -> Void
+    var enabled = true
 
     /// How far the row has been dragged toward the centre, and whether that drag has passed the
     /// point where letting go fires the reply. The offset springs back either way — the swipe is a
@@ -719,7 +732,7 @@ struct SwipeToReply: ViewModifier {
     private static let threshold: CGFloat = 56
 
     func body(content: Content) -> some View {
-        if message.canReply {
+        if enabled, message.canReply {
             content
                 .offset(x: dragOffset)
                 // The arrow waits on the edge the message is coming away from, which is the
@@ -872,8 +885,8 @@ extension View {
     /// Goes on the whole row, not the content.
     func swipeToReply(_ message: Message,
                       dragsToward: HorizontalEdge,
-                      onReply: @escaping () -> Void) -> some View {
-        modifier(SwipeToReply(message: message, dragsToward: dragsToward, onReply: onReply))
+                      onReply: @escaping () -> Void, enabled: Bool = true) -> some View {
+        modifier(SwipeToReply(message: message, dragsToward: dragsToward, onReply: onReply, enabled: enabled))
     }
 }
 
