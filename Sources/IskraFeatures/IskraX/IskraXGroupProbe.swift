@@ -17,8 +17,9 @@ public enum IskraXGroupProbe {
                 let verifyActions = CommandLine.arguments.contains("--verify-native-group-actions")
                 let verifyDrafts = CommandLine.arguments.contains("--verify-native-group-drafts")
                 let verifyRoster = CommandLine.arguments.contains("--verify-native-group-roster")
+                let verifyOrganization = CommandLine.arguments.contains("--verify-native-group-organization")
                 try await run(verifyDelivery: verifyDelivery, verifyActions: verifyActions, verifyDrafts: verifyDrafts,
-                              verifyRoster: verifyRoster)
+                              verifyRoster: verifyRoster, verifyOrganization: verifyOrganization)
                 FileHandle.standardOutput.write(Data("Iskra X native groups: queued text, reopen and group database erasure verified\n".utf8))
                 if verifyDelivery {
                     FileHandle.standardOutput.write(Data("Iskra X native groups: missing relay kept queued text unchanged\n".utf8))
@@ -31,6 +32,9 @@ public enum IskraXGroupProbe {
                 }
                 if verifyRoster {
                     FileHandle.standardOutput.write(Data("Iskra X native groups: verified roster, local ownership and rekey verified\n".utf8))
+                }
+                if verifyOrganization {
+                    FileHandle.standardOutput.write(Data("Iskra X native groups: archive, ordered pins, unread, folders and verified saved/read references persisted\n".utf8))
                 }
                 if CommandLine.arguments.contains("--verify-emergency-pin") {
                     try await IskraXAccountsWire.probeEmergency()
@@ -50,7 +54,8 @@ public enum IskraXGroupProbe {
         dispatchMain()
     }
 
-    private static func run(verifyDelivery: Bool, verifyActions: Bool, verifyDrafts: Bool, verifyRoster: Bool) async throws {
+    private static func run(verifyDelivery: Bool, verifyActions: Bool, verifyDrafts: Bool, verifyRoster: Bool,
+                            verifyOrganization: Bool) async throws {
         typealias Wire = IskraXGroupWire
         let client = try IskraXAccountClient()
         let probeID = UUID()
@@ -102,6 +107,7 @@ public enum IskraXGroupProbe {
             }
             if verifyDrafts { try await checkDrafts(in: room, via: client, probeID: probeID) }
             if verifyRoster { try await checkRoster(via: client) }
+            if verifyOrganization { try await checkOrganization(in: room, via: client, probeID: probeID) }
             let draft = "Synthetic draft to erase"
             let saved = try await Wire.send(.init(command: "set_draft", room: room.id,
                                                   nonce: IskraXNativeConversationClient.nonce(), text: draft), via: client)
@@ -127,6 +133,67 @@ public enum IskraXGroupProbe {
             try? await client.removeProbeData(probeID)
             throw error
         }
+    }
+
+    private static func checkOrganization(in room: IskraXGroupWire.Room, via client: IskraXAccountClient, probeID: UUID) async throws {
+        typealias Wire = IskraXGroupWire
+        let organization = IskraXGroupOrganization(account: client)
+        await organization.refresh()
+        guard organization.settings != nil, !organization.failed else { throw Wire.Failure.invalid }
+        if !organization.shared {
+            let created = try await Wire.send(.init(command: "create", name: "Synthetic organization settings"), via: client)
+            guard let dedicated = created.room else { throw Wire.Failure.invalid }
+            let enabled = try await Wire.send(.init(command: "enable_settings_sync", room: dedicated.id), via: client)
+            guard enabled.settingsRoom == dedicated.id else { throw Wire.Failure.invalid }
+            await organization.refresh()
+        }
+        guard organization.shared else { throw Wire.Failure.invalid }
+        let created = try await Wire.send(.init(command: "create", name: "Second synthetic organization group"), via: client)
+        guard let second = created.room else { throw Wire.Failure.invalid }
+        let text = "Authenticated synthetic favorite"
+        let sent = try await Wire.send(.init(command: "send", room: room.id, nonce: IskraXNativeConversationClient.nonce(), text: text),
+                                       via: client)
+        guard let line = sent.messages?.first(where: { $0.text == text && $0.outgoing }) else { throw Wire.Failure.invalid }
+        let folder = try IskraXNativeConversationClient.nonce()
+        let operations: [IskraXGroupOrganization.Change] = [
+            .pin(room: room.id, pinned: true), .pin(room: second.id, pinned: true),
+            .archive(room: second.id, archived: true), .manualUnread(room: room.id, unread: true),
+            .readAnchor(room: room.id, message: line.id), .favorite(room: room.id, message: line.id, present: true),
+            .folder(id: folder, name: "Synthetic folder"), .folderRoom(folder: folder, room: room.id, present: true),
+        ]
+        for operation in operations { await organization.apply(operation) }
+        guard !organization.failed, let settings = organization.settings,
+              settings.pinnedRooms == [second.id, room.id], settings.unreadRooms == [room.id],
+              settings.visibleRooms([room, second], archived: true, folder: nil) == [second],
+              settings.visibleRooms([second, room], archived: false, folder: folder) == [room],
+              settings.favorites.first?.text == text,
+              settings.readAnchor(in: room.id, messages: [line]) == line.id,
+              settings.readAnchor(in: room.id, messages: []) == nil else { throw Wire.Failure.invalid }
+        do {
+            let invalid = Wire.Request(command: "change_group_organization", nonce: try IskraXNativeConversationClient.nonce(),
+                                       organizationChange: .favorite(room: second.id, message: line.id, present: true))
+            _ = try await Wire.send(invalid, via: client)
+            throw Wire.Failure.invalid
+        } catch Wire.Failure.rejected {}
+        await client.close()
+        try await client.open(probeID: probeID)
+        try await client.openGroupWorkspace()
+        await organization.refresh()
+        guard !organization.failed, organization.settings?.favorites == settings.favorites,
+              organization.settings?.readAnchors == settings.readAnchors, organization.settings?.folders == settings.folders,
+              organization.settings?.archivedRooms == settings.archivedRooms, organization.settings?.pinnedRooms == settings.pinnedRooms,
+              organization.settings?.unreadRooms == settings.unreadRooms else { throw Wire.Failure.invalid }
+        let deleted = Wire.Request(command: "change_message", room: room.id, nonce: try IskraXNativeConversationClient.nonce(),
+                                   eventId: line.id, change: .delete)
+        _ = try await Wire.send(deleted, via: client)
+        await organization.refresh()
+        guard organization.settings?.favorites.isEmpty == true, organization.settings?.readAnchors.isEmpty == true else {
+            throw Wire.Failure.invalid
+        }
+        await organization.apply(.folder(id: folder, name: nil))
+        await organization.apply(.manualUnread(room: room.id, unread: false))
+        guard !organization.failed, organization.settings?.folders.isEmpty == true,
+              organization.settings?.unreadRooms.isEmpty == true else { throw Wire.Failure.invalid }
     }
 
     private static func checkRoster(via client: IskraXAccountClient) async throws {

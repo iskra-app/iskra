@@ -48,7 +48,7 @@ pub(super) fn initialize(db: &Connection, group: &NativeGroup) -> Result<()> {
     Ok(())
 }
 
-fn load_projection(db: &Connection, room: ConversationId) -> Result<(ActorId, Projection)> {
+pub(crate) fn load_projection(db: &Connection, room: ConversationId) -> Result<(ActorId, Projection)> {
     let (account, state) = db
         .query_row(
             "SELECT account,state FROM native_group_projection WHERE room=?1",

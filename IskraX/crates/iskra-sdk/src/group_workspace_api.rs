@@ -126,6 +126,11 @@ enum Request {
         nonce: String,
         text: Option<String>,
     },
+    GroupOrganization,
+    ChangeGroupOrganization {
+        nonce: String,
+        organization_change: network::settings::OrganizationChange,
+    },
 }
 
 #[derive(Deserialize)]
@@ -190,7 +195,7 @@ struct Reply {
     error: Option<Error>,
 }
 
-fn id(value: &str) -> Result<Digest, SdkError> {
+pub(crate) fn id(value: &str) -> Result<Digest, SdkError> {
     if value.len() != 64
         || value
             .bytes()
@@ -340,7 +345,7 @@ impl Session {
             let mut workspace = Workspace::open(self.groups.native_groups(), identity, false)?;
             let response = match command {
                 Request::List => {
-                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_shared_drafts", "group_membership_controls"], "rooms":workspace.rooms()?})
+                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_shared_drafts", "group_membership_controls", "group_organization"], "rooms":workspace.rooms()?})
                 }
                 Request::Create { name } => {
                     let room = workspace.create(&name)?;
@@ -373,6 +378,10 @@ impl Session {
                 Request::GetDraft { room } => workspace.draft(ConversationId(id(&room)?))?,
                 Request::GroupMembers { room } => workspace.group_members(ConversationId(id(&room)?))?,
                 Request::SetDraft { room, nonce, text } => workspace.set_draft(ConversationId(id(&room)?), id(&nonce)?, text)?,
+                Request::GroupOrganization => workspace.organization()?,
+                Request::ChangeGroupOrganization { nonce, organization_change } => {
+                    workspace.change_organization(id(&nonce)?, organization_change)?
+                }
                 Request::TrustContact { .. } | Request::Sync { .. } | Request::PrepareInvite { .. }
                 | Request::DescribeGroup { .. } | Request::ReceiveInvites { .. }
                 | Request::AcceptInvite { .. } | Request::InviteContact { .. } | Request::SyncSettings
@@ -1205,6 +1214,23 @@ mod tests {
             json!({"command":"create","name":"Sync my settings"}),
         );
         let settings = settings["data"]["room"]["id"].as_str().unwrap();
+        let organization = |workspace| group(workspace, json!({"command":"group_organization"}));
+        let change = |workspace, token, change| {
+            group(
+                workspace,
+                json!({"command":"change_group_organization",
+                                   "nonce":hex::encode([token;32]), "organization_change":change}),
+            )
+        };
+        assert_eq!(organization(workspace)["data"]["shared"], false);
+        assert_eq!(
+            change(
+                workspace,
+                108,
+                json!({"kind":"pin","room":chat,"pinned":true})
+            )["error"],
+            "policy"
+        );
         let local = group(
             workspace,
             json!({"command":"set_draft","room":chat,"nonce":hex::encode([104;32]),"text":"Local draft"}),
@@ -1231,8 +1257,91 @@ mod tests {
             staged["data"],
             json!({"shared":true,"draft":"Shared draft"})
         );
+        let second = group(workspace, json!({"command":"create","name":"Second chat"}));
+        let second = second["data"]["room"]["id"].as_str().unwrap();
+        let sent = group(
+            workspace,
+            json!({"command":"send","room":chat,"nonce":hex::encode([109;32]),
+                                           "text":"Verified favorite"}),
+        );
+        let message = sent["data"]["messages"][0]["id"].as_str().unwrap();
+        let pin_first = json!({"kind":"pin","room":chat,"pinned":true});
+        assert_eq!(
+            change(workspace, 110, pin_first.clone())["data"]["organization"]["pinned_rooms"],
+            json!([chat])
+        );
+        let second_pin = change(
+            workspace,
+            111,
+            json!({"kind":"pin","room":second,"pinned":true}),
+        );
+        assert_eq!(
+            second_pin["data"]["organization"]["pinned_rooms"],
+            json!([second, chat])
+        );
+        assert_eq!(change(workspace, 110, pin_first), second_pin);
+        assert_eq!(
+            change(
+                workspace,
+                110,
+                json!({"kind":"pin","room":chat,"pinned":false})
+            )["error"],
+            "operation_conflict"
+        );
+        assert_eq!(
+            change(
+                workspace,
+                112,
+                json!({"kind":"archive","room":settings,"archived":true})
+            )["error"],
+            "unknown_room"
+        );
+        assert_eq!(
+            change(
+                workspace,
+                113,
+                json!({"kind":"favorite","room":second,"message":message,"present":true})
+            )["error"],
+            "policy"
+        );
+        let folder = hex::encode([114; 32]);
+        let changes = [
+            json!({"kind":"archive","room":second,"archived":true}),
+            json!({"kind":"manual_unread","room":chat,"unread":true}),
+            json!({"kind":"read_anchor","room":chat,"message":message}),
+            json!({"kind":"favorite","room":chat,"message":message,"present":true}),
+            json!({"kind":"folder","id":folder,"name":"Work"}),
+            json!({"kind":"folder_room","folder":folder,"room":chat,"present":true}),
+        ];
+        for (token, operation) in (115..).zip(changes) {
+            let result = change(workspace, token, operation);
+            assert_eq!(result["data"]["shared"], true, "{result}");
+        }
+        let expected = json!({
+            "archived_rooms":[second], "pinned_rooms":[second,chat], "unread_rooms":[chat],
+            "read_anchors":[{"room":chat,"message":message}],
+            "favorites":[{"room":chat,"message":message,"text":"Verified favorite"}],
+            "folders":[{"id":folder,"name":"Work","rooms":[chat]}],
+        });
+        assert_eq!(organization(workspace)["data"]["organization"], expected);
         iskra_x_group_workspace_close(workspace);
         let reopened = open();
+        assert_eq!(organization(reopened)["data"]["organization"], expected);
+        let deleted = group(
+            reopened,
+            json!({"command":"change_message","room":chat,
+            "nonce":hex::encode([121;32]),"event_id":message,"change":{"kind":"delete"}}),
+        );
+        assert_eq!(deleted["data"]["messages"][0]["deleted"], true, "{deleted}");
+        let visible = organization(reopened);
+        assert_eq!(visible["data"]["organization"]["favorites"], json!([]));
+        assert_eq!(visible["data"]["organization"]["read_anchors"], json!([]));
+        let removed_folder = change(
+            reopened,
+            122,
+            json!({"kind":"folder","id":folder,"name":null}),
+        );
+        assert_eq!(removed_folder["data"]["organization"]["folders"], json!([]));
         assert_eq!(
             group(reopened, json!({"command":"get_draft","room":chat})),
             staged

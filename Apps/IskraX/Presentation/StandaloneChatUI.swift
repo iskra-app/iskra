@@ -150,6 +150,8 @@ struct IskraXTextMessageRow: View {
     var onEdit: (() -> Void)?
     var onDelete: (() -> Void)?
     var onReaction: ((String?) -> Void)?
+    var favorite: (title: LocalizedStringResource, isSaved: Bool, toggle: () -> Void)?
+    var readHere: (title: LocalizedStringResource, mark: () -> Void)?
 
     var body: some View {
         HStack(alignment: .bottom, spacing: Theme.Spacing.close) {
@@ -206,6 +208,16 @@ struct IskraXTextMessageRow: View {
         if case let .text(text) = message.kind {
             Button { copy(text) } label: {
                 Label { Text(Strings.MessageMenu.copy) } icon: { Image(systemName: "doc.on.doc") }
+            }
+        }
+        if let favorite {
+            Button(action: favorite.toggle) {
+                Label { Text(favorite.title) } icon: { Image(systemName: favorite.isSaved ? "star.slash" : "star") }
+            }
+        }
+        if let readHere {
+            Button(action: readHere.mark) {
+                Label { Text(readHere.title) } icon: { Image(systemName: "bookmark") }
             }
         }
         if let onDelete {

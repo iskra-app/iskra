@@ -195,11 +195,23 @@ impl GroupStore<'_> {
         operation: Digest,
         change: Change,
     ) -> Result<OrganizationPacket> {
+        let intent = digest(&Zeroizing::new(encode(&change)?));
+        self.stage_organization_intent(room, local, operation, intent, |_, _| Ok(change))
+    }
+
+    /// Keep a retry tied to the user's intent even when the delta, such as a
+    /// pin toggle, is generated from the latest persisted organization state.
+    pub(crate) fn stage_organization_intent(
+        &mut self,
+        room: ConversationId,
+        local: TrustedLeaf<'_>,
+        operation: Digest,
+        intent: Digest,
+        change: impl FnOnce(&Connection, &OrganizationSync) -> Result<Change>,
+    ) -> Result<OrganizationPacket> {
         if operation == [0; 32] {
             return Err(SdkError::InvalidRequest);
         }
-        let plain_intent = Zeroizing::new(encode(&change)?);
-        let intent = digest(&plain_intent);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -231,6 +243,7 @@ impl GroupStore<'_> {
             }
             return read_packet(room, epoch, cipher, packet);
         }
+        let change = change(&tx, &sync)?;
         let envelope = sync.seal(&mut group, local, change).map_err(sync_error)?;
         let ciphertext = digest(envelope.ciphertext());
         let bytes = encode(&envelope)?;

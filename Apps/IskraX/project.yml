@@ -60,6 +60,7 @@ targets:
           - IskraXGroupDeliverySettingsView.swift
           - IskraXGroupInvitationsView.swift
           - IskraXGroupDrafts.swift
+          - IskraXGroupOrganization.swift
           - IskraXGroupProbe.swift
       - path: ../../Sources/IskraFeatures/Resources
         includes:

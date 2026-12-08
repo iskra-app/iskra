@@ -3,6 +3,10 @@ use iskra_x_core::organization_sync::Change;
 use super::*;
 use crate::native_groups::organization_sync_transport::OrganizationTransportError;
 
+#[path = "group_organization.rs"]
+mod organization;
+pub(crate) use organization::OrganizationChange;
+
 fn settings_room(db: &Connection) -> Result<Option<ConversationId>> {
     let mut statement =
         db.prepare("SELECT room FROM native_organization_sync ORDER BY room LIMIT 2")?;

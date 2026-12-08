@@ -23,7 +23,7 @@ use crate::SdkError;
 #[path = "native_group_application.rs"]
 mod application;
 pub use application::QueuedApplication;
-pub(crate) use application::migrate_regular_group_carriers;
+pub(crate) use application::{load_projection, migrate_regular_group_carriers};
 #[path = "native_group_forks.rs"]
 mod fork;
 #[cfg(test)]

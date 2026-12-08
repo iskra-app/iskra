@@ -87,6 +87,7 @@ enum IskraXGroupWire {
         let shared: Bool?
         let members: [Member]?
         let canRemove: Bool?
+        let organization: IskraXGroupOrganization.Settings?
     }
 
     struct Route: Decodable, Equatable {
@@ -269,6 +270,7 @@ enum IskraXGroupWire {
         var id: String?
         var eventId: String?
         var change: MessageChange?
+        var organizationChange: IskraXGroupOrganization.Change?
         var account: String?
         var device: String?
         var contacts: [InviteContact]?
@@ -299,6 +301,10 @@ enum IskraXGroupWire {
 enum IskraXGroupStrings {
     static func text(_ key: String.LocalizationValue) -> String {
         String(localized: key, table: "IskraXChats", bundle: .module)
+    }
+
+    static func resource(_ key: String.LocalizationValue) -> LocalizedStringResource {
+        LocalizedStringResource(key, table: "IskraXChats", bundle: .atURL(Bundle.module.bundleURL))
     }
 }
 
@@ -354,9 +360,14 @@ struct IskraXGroupWorkspaceView: View {
 
     let account: IskraXAccountClient
     @State private var drafts: IskraXGroupDrafts
+    @State private var organization: IskraXGroupOrganization
 
     @State private var rooms: [Wire.Room] = []
     @State private var selected: Wire.Room?
+    @State private var favoriteFocus: String?
+    @State private var archived = false
+    @State private var folder: String?
+    @State private var organizationPage: IskraXGroupOrganizationPage?
     @State private var opened = false
     @State private var busy = false
     @State private var failed = false
@@ -369,21 +380,24 @@ struct IskraXGroupWorkspaceView: View {
     init(account: IskraXAccountClient) {
         self.account = account
         _drafts = State(initialValue: IskraXGroupDrafts(account: account))
+        _organization = State(initialValue: IskraXGroupOrganization(account: account))
     }
 
     var body: some View {
         List {
-            ForEach(rooms) { room in
-                Button { selected = room } label: {
-                    RoomRow(room: RoomSummary(id: room.id, name: room.name, kind: .group, privacy: .protected))
+            if archived || organization.settings?.archivedRooms.isEmpty == false { archiveEntry }
+            if !archived, organization.shared, let settings = organization.settings, !settings.folders.isEmpty {
+                Picker(IskraXGroupStrings.text("Folders"), selection: $folder) {
+                    Text(IskraXGroupStrings.text("All groups")).tag(String?.none)
+                    ForEach(settings.folders) { folder in Text(folder.name).tag(Optional(folder.id)) }
                 }
-                .buttonStyle(.plain)
             }
+            ForEach(visibleRooms) { room in roomRow(room) }
         }
         .listStyle(.plain)
-        .navigationTitle(IskraXGroupStrings.text("Native groups"))
+        .navigationTitle(IskraXGroupStrings.text(archived ? "Archive" : "Native groups"))
         .navigationDestination(item: $selected) { room in
-            IskraXGroupConversation(account: account, room: room, drafts: drafts) {
+            IskraXGroupConversation(account: account, room: room, drafts: drafts, organization: organization, focus: favoriteFocus) {
                 rooms.removeAll { $0.id == room.id }
                 selected = nil
                 Task { await load() }
@@ -391,6 +405,9 @@ struct IskraXGroupWorkspaceView: View {
             .id(room.id)
         }
         .toolbar {
+            if capabilities.contains("group_organization") {
+                ToolbarItem(placement: .primaryAction) { organizationMenu }
+            }
             if capabilities.contains("group_delivery") || capabilities.contains("group_contacts") || capabilities.contains("group_invites") {
                 ToolbarItem(placement: .primaryAction) {
                     Button { showingDeliverySettings = true } label: {
@@ -428,6 +445,9 @@ struct IskraXGroupWorkspaceView: View {
         .pageSheet(isPresented: $showingDeliverySettings, onDismiss: { Task { await load() } }) {
             IskraXGroupDeliverySettingsView(account: account, capabilities: capabilities, drafts: drafts)
         }
+        .pageSheet(item: $organizationPage, onDismiss: { Task { await refreshOrganization() } }) { page in
+            IskraXGroupOrganizationView(page: page, organization: organization, rooms: rooms, openFavorite: openFavorite)
+        }
         .alert(IskraXGroupStrings.text("New native group"), isPresented: $showingCreate) {
             TextField(IskraXClassicStrings.text("Chat name"), text: $name)
             Button(String(app: Strings.Folders.add)) { Task { await create() } }
@@ -437,6 +457,129 @@ struct IskraXGroupWorkspaceView: View {
         .alert(String(app: Strings.Problem.title), isPresented: $failed) {
             Button(String(app: Strings.Room.tryAgain)) { Task { await load() } }
             Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        }
+        .alert(String(app: Strings.Problem.title), isPresented: Binding(get: { organization.failed && selected == nil && organizationPage == nil }, set: {
+            if !$0 { organization.failed = false }
+        })) {
+            Button(String(app: Strings.Room.tryAgain)) { Task { await refreshOrganization() } }
+            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        }
+    }
+
+    private var visibleRooms: [Wire.Room] {
+        organization.settings?.visibleRooms(rooms, archived: archived, folder: archived ? nil : folder) ?? (archived ? [] : rooms)
+    }
+
+    private var archiveEntry: some View {
+        Button { archived.toggle() } label: {
+            Label(IskraXGroupStrings.text(archived ? "All groups" : "Archive"), systemImage: archived ? "chevron.backward" : "archivebox")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .listRowSeparator(.hidden, edges: .top)
+    }
+
+    private var organizationMenu: some View {
+        Menu {
+            if organization.shared {
+                Button { organizationPage = .favorites } label: { Label(IskraXGroupStrings.text("Saved messages"), systemImage: "star") }
+                Button { organizationPage = .folders } label: { Label(IskraXGroupStrings.text("Folders"), systemImage: "folder") }
+            } else {
+                Text(IskraXGroupStrings.text("Open an empty group’s details to enable settings sync."))
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle").accessibilityLabel(IskraXGroupStrings.text("Group organization"))
+        }
+        .disabled(!opened || busy || organization.busy)
+    }
+
+    private func roomRow(_ room: Wire.Room) -> some View {
+        let settings = organization.settings
+        let pinned = settings?.pinnedRooms.contains(room.id) == true
+        let unread = settings?.unreadRooms.contains(room.id) == true
+        return Button {
+            favoriteFocus = nil
+            selected = room
+        } label: {
+            HStack(spacing: Theme.Spacing.close) {
+                RoomRow(room: RoomSummary(id: room.id, name: room.name, kind: .group, privacy: .protected))
+                if pinned {
+                    Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityLabel(IskraXGroupStrings.text("Pinned group"))
+                }
+                if unread {
+                    Circle().fill(Color.accentColor).frame(width: 8, height: 8)
+                        .accessibilityLabel(IskraXGroupStrings.text("Unread"))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if organization.shared, let settings, room.status == .active {
+                let isArchived = settings.archivedRooms.contains(room.id)
+                Button {
+                    Task { await organization.apply(.archive(room: room.id, archived: !isArchived)) }
+                } label: {
+                    Label(IskraXGroupStrings.text(isArchived ? "Move out of archive" : "Archive group"), systemImage: "archivebox")
+                }
+                Button {
+                    Task { await organization.apply(.pin(room: room.id, pinned: !pinned)) }
+                } label: {
+                    Label(IskraXGroupStrings.text(pinned ? "Unpin group" : "Pin group"), systemImage: pinned ? "pin.slash" : "pin")
+                }
+                Button {
+                    Task { await organization.apply(.manualUnread(room: room.id, unread: !unread)) }
+                } label: {
+                    Label(IskraXGroupStrings.text(unread ? "Mark as read" : "Mark as unread"),
+                          systemImage: unread ? "envelope.open" : "envelope.badge")
+                }
+                if !settings.folders.isEmpty {
+                    Menu(IskraXGroupStrings.text("Folders")) {
+                        ForEach(settings.folders) { folder in
+                            let included = folder.rooms.contains(room.id)
+                            Button {
+                                Task { await organization.apply(.folderRoom(folder: folder.id, room: room.id, present: !included)) }
+                            } label: {
+                                if included { Label(folder.name, systemImage: "checkmark") } else { Text(folder.name) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func refreshOrganization() async {
+        guard capabilities.contains("group_organization") else {
+            organization.clear()
+            return
+        }
+        await organization.refresh()
+        if let folder, organization.settings?.folders.contains(where: { $0.id == folder }) != true { self.folder = nil }
+    }
+
+    private func openFavorite(_ favorite: IskraXGroupOrganization.Settings.Favorite) {
+        guard let room = rooms.first(where: { $0.id == favorite.room && $0.status == .active }),
+              organization.settings?.includes(favorite.message, in: room.id) == true else { return }
+        Task {
+            do {
+                let fresh = try await Wire.send(.init(command: "timeline", room: room.id), via: account)
+                guard organizationPage == .favorites else { return }
+                guard fresh.messages?.contains(where: { $0.id == favorite.message && $0.text != nil && !$0.deleted }) == true,
+                      let settings = organization.settings, settings.includes(favorite.message, in: room.id) else {
+                    await refreshOrganization()
+                    return
+                }
+                organizationPage = nil
+                archived = settings.archivedRooms.contains(room.id)
+                folder = nil
+                favoriteFocus = favorite.message
+                selected = room
+            } catch is CancellationError {
+            } catch { organization.failed = true }
         }
     }
 
@@ -455,11 +598,13 @@ struct IskraXGroupWorkspaceView: View {
             self.rooms = rooms
             capabilities = Set(reply.capabilities ?? [])
             opened = true
+            await refreshOrganization()
         } catch is CancellationError {
         } catch {
             if !Task.isCancelled {
                 rooms = []
                 capabilities = []
+                organization.clear()
                 opened = false
                 failed = true
             }
@@ -476,6 +621,9 @@ struct IskraXGroupWorkspaceView: View {
             let reply = try await Wire.send(.init(command: "create", name: title), via: account)
             guard let room = reply.room, let rooms = reply.rooms, rooms.contains(room) else { throw Wire.Failure.invalid }
             self.rooms = rooms
+            archived = false
+            folder = nil
+            favoriteFocus = nil
             selected = room
         } catch { failed = true }
     }
@@ -486,7 +634,10 @@ struct IskraXGroupConversation: View {
     let account: IskraXAccountClient
     let room: Wire.Room
     let drafts: IskraXGroupDrafts
+    let focus: String?
     let onEnableSettings: () -> Void
+    @State private var organization: IskraXGroupOrganization
+    @State private var focusedFavorite = false
 
     #if ISKRA_X_STANDALONE
     private struct EditDraft {
@@ -522,6 +673,16 @@ struct IskraXGroupConversation: View {
     @State private var showingDeliverySettings = false
     @State private var syncReport: Wire.SyncReport?
 
+    init(account: IskraXAccountClient, room: Wire.Room, drafts: IskraXGroupDrafts,
+         organization: IskraXGroupOrganization? = nil, focus: String? = nil, onEnableSettings: @escaping () -> Void) {
+        self.account = account
+        self.room = room
+        self.drafts = drafts
+        self.focus = focus
+        self.onEnableSettings = onEnableSettings
+        _organization = State(initialValue: organization ?? IskraXGroupOrganization(account: account))
+    }
+
     private var lines: [Wire.Line] { presentation?.lines ?? [] }
     private var storesDraft: Bool { presentation?.capabilities.contains("group_shared_drafts") == true }
     private var currentDraft: String { storesDraft ? drafts.rooms[room.id]?.text ?? "" : draft }
@@ -533,6 +694,7 @@ struct IskraXGroupConversation: View {
 
     var body: some View {
         let byID = Dictionary(lines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let lastRead = organization.settings?.readAnchor(in: room.id, messages: lines)
         ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -543,7 +705,7 @@ struct IskraXGroupConversation: View {
                                 .id(line.id)
                             #else
                             MessageRow(message: message, isOneToOne: false,
-                                       handlers: MessageHandlers(onReply: { replyingTo = line.id }, onOpenReply: { id in
+                                       handlers: MessageHandlers(onReply: { replyingTo = line.id }, favorite: favoriteAction(line), onOpenReply: { id in
                                 withAnimation(.smooth) { scroll.scrollTo(id, anchor: .center) }
                             }, supportedActions: [], allowsReply: presentation?.canCompose == true, allowsRetry: false))
                             .id(line.id)
@@ -551,12 +713,22 @@ struct IskraXGroupConversation: View {
                         } else {
                             unclocked(line).id(line.id)
                         }
+                        if lastRead == line.id {
+                            Text(IskraXGroupStrings.text("Read up to here"))
+                                .font(.caption2).foregroundStyle(.secondary)
+                                .padding(.vertical, Theme.Spacing.tight)
+                        }
                     }
                 }
                 .padding(.horizontal, Theme.Spacing.roomy)
                 .padding(.vertical, Theme.Spacing.close)
             }
             .defaultScrollAnchor(.bottom)
+            .onChange(of: lines.map(\.id), initial: true) { _, _ in
+                guard !focusedFavorite, let focus, let line = byID[focus], line.text != nil, !line.deleted else { return }
+                focusedFavorite = true
+                withAnimation(.smooth) { scroll.scrollTo(line.id, anchor: .center) }
+            }
         }
         #if !ISKRA_X_STANDALONE
         .messageMenuLayer()
@@ -626,6 +798,10 @@ struct IskraXGroupConversation: View {
             Button(String(app: Strings.Room.tryAgain)) { Task { await load() } }
             #endif
         }
+        .alert(String(app: Strings.Problem.title), isPresented: $organization.failed) {
+            Button(String(app: Strings.Room.tryAgain)) { Task { await refreshOrganization() } }
+            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        }
         #if ISKRA_X_STANDALONE
         .alert(String(app: Strings.MessageMenu.deleteConfirmTitle), isPresented: $showingDelete, presenting: deleteTarget) { id in
             Button(String(app: Strings.MessageMenu.delete), role: .destructive) {
@@ -662,12 +838,42 @@ struct IskraXGroupConversation: View {
         }
         .pageSheet(isPresented: $showingDeliverySettings, onDismiss: {
             syncReport = nil
-            if storesDraft { Task { try? await drafts.restore(room.id) } }
+            Task {
+                if storesDraft { try? await drafts.restore(room.id) }
+                await refreshOrganization()
+            }
         }) {
             if let presentation {
                 IskraXGroupDeliverySettingsView(account: account, capabilities: presentation.capabilities, drafts: drafts)
             }
         }
+    }
+
+    private func refreshOrganization() async {
+        if presentation?.capabilities.contains("group_organization") == true { await organization.refresh() }
+    }
+
+    private func hasOrganizationActions(_ line: Wire.Line) -> Bool {
+        !busy && !organization.busy && presentation?.canCompose == true && organization.shared
+            && line.text != nil && !line.deleted
+    }
+
+    private func favoriteAction(_ line: Wire.Line) -> (title: LocalizedStringResource, isSaved: Bool, toggle: () -> Void)? {
+        guard hasOrganizationActions(line), let settings = organization.settings else { return nil }
+        let saved = settings.includes(line.id, in: room.id)
+        return (IskraXGroupStrings.resource(saved ? "Remove saved message" : "Save message"), saved, {
+            guard let current = lines.first(where: { $0.id == line.id }), hasOrganizationActions(current) else { return }
+            Task { await organization.apply(.favorite(room: room.id, message: line.id, present: !saved)) }
+        })
+    }
+
+    private func readHereAction(_ line: Wire.Line) -> (title: LocalizedStringResource, mark: () -> Void)? {
+        guard hasOrganizationActions(line) else { return nil }
+        let isAnchor = organization.settings?.readAnchor(in: room.id, messages: lines) == line.id
+        return (IskraXGroupStrings.resource(isAnchor ? "Clear read marker" : "Mark read up to here"), {
+            guard let current = lines.first(where: { $0.id == line.id }), hasOrganizationActions(current) else { return }
+            Task { await organization.apply(.readAnchor(room: room.id, message: isAnchor ? nil : line.id)) }
+        })
     }
 
     #if ISKRA_X_STANDALONE
@@ -685,7 +891,8 @@ struct IskraXGroupConversation: View {
                 deleteTarget = line.id
                 showingDelete = true
             } : nil,
-            onReaction: canReact ? { key in beginReaction(line.id, key: key) } : nil
+            onReaction: canReact ? { key in beginReaction(line.id, key: key) } : nil,
+            favorite: favoriteAction(line), readHere: readHereAction(line)
         )
     }
 
@@ -822,6 +1029,7 @@ struct IskraXGroupConversation: View {
             if presentation?.room != latest.room || presentation?.queuedCount != latest.queuedCount { syncReport = nil }
             presentation = latest
             if latest.canCompose, storesDraft { try? await drafts.restore(room.id) }
+            await refreshOrganization()
         } catch is CancellationError {
         } catch {
             if !Task.isCancelled {
@@ -878,6 +1086,7 @@ struct IskraXGroupConversation: View {
             self.presentation = IskraXGroupPresentation(room: updated, lines: messages, capabilities: presentation.capabilities)
             syncReport = report
             if updated.status == .active, storesDraft { try? await drafts.restore(room.id) }
+            await refreshOrganization()
         } catch is CancellationError {
         } catch { failed = true }
     }
