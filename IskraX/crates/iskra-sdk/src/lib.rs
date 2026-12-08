@@ -25,5 +25,6 @@ mod account_api;
 pub mod accounts;
 pub mod attachment_store;
 pub mod blossom;
+pub mod channel_store;
 pub mod vault_store;
 pub mod witness_store;

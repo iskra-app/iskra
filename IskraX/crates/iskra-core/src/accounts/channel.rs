@@ -11,6 +11,10 @@ use super::{
     AccountError, Digest, HybridPublic, HybridSecret, HybridSignature, crypto::statement, digest,
 };
 
+#[path = "channel_handoff.rs"]
+mod handoff;
+pub use handoff::{AdminOffer, PublicationEndorsement, ReaderChallenge, SignedReaderGrant};
+
 const VERSION: u8 = 1;
 const MAX_ADMINS: usize = 256;
 const MAX_CIPHERTEXT_BYTES: usize = 128 * 1024;
@@ -436,7 +440,7 @@ impl VerifiedHead {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     entries: Vec<ManifestUpdate>,
@@ -661,6 +665,10 @@ pub struct VerifiedPublication {
 impl VerifiedPublication {
     pub fn id(&self) -> PostId {
         self.id
+    }
+
+    pub fn action(&self) -> PostAction {
+        self.action
     }
 }
 

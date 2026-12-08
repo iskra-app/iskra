@@ -93,6 +93,7 @@ pub enum Purpose {
     Application,
     Ledger,
     Presence,
+    ChannelKey,
 }
 
 impl TryFrom<u8> for Purpose {
@@ -104,6 +105,7 @@ impl TryFrom<u8> for Purpose {
             3 => Ok(Self::Application),
             4 => Ok(Self::Ledger),
             5 => Ok(Self::Presence),
+            6 => Ok(Self::ChannelKey),
             _ => Err(AccountError::Format),
         }
     }
