@@ -121,6 +121,10 @@ impl MessageOperation {
         matches!(self.action, MessageAction::Text { .. })
     }
 
+    pub fn is_read(&self) -> bool {
+        matches!(self.action, MessageAction::Read { .. })
+    }
+
     fn text_change(&self, author: ActorId, event: EventId) -> Option<MessageRef> {
         match self.action {
             MessageAction::Text { .. } => Some(MessageRef { author, event }),

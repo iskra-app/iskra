@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::{Envelope, RelayFailure, Transport};
 
-const VERSION: u32 = 12;
+const VERSION: u32 = 13;
 const MAX_TEXT: usize = 16_384;
 const MAX_ATTEMPTS: u32 = 5;
 
@@ -113,7 +113,7 @@ impl<C: Clock> Store<C> {
         let version =
             migration.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
         match version {
-            VERSION => {}
+            VERSION | 12 => {}
             0..=11 => {
                 if version == 0 {
                     migration.execute_batch(include_str!("schema.sql"))?;
@@ -157,9 +157,12 @@ impl<C: Clock> Store<C> {
                 native_groups::migrate_regular_group_carriers(&migration)?;
                 native_delivery::migrate_regular_mail(&migration)?;
                 native_delivery::migrate_regular_control_and_settings(&migration)?;
-                migration.pragma_update(None, "user_version", VERSION)?;
             }
             _ => return Err(SdkError::StorageVersion),
+        }
+        if version < VERSION {
+            native_groups::migrate_direct(&migration)?;
+            migration.pragma_update(None, "user_version", VERSION)?;
         }
         migration.commit()?;
         Ok(Self { db, clock })
@@ -549,7 +552,8 @@ pub(crate) fn remove_organization_and_group_tables_for_migration(
     native_groups::organization_sync_store::drop_schema(db)?;
     native_groups::drop_forks_for_migration_test(db)?;
     crate::group_workspace::drop_workspace_for_migration_test(db)?;
-    db.execute_batch("DROP TABLE native_contact_pins; DROP TABLE native_mail_outbox; DROP TABLE native_group_app_outbox;
+    db.execute_batch("DROP TABLE native_direct_receipts; DROP TABLE native_direct_workspace;
+        DROP TABLE native_contact_pins; DROP TABLE native_mail_outbox; DROP TABLE native_group_app_outbox;
         DROP TABLE native_group_app_seen; DROP TABLE native_group_projection;
         DROP TABLE native_group_outbox; DROP TABLE native_group_applied; DROP TABLE native_group_states;")?;
     organization::drop_schema(db)?;

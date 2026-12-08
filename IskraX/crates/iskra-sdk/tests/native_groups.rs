@@ -22,6 +22,10 @@ use tempfile::tempdir;
 pub mod store;
 use store::{ControlOutcome, GroupStatus, GroupStore, QueuedApplication};
 
+#[allow(dead_code)]
+#[path = "../src/contacts.rs"]
+mod contacts;
+
 #[path = "native_group_cases/fork.rs"]
 mod fork_cases;
 
@@ -109,11 +113,71 @@ fn open(path: &Path) -> Connection {
 
 fn install(db: &mut Connection) {
     let migration = db.transaction().unwrap();
+    contacts::migrate(&migration).unwrap();
     store::migrate(&migration).unwrap();
+    store::migrate_direct(&migration).unwrap();
     store::organization_sync_store::migrate(&migration).unwrap();
     store::migrate_forks(&migration).unwrap();
     store::migrate_regular_group_carriers(&migration).unwrap();
     migration.commit().unwrap();
+}
+
+#[test]
+fn direct_scope_rejects_a_third_account_and_restores_its_privacy_policy() {
+    let mut alice = Member::new("Alice", 5);
+    let bob = Member::new("Bob", 6);
+    let carol = Member::new("Carol", 7);
+    let bob_account = bob.leaf().identity().account;
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("direct.sqlite3");
+    let mut db = open(&path);
+    install(&mut db);
+    let prepared = alice.prepared.take().unwrap();
+    let group = NativeGroup::create_direct(prepared, alice.leaf(), bob_account).unwrap();
+    let room = group.anchor().room;
+    let mut groups = GroupStore::new(&mut db);
+    groups.install(&group).unwrap();
+    assert!(matches!(
+        groups.stage(room, alice.leaf(), &alice.device, carol.add()),
+        Err(SdkError::Policy)
+    ));
+    assert_eq!(
+        groups.set_direct_receipts(room, true),
+        Err(SdkError::Policy)
+    );
+    let pending = groups
+        .stage(room, alice.leaf(), &alice.device, bob.add())
+        .unwrap();
+    groups
+        .confirm_local(room, pending.id(), alice.leaf(), bob.add())
+        .unwrap();
+    groups.set_direct_receipts(room, true).unwrap();
+    assert_eq!(
+        groups.load_active(room).unwrap().peer_account(),
+        Some(bob_account)
+    );
+    drop(db);
+
+    let mut db = open(&path);
+    let mut groups = GroupStore::new(&mut db);
+    let policy: store::DirectContact = groups.direct_contact(room).unwrap().unwrap();
+    assert!(policy.receipts);
+    groups.block_direct_contact(room, true).unwrap();
+    assert!(groups.direct_peer_is_blocked(bob_account).unwrap());
+    assert!(matches!(
+        groups.application_route(room, alice.leaf()),
+        Err(SdkError::Policy)
+    ));
+    let policy = groups.direct_contact(room).unwrap().unwrap();
+    assert!(policy.blocked);
+    assert!(!policy.receipts);
+    assert!(
+        store::load_projection(&db, room)
+            .unwrap()
+            .1
+            .messages()
+            .is_empty()
+    );
 }
 
 fn test_carrier(envelope: &ApplicationEnvelope) -> Result<Event, SdkError> {

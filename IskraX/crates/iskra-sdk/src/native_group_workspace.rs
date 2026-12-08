@@ -69,6 +69,8 @@ pub(crate) struct WorkspaceRoom {
     epoch: u64,
     status: &'static str,
     member_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    direct: Option<crate::native_groups::DirectContact>,
 }
 
 #[derive(Serialize)]
@@ -226,6 +228,7 @@ impl<'db, 'account> Workspace<'db, 'account> {
             epoch,
             status,
             member_count,
+            direct: self.groups.direct_contact(room)?,
         })
     }
 
@@ -248,15 +251,19 @@ impl<'db, 'account> Workspace<'db, 'account> {
 
     pub(crate) fn create(&mut self, name: &str) -> Result<WorkspaceRoom> {
         let name = checked_name(name)?;
-        let anchor = self.create_native(name)?;
+        let anchor = self.create_native(name, None)?;
         self.summary(anchor.room, name.to_owned())
     }
 
-    fn create_native(&mut self, name: &str) -> Result<GroupAnchor> {
+    fn create_native(&mut self, name: &str, peer: Option<Digest>) -> Result<GroupAnchor> {
         let prepared = PreparedLeaf::generate(self.identity.device).map_err(|_| SdkError::Mls)?;
         let package = prepared.key_package().map_err(|_| SdkError::Mls)?;
         let author = self.authority(&package)?;
-        let group = NativeGroup::create(prepared, author.trusted()).map_err(map_mls)?;
+        let group = match peer {
+            Some(peer) => NativeGroup::create_direct(prepared, author.trusted(), peer),
+            None => NativeGroup::create(prepared, author.trusted()),
+        }
+        .map_err(map_mls)?;
         self.attach_room(group, name, &package)
     }
 
@@ -388,6 +395,22 @@ impl<'db, 'account> Workspace<'db, 'account> {
             },
         };
         self.stage_message(room, nonce, action)
+    }
+
+    pub(crate) fn send_read_receipt(
+        &mut self,
+        room: ConversationId,
+        nonce: Digest,
+        event: EventId,
+    ) -> Result<Vec<WorkspaceMessage>> {
+        let projection = self.groups.projection(room)?;
+        let target = projection
+            .known_message(event)
+            .ok_or(SdkError::InvalidRequest)?;
+        if projection.visible_text(target).is_none() {
+            return Err(SdkError::Policy);
+        }
+        self.stage_message(room, nonce, MessageAction::Read { target })
     }
 
     fn stage_message(

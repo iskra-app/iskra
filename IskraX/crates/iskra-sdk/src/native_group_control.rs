@@ -168,7 +168,7 @@ pub fn begin_selected_group<C: Clock>(
 ) -> std::result::Result<ConversationId, WorkspaceError> {
     with_selected_native(account, |identity| {
         let mut workspace = Workspace::open(store.native_groups(), identity, true)?;
-        Ok(workspace.create_native(checked_name(name)?)?.room)
+        Ok(workspace.create_native(checked_name(name)?, None)?.room)
     })?
     .map_err(WorkspaceError::Group)
 }

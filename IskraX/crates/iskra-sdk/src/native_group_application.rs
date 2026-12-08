@@ -48,7 +48,10 @@ pub(super) fn initialize(db: &Connection, group: &NativeGroup) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn load_projection(db: &Connection, room: ConversationId) -> Result<(ActorId, Projection)> {
+pub(crate) fn load_projection(
+    db: &Connection,
+    room: ConversationId,
+) -> Result<(ActorId, Projection)> {
     let (account, state) = db
         .query_row(
             "SELECT account,state FROM native_group_projection WHERE room=?1",
@@ -62,7 +65,11 @@ pub(crate) fn load_projection(db: &Connection, room: ConversationId) -> Result<(
     Ok((account, view))
 }
 
-fn persist_projection(db: &Connection, room: ConversationId, view: &Projection) -> Result<()> {
+pub(super) fn persist_projection(
+    db: &Connection,
+    room: ConversationId,
+    view: &Projection,
+) -> Result<()> {
     let state = view.snapshot().map_err(project_error)?;
     db.execute(
         "UPDATE native_group_projection SET state=?1 WHERE room=?2",
@@ -178,6 +185,7 @@ impl GroupStore<'_> {
         local: TrustedLeaf<'_>,
     ) -> Result<(Digest, Zeroizing<Digest>)> {
         let group = row(self.db, room)?.active()?;
+        super::direct::require_contact(self.db, room)?;
         group.validate_local(local).map_err(map_mls)?;
         group.application_route().map_err(map_mls)
     }
@@ -206,7 +214,14 @@ impl GroupStore<'_> {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         super::organization_sync_store::require_chat_room(&tx, room)?;
+        super::direct::require_contact(&tx, room)?;
         let mut group = row(&tx, room)?.active()?;
+        if group
+            .peer_account()
+            .is_some_and(|peer| !group.members().any(|member| member.account == peer))
+        {
+            return Err(SdkError::Policy);
+        }
         group.validate_local(actor).map_err(map_mls)?;
         let (local, mut projection) = load_projection(&tx, room)?;
         let message = operation.identity(room, local).map_err(project_error)?;
@@ -267,6 +282,9 @@ impl GroupStore<'_> {
             params![&room.0[..], epoch_value(group.epoch())?, &operation.nonce()[..], &message.0[..],
                     &relay.0[..], &bytes, operation.is_text()],
         )?;
+        if operation.is_read() {
+            super::direct::record_receipt(&tx, room, operation.nonce())?;
+        }
         observe(&tx, message)?;
         tx.commit()?;
         Ok(QueuedApplication {
@@ -282,6 +300,7 @@ impl GroupStore<'_> {
         actor: TrustedLeaf<'_>,
     ) -> Result<Vec<QueuedApplication>> {
         super::organization_sync_store::require_chat_room(self.db, room)?;
+        super::direct::require_contact(self.db, room)?;
         let group = row(self.db, room)?.active()?;
         group.validate_local(actor).map_err(map_mls)?;
         let mut statement = self.db.prepare(
@@ -326,6 +345,7 @@ impl GroupStore<'_> {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         super::organization_sync_store::require_chat_room(&tx, room)?;
+        super::direct::require_contact(&tx, room)?;
         let mut group = row(&tx, room)?.active()?;
         let wire_hash = digest(envelope.ciphertext());
         if tx
@@ -359,7 +379,7 @@ impl GroupStore<'_> {
     }
 
     /// Apply a positive ACK parsed by the selected transport. Application
-    /// receipts are disabled for groups.
+    /// receipts are independent and require an opted-in direct conversation.
     pub fn acknowledge_application(
         &mut self,
         room: ConversationId,

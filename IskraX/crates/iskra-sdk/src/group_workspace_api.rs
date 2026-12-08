@@ -48,6 +48,23 @@ enum Request {
     Create {
         name: String,
     },
+    CreateDirect {
+        account: String,
+        name: String,
+    },
+    SetDirectReceipts {
+        room: String,
+        enabled: bool,
+    },
+    BlockDirectContact {
+        room: String,
+        blocked: bool,
+    },
+    SendReadReceipt {
+        room: String,
+        nonce: String,
+        event_id: String,
+    },
     Timeline {
         room: String,
     },
@@ -345,11 +362,27 @@ impl Session {
             let mut workspace = Workspace::open(self.groups.native_groups(), identity, false)?;
             let response = match command {
                 Request::List => {
-                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_shared_drafts", "group_membership_controls", "group_organization"], "rooms":workspace.rooms()?})
+                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct"], "rooms":workspace.rooms()?})
                 }
                 Request::Create { name } => {
                     let room = workspace.create(&name)?;
                     json!({"room":room, "rooms":workspace.rooms()?})
+                }
+                Request::CreateDirect { account, name } => {
+                    let room = workspace.create_direct(id(&account)?, &name)?;
+                    json!({"room":room, "rooms":workspace.rooms()?})
+                }
+                Request::SetDirectReceipts { room, enabled } => {
+                    let room = workspace.change_direct_policy(ConversationId(id(&room)?), network::DirectPolicy::Receipts(enabled))?;
+                    json!({"room":room})
+                }
+                Request::BlockDirectContact { room, blocked } => {
+                    let room = workspace.change_direct_policy(ConversationId(id(&room)?), network::DirectPolicy::Block(blocked))?;
+                    json!({"room":room})
+                }
+                Request::SendReadReceipt { room, nonce, event_id } => {
+                    let messages = workspace.send_read_receipt(ConversationId(id(&room)?), id(&nonce)?, EventId(id(&event_id)?))?;
+                    json!({"messages":messages})
                 }
                 Request::Timeline { room } => {
                     json!({"messages": workspace.timeline(ConversationId(id(&room)?))?})
@@ -760,6 +793,15 @@ mod tests {
 
     #[test]
     fn selected_workspaces_exchange_invite_and_native_text_through_the_c_api() {
+        exchange_native_chat(false);
+    }
+
+    #[test]
+    fn selected_direct_chat_requires_admission_to_exchange_text_and_receipts() {
+        exchange_native_chat(true);
+    }
+
+    fn exchange_native_chat(direct: bool) {
         let _fixture = ACCOUNT_FIXTURES.lock().unwrap();
         let directory = tempdir().unwrap();
         let make_account = |name, key: u8| {
@@ -793,27 +835,17 @@ mod tests {
         };
         let owner_workspace = make_workspace(owner, "Owner", 92);
         let guest_workspace = make_workspace(guest, "Guest", 93);
-        let (relay, relay_task) = relay_with_history(18);
+        let (relay, relay_task) = relay_with_history(18 + usize::from(direct));
         let (witnesses, witness_task) = witness_api(directory.path(), &[owner, guest], 8);
         for workspace in [owner_workspace, guest_workspace] {
             assert!(
                 group(workspace, json!({"command":"set_route","route":relay}))["error"].is_null()
             );
         }
-        let created = group(
-            owner_workspace,
-            json!({"command":"create","name":"Real WSS invitation"}),
-        );
-        let room = created["data"]["room"]["id"].as_str().unwrap();
-        let advertised = group(
-            owner_workspace,
-            json!({"command":"describe_group","room":room,"witness":witnesses[0]}),
-        );
         let prepared = group(
             guest_workspace,
             json!({"command":"prepare_invite","witness":witnesses[1]}),
         );
-        assert!(advertised["error"].is_null(), "{advertised}");
         assert!(prepared["error"].is_null(), "{prepared}");
         let invite = &prepared["data"]["invite"];
         let id = invite["id"].as_str().unwrap();
@@ -821,10 +853,7 @@ mod tests {
             group(guest_workspace, json!({"command":"delivery_settings"}))["data"]["invite"],
             *invite
         );
-        for (workspace, public) in [
-            (guest_workspace, &advertised["data"]["contact_card"]),
-            (owner_workspace, invite),
-        ] {
+        let trust = |workspace, public: &Value| {
             let preview = group(
                 workspace,
                 json!({"command":"preview_contact","descriptor":public["descriptor"]}),
@@ -843,7 +872,49 @@ mod tests {
                 json!({"command":"trust_contact","descriptor":public["descriptor"],"expected_fingerprint":public["fingerprint"]}),
             );
             assert!(trusted["error"].is_null(), "{trusted}");
+        };
+        let room_command = if direct {
+            json!({"command":"create_direct","account":guest_root,"name":"Real WSS invitation"})
+        } else {
+            json!({"command":"create","name":"Real WSS invitation"})
+        };
+        if direct {
+            assert_eq!(
+                group(owner_workspace, room_command.clone())["error"],
+                "policy"
+            );
         }
+        trust(owner_workspace, invite);
+        let created = group(owner_workspace, room_command.clone());
+        let room = created["data"]["room"]["id"].as_str().unwrap();
+        if direct {
+            assert_eq!(created["data"]["room"]["direct"]["peer"], guest_root);
+            assert_eq!(created["data"]["room"]["direct"]["peer_member"], false);
+            assert_eq!(
+                group(
+                    owner_workspace,
+                    json!({"command":"send","room":room,"nonce":hex::encode([153;32]),"text":"No peer yet"})
+                )["error"],
+                "policy"
+            );
+            assert_eq!(
+                group(owner_workspace, room_command)["data"]["room"]["id"],
+                room
+            );
+            assert_eq!(
+                group(
+                    owner_workspace,
+                    json!({"command":"enable_settings_sync","room":room})
+                )["error"],
+                "policy"
+            );
+        }
+        let advertised = group(
+            owner_workspace,
+            json!({"command":"describe_group","room":room,"witness":witnesses[0]}),
+        );
+        assert!(advertised["error"].is_null(), "{advertised}");
+        trust(guest_workspace, &advertised["data"]["contact_card"]);
         let sent = group(
             owner_workspace,
             json!({"command":"invite_contact","room":room,"account":guest_root}),
@@ -859,11 +930,27 @@ mod tests {
         assert_eq!(row["account"], owner_root, "{incoming}");
         assert_eq!(row["room"], room);
         let event = row["id"].as_str().unwrap();
+        assert_eq!(
+            group(guest_workspace, json!({"command":"list"}))["data"]["rooms"],
+            json!([])
+        );
+        assert!(
+            group(
+                guest_workspace,
+                json!({"command":"set_direct_receipts","room":room,"enabled":true})
+            )["error"]
+                .is_string()
+        );
         let accepted = group(
             guest_workspace,
             json!({"command":"accept_invite","id":id,"event_id":event,"name":"Accepted through actual WSS"}),
         );
         assert_eq!(accepted["data"]["room"]["id"], room, "{accepted}");
+        if direct {
+            assert_eq!(accepted["data"]["room"]["direct"]["peer"], owner_root);
+            assert_eq!(accepted["data"]["room"]["direct"]["receipts"], false);
+            assert_eq!(accepted["data"]["room"]["direct"]["peer_member"], true);
+        }
         assert!(
             group(guest_workspace, json!({"command":"delivery_settings"}))["data"]["invite"]
                 .is_null()
@@ -876,10 +963,49 @@ mod tests {
         assert_eq!(queued["data"]["messages"][0]["status"], "queued");
         let published = group(owner_workspace, json!({"command":"sync","room":room}));
         assert_eq!(published["data"]["sync"]["published"], 1, "{published}");
+        assert_eq!(published["data"]["messages"][0]["status"], "sent");
         let received = group(guest_workspace, json!({"command":"sync","room":room}));
         assert_eq!(received["data"]["sync"]["received"], 1, "{received}");
         assert_eq!(received["data"]["messages"][0]["text"], text);
         let text_id = received["data"]["messages"][0]["id"].as_str().unwrap();
+        let read = |token| {
+            group(
+                guest_workspace,
+                json!({
+                    "command":"send_read_receipt","room":room,"event_id":text_id,"nonce":hex::encode([token;32])
+                }),
+            )
+        };
+        let receipts = |workspace, enabled| {
+            group(
+                workspace,
+                json!({"command":"set_direct_receipts","room":room,"enabled":enabled}),
+            )
+        };
+        assert_eq!(read(150)["error"], "policy");
+        if direct {
+            assert_eq!(
+                receipts(owner_workspace, true)["data"]["room"]["direct"]["receipts"],
+                true
+            );
+            assert_eq!(
+                receipts(guest_workspace, true)["data"]["room"]["direct"]["receipts"],
+                true
+            );
+            assert!(read(151)["error"].is_null());
+            assert_eq!(
+                receipts(guest_workspace, false)["data"]["room"]["direct"]["receipts"],
+                false
+            );
+            assert_eq!(
+                receipts(guest_workspace, true)["data"]["room"]["direct"]["receipts"],
+                true
+            );
+            assert_eq!(read(151)["error"], "policy");
+            assert!(read(152)["error"].is_null());
+        } else {
+            assert_eq!(receipts(guest_workspace, true)["error"], "policy");
+        }
         let non_author = group(
             guest_workspace,
             json!({"command":"change_message","room":room,
@@ -897,13 +1023,18 @@ mod tests {
         );
         let reaction_sent = group(guest_workspace, json!({"command":"sync","room":room}));
         assert_eq!(
-            reaction_sent["data"]["sync"]["published"], 1,
+            reaction_sent["data"]["sync"]["published"],
+            1 + usize::from(direct),
             "{reaction_sent}"
         );
         let owner_view = group(owner_workspace, json!({"command":"sync","room":room}));
         assert_eq!(
             owner_view["data"]["messages"][0]["reactions"][0]["count"], 1,
             "{owner_view}"
+        );
+        assert_eq!(
+            owner_view["data"]["messages"][0]["status"],
+            if direct { "read" } else { "sent" }
         );
         let edit = group(
             owner_workspace,
@@ -926,6 +1057,22 @@ mod tests {
             "{guest_view}"
         );
         assert!(guest_view["data"]["messages"][0]["text"].is_null());
+        if direct {
+            let blocked = group(
+                guest_workspace,
+                json!({"command":"block_direct_contact","room":room,"blocked":true}),
+            );
+            assert_eq!(
+                blocked["data"]["room"]["direct"]["blocked"], true,
+                "{blocked}"
+            );
+            assert_eq!(blocked["data"]["room"]["direct"]["receipts"], false);
+            assert_eq!(
+                group(guest_workspace, json!({"command":"sync","room":room}))["error"],
+                "policy"
+            );
+            assert_eq!(receipts(guest_workspace, true)["error"], "policy");
+        }
         relay_task.join().unwrap();
         witness_task.join().unwrap();
         for workspace in [owner_workspace, guest_workspace] {
@@ -1396,7 +1543,9 @@ mod tests {
                 "group_message_actions",
                 "group_relay_pool",
                 "group_shared_drafts",
-                "group_membership_controls"
+                "group_membership_controls",
+                "group_organization",
+                "native_direct"
             ])
         );
         assert_eq!(initial["data"]["rooms"], json!([]));

@@ -418,6 +418,12 @@ pub(crate) fn apply_control<C: Clock>(
             let mut cards = Vec::new();
             let (intent, omitted, already_applied) = match request {
                 ControlRequest::Invite { account, device } => {
+                    if let Some(direct) = workspace.groups.direct_contact(room)?
+                        && direct.blocked
+                        && hex::encode(account) == direct.peer
+                    {
+                        return Err(SdkError::Policy);
+                    }
                     let card = contact_for_target(workspace.groups.db, account, device)?;
                     let checked = card.validate()?;
                     let member = MemberIdentity {
@@ -730,11 +736,7 @@ impl Workspace<'_, '_> {
         received: usize,
         status: &str,
     ) -> Result<Value> {
-        let name: String = self.groups.db.query_row(
-            "SELECT name FROM native_group_workspace_rooms WHERE room=?1",
-            [&room.0[..]],
-            |row| row.get(0),
-        )?;
+        let name = self.group_name(room)?;
         let messages = self.timeline(room)?;
         let queued: i64 = self.groups.db.query_row(
             "SELECT count(*) FROM native_group_app_outbox WHERE room=?1 AND status=0",
@@ -797,8 +799,12 @@ pub(crate) fn sync<C: Clock>(
     room: ConversationId,
     closed: &dyn Fn() -> bool,
 ) -> std::result::Result<Value, WorkspaceError> {
-    let (route, cards) = with_selected_native(account, |identity| -> Result<_> {
+    let (route, cards, awaiting_peer) = with_selected_native(account, |identity| -> Result<_> {
         let workspace = Workspace::open(store.native_groups(), identity, false)?;
+        let direct = workspace.groups.direct_contact(room)?;
+        if direct.as_ref().is_some_and(|contact| contact.blocked) {
+            return Err(SdkError::Policy);
+        }
         let local = workspace.authority(&workspace.local_package(room)?)?;
         let mut cards = Vec::new();
         for member in workspace.groups.members(room)? {
@@ -807,8 +813,12 @@ pub(crate) fn sync<C: Clock>(
             }
             cards.push(load_card(workspace.groups.db, member)?);
         }
-        Ok((load_relay(workspace.groups.db)?, cards))
+        let awaiting_peer = direct.is_some_and(|contact| !contact.peer_member);
+        Ok((load_relay(workspace.groups.db)?, cards, awaiting_peer))
     })??;
+    if awaiting_peer {
+        return projection(account, store, room, 0, 0, "waiting_for_contact");
+    }
     let Some(relay) = route else {
         return projection(account, store, room, 0, 0, "route_required");
     };
@@ -936,4 +946,69 @@ pub(crate) fn sync<C: Clock>(
         }
         Err(error) => Err(error),
     }
+}
+
+impl Workspace<'_, '_> {
+    fn group_name(&self, room: ConversationId) -> Result<String> {
+        self.groups
+            .db
+            .query_row(
+                "SELECT name FROM native_group_workspace_rooms WHERE room=?1",
+                [&room.0[..]],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(SdkError::UnknownRoom)
+    }
+
+    pub(crate) fn create_direct(&mut self, peer: Digest, name: &str) -> Result<WorkspaceRoom> {
+        let name = checked_name(name)?;
+        let known: bool = self.groups.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM native_group_contact_cards WHERE account=?1)",
+            [&peer[..]],
+            |row| row.get(0),
+        )?;
+        if !known || self.groups.direct_peer_is_blocked(peer)? {
+            return Err(SdkError::Policy);
+        }
+        let existing = self
+            .groups
+            .db
+            .query_row(
+                "SELECT scope.room,workspace.name FROM native_direct_workspace scope
+             JOIN native_group_workspace_rooms workspace ON workspace.room=scope.room
+             JOIN native_group_states state ON state.room=scope.room
+             WHERE scope.peer=?1 AND state.removed IS NULL AND state.conflict IS NULL
+             ORDER BY workspace.rowid DESC LIMIT 1",
+                [&peer[..]],
+                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        if let Some((room, name)) = existing {
+            return self.summary(
+                ConversationId(room.try_into().map_err(|_| SdkError::Storage)?),
+                name,
+            );
+        }
+        let anchor = self.create_native(name, Some(peer))?;
+        self.summary(anchor.room, name.to_owned())
+    }
+
+    pub(crate) fn change_direct_policy(
+        &mut self,
+        room: ConversationId,
+        policy: DirectPolicy,
+    ) -> Result<WorkspaceRoom> {
+        let name = self.group_name(room)?;
+        match policy {
+            DirectPolicy::Block(blocked) => self.groups.block_direct_contact(room, blocked)?,
+            DirectPolicy::Receipts(enabled) => self.groups.set_direct_receipts(room, enabled)?,
+        }
+        self.summary(room, name)
+    }
+}
+
+pub(crate) enum DirectPolicy {
+    Block(bool),
+    Receipts(bool),
 }

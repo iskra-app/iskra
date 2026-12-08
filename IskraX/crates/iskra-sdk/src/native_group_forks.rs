@@ -210,6 +210,11 @@ impl GroupStore<'_> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // The current recovery proof constructs a general group. Keep a
+        // frozen direct conversation read-only until replacement binds its peer.
+        if super::direct::peer(&tx, room)?.is_some() {
+            return Err(SdkError::Policy);
+        }
         if evidence(&tx, room)? != Some(expected) {
             return Err(SdkError::Policy);
         }

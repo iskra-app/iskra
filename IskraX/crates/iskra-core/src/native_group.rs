@@ -11,6 +11,7 @@ use crate::accounts::{Digest, digest, random, registry::Checkpoint};
 const VERSION: u8 = 1;
 const MAX_MEMBERS: usize = 16;
 const GROUP_DOMAIN: &[u8] = b"Iskra X native group owner v1\0";
+const DIRECT_DOMAIN: &[u8] = b"Iskra X native direct group v1\0";
 type Result<T> = std::result::Result<T, NativeMlsError>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -278,16 +279,40 @@ fn group_id(owner: Digest, salt: Digest) -> GroupId {
     GroupId::from_slice(&[salt, commitment].concat())
 }
 
-fn check_owner(id: &GroupId, owner: Digest) -> Result<()> {
+fn direct_group_id(owner: Digest, peer: Digest, salt: Digest) -> GroupId {
+    let mut committed = DIRECT_DOMAIN.to_vec();
+    committed.extend_from_slice(&salt);
+    committed.extend_from_slice(&owner);
+    committed.extend_from_slice(&peer);
+    let commitment = digest(&committed);
+    GroupId::from_slice(&[salt, peer, commitment].concat())
+}
+
+fn check_owner(id: &GroupId, owner: Digest) -> Result<Option<Digest>> {
     let bytes = id.as_slice();
     let salt = bytes
         .get(..32)
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or(NativeMlsError::Policy)?;
-    if bytes.len() != 64 || group_id(owner, salt) != *id {
-        return Err(NativeMlsError::Policy);
+    if bytes.len() == 64 && group_id(owner, salt) == *id {
+        return Ok(None);
     }
-    Ok(())
+    if let Some(peer) = direct_peer(id)
+        && peer != [0; 32]
+        && peer != owner
+        && direct_group_id(owner, peer, salt) == *id
+    {
+        return Ok(Some(peer));
+    }
+    Err(NativeMlsError::Policy)
+}
+
+fn direct_peer(id: &GroupId) -> Option<Digest> {
+    let bytes = id.as_slice();
+    if bytes.len() != 96 {
+        return None;
+    }
+    bytes[32..64].try_into().ok()
 }
 
 fn control_context(anchor: GroupAnchor, epoch: u64, kind: ControlKind) -> ControlContext {
@@ -319,6 +344,27 @@ fn sign_control(
 
 impl NativeGroup {
     pub fn create(prepared: PreparedLeaf, local: TrustedLeaf<'_>) -> Result<Self> {
+        Self::create_with_scope(prepared, local, None)
+    }
+
+    /// Pin the second Account Root in the authenticated MLS group ID. Both
+    /// accounts can have multiple verified devices. No third account can join.
+    pub fn create_direct(
+        prepared: PreparedLeaf,
+        local: TrustedLeaf<'_>,
+        peer: Digest,
+    ) -> Result<Self> {
+        if peer == [0; 32] || peer == local.identity().account {
+            return Err(NativeMlsError::Policy);
+        }
+        Self::create_with_scope(prepared, local, Some(peer))
+    }
+
+    fn create_with_scope(
+        prepared: PreparedLeaf,
+        local: TrustedLeaf<'_>,
+        peer: Option<Digest>,
+    ) -> Result<Self> {
         local.validate([])?;
         let provider = OpenMlsRustCrypto::default();
         let wire = prepared.key_package().map_err(|_| NativeMlsError::State)?;
@@ -330,11 +376,15 @@ impl NativeGroup {
             .build();
         let owner = local.leaf.account();
         let salt = random().map_err(|_| NativeMlsError::Mls)?;
+        let id = match peer {
+            Some(peer) => direct_group_id(owner, peer, salt),
+            None => group_id(owner, salt),
+        };
         let group = MlsGroup::new_with_group_id(
             &provider,
             &signer,
             &config,
-            group_id(owner, salt),
+            id,
             CredentialWithKey {
                 credential: package.leaf_node().credential().clone(),
                 signature_key: signer.to_public_vec().into(),
@@ -564,8 +614,23 @@ impl NativeGroup {
         self.members.values().map(|member| member.identity)
     }
 
+    /// Return the other Account Root as seen by this bound local device.
+    pub fn peer_account(&self) -> Option<Digest> {
+        self.direct_scope().map(|peer| {
+            if self.local().account == self.owner {
+                peer
+            } else {
+                self.owner
+            }
+        })
+    }
+
+    fn direct_scope(&self) -> Option<Digest> {
+        direct_peer(self.mls.group.group_id())
+    }
+
     fn validate_snapshot(&self) -> Result<()> {
-        check_owner(self.mls.group.group_id(), self.owner)?;
+        let direct_peer = check_owner(self.mls.group.group_id(), self.owner)?;
         if !self.mls.group.is_active()
             || self.members.is_empty()
             || self.members.len() > MAX_MEMBERS
@@ -588,6 +653,8 @@ impl NativeGroup {
             if member.signer != digest(&leaf.signature_key)
                 || self.retired_signers.contains(&member.signer)
                 || member.identity.account != member.floor.account
+                || direct_peer
+                    .is_some_and(|peer| ![self.owner, peer].contains(&member.identity.account))
                 || member.identity.device != device
                 || (leaf.index == self.mls.group.own_leaf_index()) != (device == self.local)
                 || (device == self.local && leaf.signature_key != self.mls.signer.to_public_vec())
@@ -650,6 +717,9 @@ impl NativeGroup {
             GroupAction::Add { leaf, package } => {
                 if self.members.len() == MAX_MEMBERS
                     || self.members.contains_key(&leaf.leaf.device())
+                    || self
+                        .direct_scope()
+                        .is_some_and(|peer| ![self.owner, peer].contains(&leaf.identity().account))
                 {
                     return Err(NativeMlsError::Policy);
                 }

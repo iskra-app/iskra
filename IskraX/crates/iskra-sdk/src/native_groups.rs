@@ -24,6 +24,9 @@ use crate::SdkError;
 mod application;
 pub use application::QueuedApplication;
 pub(crate) use application::{load_projection, migrate_regular_group_carriers};
+#[path = "native_group_direct.rs"]
+mod direct;
+pub(crate) use direct::{DirectContact, migrate_direct};
 #[path = "native_group_forks.rs"]
 mod fork;
 #[cfg(test)]
@@ -180,6 +183,7 @@ pub(crate) fn install_group(db: &Connection, group: &NativeGroup) -> Result<Grou
         return Err(SdkError::OperationConflict);
     }
     application::initialize(db, group)?;
+    direct::initialize(db, group)?;
     Ok(anchor)
 }
 

@@ -296,6 +296,7 @@ impl OrganizationSync {
             .extends(self.floor)
             .map_err(|_| SyncError::Authority)?;
         if group.anchor() != self.anchor
+            || group.peer_account().is_some()
             || group.epoch() < self.epoch
             || local.leaf.account() != self.anchor.owner
             || state.checkpoint != local.checkpoint
