@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use iskra_x_core::accounts::live_head;
+use iskra_x_core::accounts::{live_head, names::SignedNameRecord};
 use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, Timestamp};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, pki_types::ServerName};
 use serde_json::{Value, json};
@@ -20,6 +20,7 @@ mod live_mail;
 const TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_RELAY_FRAME: usize = 512 * 1024;
 const MAX_LIVE_HTTP: usize = 40 * 1024;
+const MAX_NAMES_HTTP: usize = 2 * 1024 * 1024;
 
 /// One pre-resolved loopback destination and one TLS authority, shared by the WSS and test Blob adapters.
 /// Product endpoints require the provider-supplied route and resolver in the next network phase.
@@ -54,9 +55,26 @@ impl PinnedTls {
         endpoint: &str,
         roots: RootCertStore,
     ) -> Result<Self, RelayFailure> {
+        Self::for_scheme(address, endpoint, roots, "wss")
+    }
+
+    pub(crate) fn https(
+        address: SocketAddr,
+        endpoint: &str,
+        roots: RootCertStore,
+    ) -> Result<Self, RelayFailure> {
+        Self::for_scheme(address, endpoint, roots, "https")
+    }
+
+    fn for_scheme(
+        address: SocketAddr,
+        endpoint: &str,
+        roots: RootCertStore,
+        scheme: &str,
+    ) -> Result<Self, RelayFailure> {
         let uri: tungstenite::http::Uri = endpoint.parse().map_err(|_| RelayFailure::Rejected)?;
         let host = uri.host().ok_or(RelayFailure::Rejected)?;
-        if uri.scheme_str() != Some("wss")
+        if uri.scheme_str() != Some(scheme)
             || uri
                 .authority()
                 .is_none_or(|value| value.as_str().contains('@'))
@@ -143,28 +161,19 @@ impl PinnedTls {
         let authority = format!("{}:{}", self.host, self.address.port());
         write!(io, "POST /iskra-x/live-head HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())
             .and_then(|_| io.write_all(&body)).map_err(|_| connection_failed(cancelled))?;
-        let mut response = Vec::new();
-        io.take(MAX_LIVE_HTTP as u64 + 1)
-            .read_to_end(&mut response)
+        json_response(io, MAX_LIVE_HTTP, cancelled)
+    }
+
+    pub(crate) fn fetch_names_page(
+        &self,
+        since: u64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<SignedNameRecord>, RelayFailure> {
+        let mut io = self.connect(cancelled)?;
+        let authority = format!("{}:{}", self.host, self.address.port());
+        write!(io, "GET /iskra-x/names?after={since} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n")
             .map_err(|_| connection_failed(cancelled))?;
-        let end = response
-            .windows(4)
-            .position(|bytes| bytes == b"\r\n\r\n")
-            .ok_or(RelayFailure::Rejected)?;
-        if response.len() > MAX_LIVE_HTTP || end > 4096 || !response.starts_with(b"HTTP/1.1 200 ") {
-            return Err(RelayFailure::Rejected);
-        }
-        let header = std::str::from_utf8(&response[..end]).map_err(|_| RelayFailure::Rejected)?;
-        let mut lengths = header.lines().filter_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().ok())
-        });
-        let body = &response[end + 4..];
-        if lengths.next().flatten() != Some(body.len()) || lengths.next().is_some() {
-            return Err(RelayFailure::Rejected);
-        }
-        serde_json::from_slice(body).map_err(|_| RelayFailure::Rejected)
+        json_response(io, MAX_NAMES_HTTP, cancelled)
     }
 
     fn websocket<'a>(
@@ -185,7 +194,38 @@ impl PinnedTls {
         .map(|(socket, _)| socket)
         .map_err(|_| connection_failed(cancelled))
     }
+}
 
+fn json_response<T: serde::de::DeserializeOwned>(
+    io: impl Read,
+    limit: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<T, RelayFailure> {
+    let mut response = Vec::new();
+    io.take(limit as u64 + 1)
+        .read_to_end(&mut response)
+        .map_err(|_| connection_failed(cancelled))?;
+    let end = response
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .ok_or(RelayFailure::Rejected)?;
+    if response.len() > limit || end > 4096 || !response.starts_with(b"HTTP/1.1 200 ") {
+        return Err(RelayFailure::Rejected);
+    }
+    let header = std::str::from_utf8(&response[..end]).map_err(|_| RelayFailure::Rejected)?;
+    let mut lengths = header.lines().filter_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("content-length")
+            .then(|| value.trim().parse::<usize>().ok())
+    });
+    let body = &response[end + 4..];
+    if lengths.next().flatten() != Some(body.len()) || lengths.next().is_some() {
+        return Err(RelayFailure::Rejected);
+    }
+    serde_json::from_slice(body).map_err(|_| RelayFailure::Rejected)
+}
+
+impl PinnedTls {
     pub fn publish_event(
         &self,
         event: &Event,
@@ -405,6 +445,109 @@ mod tests {
         let mut roots = RootCertStore::empty();
         roots.add(cert).unwrap();
         (Arc::new(server), roots)
+    }
+
+    #[test]
+    fn names_cache_uses_explicit_https_mirrors_and_persists_verified_fork() {
+        use crate::names_store::{NamesError, NamesMirror, NamesStore};
+        use iskra_x_core::accounts::{
+            AccountError, HybridSecret,
+            names::{Lookup, NameChange, NamesRegistry, registrar_fingerprint},
+        };
+        use std::io::BufReader;
+
+        let signer = HybridSecret::generate().unwrap();
+        let public = signer.public_key().clone();
+        let pin = registrar_fingerprint(&public).unwrap();
+        let mut writer = NamesRegistry::from_pin(public.clone(), pin).unwrap();
+        let first = writer
+            .issue(
+                &signer,
+                NameChange::Claim {
+                    account: [1; 32],
+                    npub: [2; 32],
+                    name: "aurora".into(),
+                },
+                10,
+            )
+            .unwrap();
+        let mut another_writer = writer.clone();
+        let second = writer.issue(&signer, NameChange::Renew, 11).unwrap();
+        let conflict = another_writer
+            .issue(
+                &signer,
+                NameChange::Release {
+                    account: [1; 32],
+                    name: "aurora".into(),
+                },
+                11,
+            )
+            .unwrap();
+        let (config, roots) = fixture();
+        let listener = |after, status: &str, body: Vec<u8>| {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = server.local_addr().unwrap();
+            let mirror = NamesMirror::new(
+                addr,
+                &format!("https://fixture.invalid:{}", addr.port()),
+                roots.clone(),
+            )
+            .unwrap();
+            let config = config.clone();
+            let status = status.to_owned();
+            let run = std::thread::spawn(move || {
+                let (socket, _) = server.accept().unwrap();
+                socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+                let io = StreamOwned::new(ServerConnection::new(config).unwrap(), socket);
+                let mut reader = BufReader::new(io);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(
+                    line,
+                    format!("GET /iskra-x/names?after={after} HTTP/1.1\r\n")
+                );
+                while !line.is_empty() && line != "\r\n" {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                }
+                let mut io = reader.into_inner();
+                write!(io, "HTTP/1.1 {status}\r\nLocation: https://untrusted.invalid/\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                io.write_all(&body).unwrap();
+                io.conn.send_close_notify();
+                io.flush().unwrap();
+            });
+            (mirror, run)
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("names.sqlite3");
+        let key = [85; 32];
+        let mut cache = NamesStore::open(&path, &key, public.clone(), pin, 10).unwrap();
+        let (redirect, redirected) = listener(0, "307 Temporary Redirect", Vec::new());
+        let (good, served) = listener(0, "200 OK", serde_json::to_vec(&[first, second]).unwrap());
+        let head = cache.refresh(&[redirect, good], 11, &|| false).unwrap();
+        assert_eq!(head, writer.checkpoint());
+        redirected.join().unwrap();
+        served.join().unwrap();
+        drop(cache);
+
+        let mut reopened = NamesStore::open(&path, &key, public.clone(), pin, 4000).unwrap();
+        assert_eq!(reopened.checkpoint().unwrap(), head);
+        assert!(matches!(
+            reopened.resolve("aurora", 4000),
+            Ok(Lookup::Cached(Some(_)))
+        ));
+        let (fork, served) = listener(2, "200 OK", serde_json::to_vec(&[conflict]).unwrap());
+        assert!(matches!(
+            reopened.refresh(&[fork], 4001, &|| false),
+            Err(NamesError::Account(AccountError::Conflict))
+        ));
+        served.join().unwrap();
+        drop(reopened);
+        let frozen = NamesStore::open(&path, &key, public, pin, 4002).unwrap();
+        assert!(matches!(
+            frozen.resolve("aurora", 4002),
+            Err(NamesError::Account(AccountError::Conflict))
+        ));
     }
 
     #[test]

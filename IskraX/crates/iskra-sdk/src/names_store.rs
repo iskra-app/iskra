@@ -1,0 +1,213 @@
+//! Durable, pinned mirror reader for public Iskra Names records.
+
+use std::{net::SocketAddr, path::Path};
+
+use iskra_x_core::accounts::{
+    AccountError, Digest, HybridPublic,
+    names::{Lookup, MAX_PAGE_RECORDS, NamesCheckpoint, NamesRegistry, SignedNameRecord},
+};
+use rusqlite::{Connection, TransactionBehavior, params};
+use rustls::RootCertStore;
+
+use crate::{PinnedTls, RelayFailure, SdkError, storage::apply_key};
+
+const APPLICATION_ID: u32 = u32::from_be_bytes(*b"IXNM");
+const MAX_RECORD_BYTES: usize = 32 * 1024;
+const MAX_MIRRORS: usize = 4;
+
+type Result<T> = std::result::Result<T, NamesError>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum NamesError {
+    #[error(transparent)]
+    Account(#[from] AccountError),
+    #[error(transparent)]
+    Storage(#[from] SdkError),
+    #[error("the selected Names mirrors could not provide an authenticated page")]
+    Mirror,
+}
+
+impl From<rusqlite::Error> for NamesError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Storage(error.into())
+    }
+}
+
+pub struct NamesMirror(PinnedTls);
+
+impl NamesMirror {
+    /// Origin, resolved address and certificate trust are explicit. The
+    /// mirror cannot pick another destination through an HTTP redirect.
+    pub fn new(
+        address: SocketAddr,
+        origin: &str,
+        roots: RootCertStore,
+    ) -> std::result::Result<Self, RelayFailure> {
+        Ok(Self(PinnedTls::https(address, origin, roots)?))
+    }
+}
+
+pub struct NamesStore {
+    db: Connection,
+    registry: NamesRegistry,
+    forked: bool,
+}
+
+impl NamesStore {
+    pub fn open(
+        path: &Path,
+        key: &Digest,
+        registrar: HybridPublic,
+        pin: Digest,
+        now: u64,
+    ) -> Result<Self> {
+        let mut registry = NamesRegistry::from_pin(registrar, pin)?;
+        let mut db = Connection::open(path)?;
+        db.busy_timeout(std::time::Duration::from_millis(150))?;
+        apply_key(&db, key)?;
+        db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL;")?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = tx.pragma_query_value(None, "application_id", |row| row.get::<_, u32>(0))?;
+        let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
+        match (id, version) {
+            (0, 0) => {
+                tx.execute_batch(
+                    "CREATE TABLE registrar (
+                         slot INTEGER PRIMARY KEY CHECK(slot=1), pin BLOB NOT NULL CHECK(length(pin)=32),
+                         fork INTEGER NOT NULL CHECK(fork IN (0,1))
+                     ) STRICT;
+                     CREATE TABLE records (revision INTEGER PRIMARY KEY CHECK(revision>0), record BLOB NOT NULL) STRICT;",
+                )?;
+                tx.execute("INSERT INTO registrar VALUES(1,?1,0)", [&pin[..]])?;
+                tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+                tx.pragma_update(None, "user_version", 1)?;
+            }
+            (APPLICATION_ID, 1) => {}
+            _ => return Err(SdkError::StorageVersion.into()),
+        }
+        let (stored_pin, forked) =
+            tx.query_row("SELECT pin,fork FROM registrar WHERE slot=1", [], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, bool>(1)?))
+            })?;
+        if stored_pin != pin {
+            return Err(AccountError::Authentication.into());
+        }
+        if !forked {
+            let mut query = tx.prepare("SELECT revision,record FROM records ORDER BY revision")?;
+            let mut rows = query.query([])?;
+            let mut batch = Vec::new();
+            while let Some(row) = rows.next()? {
+                let revision = row.get::<_, i64>(0)?;
+                let encoded = row.get::<_, Vec<u8>>(1)?;
+                if encoded.len() > MAX_RECORD_BYTES {
+                    return Err(SdkError::Storage.into());
+                }
+                let record: SignedNameRecord =
+                    serde_json::from_slice(&encoded).map_err(|_| SdkError::Storage)?;
+                if i64::try_from(record.revision()) != Ok(revision) {
+                    return Err(SdkError::Storage.into());
+                }
+                batch.push(record);
+                if batch.len() == MAX_PAGE_RECORDS {
+                    registry.install(&batch, now)?;
+                    batch.clear();
+                }
+            }
+            if !batch.is_empty() {
+                registry.install(&batch, now)?;
+            }
+        }
+        tx.commit()?;
+        Ok(Self {
+            db,
+            registry,
+            forked,
+        })
+    }
+
+    pub fn checkpoint(&self) -> Result<NamesCheckpoint> {
+        if self.forked {
+            return Err(AccountError::Conflict.into());
+        }
+        Ok(self.registry.checkpoint())
+    }
+
+    pub fn resolve(&self, name: &str, now: u64) -> Result<Lookup> {
+        self.checkpoint()?;
+        Ok(self.registry.resolve(name, now)?)
+    }
+
+    pub fn install_page(
+        &mut self,
+        records: &[SignedNameRecord],
+        now: u64,
+    ) -> Result<NamesCheckpoint> {
+        let previous = self.checkpoint()?.revision;
+        let mut next = self.registry.clone();
+        if let Err(error) = next.install(records, now) {
+            if next.conflicted() {
+                self.db
+                    .execute("UPDATE registrar SET fork=1 WHERE slot=1", [])?;
+                self.forked = true;
+            }
+            return Err(error.into());
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut stored = previous;
+        for record in records.iter().filter(|record| record.revision() > previous) {
+            if record.revision() == stored {
+                continue;
+            }
+            let data = serde_json::to_vec(record).map_err(|_| SdkError::Storage)?;
+            let revision = i64::try_from(record.revision()).map_err(|_| SdkError::Storage)?;
+            if data.len() > MAX_RECORD_BYTES {
+                return Err(SdkError::Storage.into());
+            }
+            tx.execute("INSERT INTO records VALUES(?1,?2)", params![revision, data])?;
+            stored = record.revision();
+        }
+        tx.commit()?;
+        self.registry = next;
+        self.checkpoint()
+    }
+
+    /// Fetch one bounded page from an explicitly configured mirror pool.
+    /// A mirror rollback may fail over. A valid conflicting registrar
+    /// signature freezes lookup even if other mirrors still answer.
+    pub fn refresh(
+        &mut self,
+        mirrors: &[NamesMirror],
+        now: u64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<NamesCheckpoint> {
+        let before = self.checkpoint()?;
+        if mirrors.is_empty() || mirrors.len() > MAX_MIRRORS {
+            return Err(SdkError::InvalidRequest.into());
+        }
+        for mirror in mirrors {
+            if cancelled() {
+                return Err(SdkError::Cancelled.into());
+            }
+            let Ok(page) = mirror.0.fetch_names_page(before.revision, cancelled) else {
+                continue;
+            };
+            if cancelled() {
+                return Err(SdkError::Cancelled.into());
+            }
+            match self.install_page(&page, now) {
+                Ok(checkpoint) if checkpoint.revision > before.revision => return Ok(checkpoint),
+                Ok(_)
+                | Err(NamesError::Account(
+                    AccountError::Authentication
+                    | AccountError::Format
+                    | AccountError::Checkpoint
+                    | AccountError::Authority,
+                )) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(NamesError::Mirror)
+    }
+}
