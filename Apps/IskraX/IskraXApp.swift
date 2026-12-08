@@ -1,0 +1,78 @@
+import Foundation
+import IskraDesign
+import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
+
+extension Bundle {
+    static var module: Bundle { .main }
+}
+
+@main
+struct IskraXApp: App {
+    init() {
+        #if DEBUG
+        if CommandLine.arguments.contains("--verify-storage") {
+            do {
+                try IskraXStandaloneStorageProbe.run()
+                print("Iskra X: private app storage and Keychain verified")
+                exit(0)
+            } catch {
+                print("Iskra X: private storage verification failed")
+                exit(1)
+            }
+        }
+        if IskraXGroupProbe.wasRequested {
+            IskraXGroupProbe.runAndExit()
+        }
+        #endif
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            IskraXRoot()
+        }
+    }
+}
+
+private struct IskraXRoot: View {
+    @Environment(\.scenePhase) private var phase
+    @AppStorage(AccentTheme.storageKey) private var accent: AccentTheme = .default
+    @AppStorage(AppearanceMode.storageKey) private var appearance: AppearanceMode = .system
+    @State private var appLock = AppLock(defaults: .standard)
+
+    var body: some View {
+        let emergency = IskraXEmergencyPresentation.shared
+        IskraXAccountView()
+            .accessibilityIdentifier("IskraX.home")
+            .tint(.primary)
+            .interfaceWash()
+            .environment(\.accent, accent)
+            .environment(\.appLock, appLock)
+            .preferredColorScheme(appearance.colorScheme)
+            .lockShield(
+                appLock: appLock,
+                phase: phase,
+                accent: accent,
+                colorScheme: appearance.colorScheme,
+                emergencyPIN: emergency.pinAction,
+                recoveryOnly: emergency.recoveryOnly
+            )
+            .onChange(of: phase) { _, phase in
+                switch phase {
+                case .background: appLock.enteredBackground()
+                case .active: appLock.enteredForeground()
+                default: break
+                }
+            }
+            #if os(macOS)
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                appLock.enteredBackground()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                appLock.enteredForeground()
+            }
+            #endif
+    }
+}

@@ -1,0 +1,17 @@
+"Emergency lock" = "Verrouillage d’urgence";
+"Iskra X is locked" = "Iskra X est verrouillée";
+"Use a recovery kit or link this device again. You can also open a recovery archive for reading." = "Utilisez un kit de récupération ou associez de nouveau cet appareil. Vous pouvez aussi ouvrir une archive de récupération en lecture seule.";
+"Erase local Iskra X data?" = "Effacer les données locales d’Iskra X ?";
+"Erase local data" = "Effacer les données locales";
+"Retry emergency lock" = "Réessayer le verrouillage d’urgence";
+"Emergency lock could not finish. Retry before using recovery." = "Le verrouillage d’urgence n’a pas abouti. Réessayez avant de lancer une récupération.";
+"Emergency PIN" = "Code d’urgence";
+"Set emergency PIN" = "Configurer un code d’urgence";
+"Remove emergency PIN" = "Supprimer le code d’urgence";
+"Confirm emergency PIN" = "Confirmer le code d’urgence";
+"Enter emergency PIN" = "Saisir le code d’urgence";
+"Incorrect emergency PIN" = "Code d’urgence incorrect";
+"The emergency PINs don't match" = "Les codes d’urgence ne correspondent pas";
+"Entering the emergency PIN here erases the local Iskra X data on this device." = "Saisir le code d’urgence ici efface les données locales d’Iskra X sur cet appareil.";
+"Could not set the emergency PIN" = "Impossible de configurer le code d’urgence";
+"Erase all local Iskra X accounts and data on this device. Other devices and cloud copies are kept." = "Effacer tous les comptes et les données locales d’Iskra X sur cet appareil. Les autres appareils et les copies cloud sont conservés.";

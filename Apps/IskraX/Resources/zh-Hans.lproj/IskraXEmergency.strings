@@ -1,0 +1,17 @@
+"Emergency lock" = "紧急锁定";
+"Iskra X is locked" = "Iskra X 已锁定";
+"Use a recovery kit or link this device again. You can also open a recovery archive for reading." = "请使用恢复套件或重新关联此设备。您也可以打开只读恢复归档。";
+"Erase local Iskra X data?" = "擦除 Iskra X 本地数据？";
+"Erase local data" = "擦除本地数据";
+"Retry emergency lock" = "重试紧急锁定";
+"Emergency lock could not finish. Retry before using recovery." = "未能完成紧急锁定。请重试后再进行恢复。";
+"Emergency PIN" = "紧急 PIN";
+"Set emergency PIN" = "设置紧急 PIN";
+"Remove emergency PIN" = "移除紧急 PIN";
+"Confirm emergency PIN" = "确认紧急 PIN";
+"Enter emergency PIN" = "输入紧急 PIN";
+"Incorrect emergency PIN" = "紧急 PIN 不正确";
+"The emergency PINs don't match" = "两次输入的紧急 PIN 不一致";
+"Entering the emergency PIN here erases the local Iskra X data on this device." = "在此输入紧急 PIN 会擦除此设备上的 Iskra X 本地数据。";
+"Could not set the emergency PIN" = "无法设置紧急 PIN";
+"Erase all local Iskra X accounts and data on this device. Other devices and cloud copies are kept." = "清除此设备上的所有 Iskra X 本地账号和数据。其他设备和云端副本会保留。";

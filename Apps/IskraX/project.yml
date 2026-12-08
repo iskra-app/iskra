@@ -1,0 +1,173 @@
+name: IskraX
+
+options:
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "18.0"
+    macOS: "15.0"
+
+settings:
+  base:
+    DEVELOPMENT_TEAM: 936RH3UPR3
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+
+targets:
+  IskraDesign:
+    type: framework
+    platform: iOS
+    sources:
+      - ../../Sources/IskraDesign
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: wtf.iskra.x.design
+        GENERATE_INFOPLIST_FILE: YES
+
+  IskraX:
+    type: application
+    platform: iOS
+    scheme: {}
+    sources: &standalone_sources
+      - path: IskraXApp.swift
+      - path: Support
+        optional: true
+      - path: Presentation
+        optional: true
+      - path: Resources
+        optional: true
+      - path: ../../Core/Sources/IskraCore/IskraX
+      - path: ../../Core/Sources/IskraCore/Security/Keychain.swift
+      - path: ../../Core/Sources/IskraCore/Security/AppLock.swift
+      - path: ../../Core/Sources/IskraCore/Transport/Nostr/Bech32.swift
+      - path: ../../Core/Sources/IskraCore/Transport/Nostr/Hex.swift
+      - path: ../../Sources/IskraFeatures/Settings/LockScreen.swift
+      - path: ../../Sources/IskraFeatures/Settings/LockShield.swift
+      - path: ../../Sources/IskraFeatures/Support/PageSheet.swift
+      - path: ../../Sources/IskraFeatures/Support/InterfaceWash.swift
+      - path: ../../Sources/IskraFeatures/Support/QRCode.swift
+      - path: ../../Sources/IskraFeatures/Support/CameraScanner.swift
+        optional: true
+      - path: ../../Sources/IskraFeatures/IskraX
+        includes:
+          - IskraXAccountView.swift
+          - IskraXAccountsWire.swift
+          - IskraXEmergencyView.swift
+          - IskraXClassicChatView.swift
+          - IskraXClassicWire.swift
+          - IskraXClassicProbe.swift
+          - IskraXGroupWorkspaceView.swift
+          - IskraXGroupDeliverySettingsView.swift
+          - IskraXGroupInvitationsView.swift
+          - IskraXGroupDrafts.swift
+          - IskraXGroupProbe.swift
+      - path: ../../Sources/IskraFeatures/Resources
+        includes:
+          - "**/IskraXAccounts.strings"
+          - "**/IskraXChats.strings"
+      - path: ../../icons/iskra-spark.icon
+        type: file
+        buildPhase: resources
+    dependencies:
+      - target: IskraDesign
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: wtf.iskra.x
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: iskra-spark
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+      configs: &standalone_configs
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG ISKRA_X_STANDALONE
+        Release:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: ISKRA_X_STANDALONE
+    info:
+      path: IskraXInfo.plist
+      properties:
+        CFBundleDisplayName: Iskra X
+        CFBundleShortVersionString: "0.3.0"
+        CFBundleVersion: "1"
+        CFBundleDevelopmentRegion: en
+        UILaunchScreen: {}
+        NSCameraUsageDescription: Scan a QR code to link a device or verify a contact in Iskra X.
+        NSFaceIDUsageDescription: Use Face ID to unlock Iskra X.
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    postBuildScripts: &standalone_sdks
+      - name: Embed and sign both Iskra X SDKs
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          destination="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          mkdir -p "$destination"
+          embed() {
+            local input="$1"
+            local name="$2"
+            if [ ! -f "$input" ]; then
+              echo "error: Missing SDK file for $name: $input" >&2
+              exit 1
+            fi
+            install -m 755 "$input" "$destination/$name"
+            /usr/bin/install_name_tool -id "@rpath/$name" "$destination/$name"
+            /usr/bin/codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" "$destination/$name"
+          }
+          embed "${ISKRA_X_NATIVE_LIBRARY:-}" libiskra_x_sdk.dylib
+          embed "${ISKRA_X_CLASSIC_LIBRARY:-}" libiskra_x_classic.dylib
+
+  IskraDesignMac:
+    type: framework
+    platform: macOS
+    sources:
+      - ../../Sources/IskraDesign
+    settings:
+      base:
+        ARCHS: arm64
+        PRODUCT_NAME: IskraDesign
+        PRODUCT_MODULE_NAME: IskraDesign
+        PRODUCT_BUNDLE_IDENTIFIER: wtf.iskra.x.design
+        GENERATE_INFOPLIST_FILE: YES
+
+  IskraXMac:
+    type: application
+    platform: macOS
+    scheme: {}
+    sources: *standalone_sources
+    dependencies:
+      - target: IskraDesignMac
+        embed: true
+    settings:
+      base:
+        ARCHS: arm64
+        PRODUCT_NAME: IskraX
+        PRODUCT_MODULE_NAME: IskraX
+        PRODUCT_BUNDLE_IDENTIFIER: wtf.iskra.x
+        ASSETCATALOG_COMPILER_APPICON_NAME: iskra-spark
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
+        ENABLE_APP_SANDBOX: YES
+        ENABLE_HARDENED_RUNTIME: YES
+      configs: *standalone_configs
+    info:
+      path: IskraXMacInfo.plist
+      properties:
+        CFBundleDisplayName: Iskra X
+        CFBundleShortVersionString: "0.3.0"
+        CFBundleVersion: "1"
+        CFBundleDevelopmentRegion: en
+    entitlements:
+      path: IskraXMac.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.files.user-selected.read-write: true
+        com.apple.application-identifier: "$(AppIdentifierPrefix)wtf.iskra.x"
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)wtf.iskra.x"
+    postBuildScripts: *standalone_sdks
