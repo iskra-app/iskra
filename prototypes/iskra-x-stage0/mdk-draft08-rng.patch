@@ -1,0 +1,711 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 890d1b0..5dc2cee 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -838,10 +838,10 @@ dependencies = [
+  "nostr 0.45.7",
+  "nostr-relay-builder",
+  "nostr-sdk",
+- "openmls",
+- "openmls_basic_credential",
+- "openmls_rust_crypto",
+- "openmls_traits",
++ "openmls 0.10.0-rc.1",
++ "openmls_basic_credential 0.7.0-rc.1",
++ "openmls_rust_crypto 0.7.0-rc.1",
++ "openmls_traits 0.7.0-rc.1",
+  "proptest",
+  "rand 0.8.6",
+  "rusqlite",
+@@ -873,11 +873,11 @@ dependencies = [
+  "k256",
+  "marmot-forensics",
+  "nostr 0.45.7",
+- "openmls",
+- "openmls_basic_credential",
+- "openmls_libcrux_crypto",
+- "openmls_rust_crypto",
+- "openmls_traits",
++ "openmls 0.10.0-rc.1",
++ "openmls_basic_credential 0.7.0-rc.1",
++ "openmls_libcrux_crypto 0.5.0-rc.1",
++ "openmls_rust_crypto 0.7.0-rc.1",
++ "openmls_traits 0.7.0-rc.1",
+  "rand 0.8.6",
+  "rusqlite",
+  "serde",
+@@ -902,7 +902,7 @@ dependencies = [
+  "getrandom 0.2.17",
+  "hex",
+  "insta",
+- "openmls_traits",
++ "openmls_traits 0.7.0-rc.1",
+  "rand 0.8.6",
+  "serde",
+  "serde_json",
+@@ -3375,9 +3375,9 @@ dependencies = [
+  "nostr-directory",
+  "nostr-relay-builder",
+  "nostr-sdk",
+- "openmls",
+- "openmls_basic_credential",
+- "openmls_rust_crypto",
++ "openmls 0.10.0-rc.1",
++ "openmls_basic_credential 0.7.0-rc.1",
++ "openmls_rust_crypto 0.7.0-rc.1",
+  "openssl",
+  "opentelemetry-proto",
+  "parking_lot",
+@@ -3591,9 +3591,9 @@ dependencies = [
+  "marmot-forensics",
+  "marmot-session",
+  "nostr 0.45.7",
+- "openmls",
+- "openmls_basic_credential",
+- "openmls_traits",
++ "openmls 0.10.0-rc.1",
++ "openmls_basic_credential 0.7.0-rc.1",
++ "openmls_traits 0.7.0-rc.1",
+  "rand 0.8.6",
+  "rusqlite",
+  "serde",
+@@ -4122,17 +4122,39 @@ checksum = "4f933a4265d5cdad61d19bbdfc972ea5726d56cd8d3d57b8f2d3c365dd42bee9"
+ name = "openmls"
+ version = "0.9.0"
+ source = "git+https://github.com/openmls/openmls.git?rev=5cd48cd6de554068a024dac3f90316deae1cb0a1#5cd48cd6de554068a024dac3f90316deae1cb0a1"
++dependencies = [
++ "log",
++ "openmls_basic_credential 0.6.0",
++ "openmls_libcrux_crypto 0.4.0",
++ "openmls_memory_storage 0.6.0",
++ "openmls_rust_crypto 0.6.0",
++ "openmls_serialization_helpers 0.1.0",
++ "openmls_sqlite_storage 0.3.0",
++ "openmls_test 0.3.0",
++ "openmls_traits 0.6.0",
++ "rayon",
++ "serde",
++ "serde_bytes",
++ "thiserror 2.0.18",
++ "tls_codec",
++ "zeroize",
++]
++
++[[package]]
++name = "openmls"
++version = "0.10.0-rc.1"
++source = "git+https://github.com/openmls/openmls.git?rev=d8f4c85cd43e8ee62723e4ba1d28ec618dd90562#d8f4c85cd43e8ee62723e4ba1d28ec618dd90562"
+ dependencies = [
+  "getrandom 0.4.3",
+  "log",
+- "openmls_basic_credential",
+- "openmls_libcrux_crypto",
+- "openmls_memory_storage",
+- "openmls_rust_crypto",
+- "openmls_serialization_helpers",
+- "openmls_sqlite_storage",
+- "openmls_test",
+- "openmls_traits",
++ "openmls_basic_credential 0.7.0-rc.1",
++ "openmls_libcrux_crypto 0.5.0-rc.1",
++ "openmls_memory_storage 0.7.0-rc.1",
++ "openmls_rust_crypto 0.7.0-rc.1",
++ "openmls_serialization_helpers 0.1.1-rc.1",
++ "openmls_sqlite_storage 0.4.0-rc.1",
++ "openmls_test 0.4.0-rc.1",
++ "openmls_traits 0.7.0-rc.1",
+  "rayon",
+  "serde",
+  "serde_bytes",
+@@ -4150,7 +4172,24 @@ dependencies = [
+  "ed25519-dalek",
+  "getrandom 0.4.3",
+  "ml-dsa",
+- "openmls_traits",
++ "openmls_traits 0.6.0",
++ "p256",
++ "p384",
++ "rand_core 0.10.1",
++ "serde",
++ "tls_codec",
++ "zeroize",
++]
++
++[[package]]
++name = "openmls_basic_credential"
++version = "0.7.0-rc.1"
++source = "git+https://github.com/openmls/openmls.git?rev=d8f4c85cd43e8ee62723e4ba1d28ec618dd90562#d8f4c85cd43e8ee62723e4ba1d28ec618dd90562"
++dependencies = [
++ "ed25519-dalek",
++ "getrandom 0.4.3",
++ "ml-dsa",
++ "openmls_traits 0.7.0-rc.1",
+  "p256",
+  "p384",
+  "rand_core 0.10.1",
+@@ -4176,8 +4215,31 @@ dependencies = [
+  "libcrux-ml-dsa",
+  "libcrux-sha2 0.0.10",
+  "libcrux-traits 0.0.10",
+- "openmls_memory_storage",
+- "openmls_traits",
++ "openmls_memory_storage 0.6.0",
++ "openmls_traits 0.6.0",
++ "rand 0.10.1",
++ "tls_codec",
++]
++
++[[package]]
++name = "openmls_libcrux_crypto"
++version = "0.5.0-rc.1"
++source = "git+https://github.com/openmls/openmls.git?rev=d8f4c85cd43e8ee62723e4ba1d28ec618dd90562#d8f4c85cd43e8ee62723e4ba1d28ec618dd90562"
++dependencies = [
++ "hpke-rs",
++ "hpke-rs-crypto",
++ "hpke-rs-libcrux",
++ "libcrux-aead 0.0.11",
++ "libcrux-ecdsa",
++ "libcrux-ed25519",
++ "libcrux-hkdf 0.0.10",
++ "libcrux-hmac 0.0.10",
++ "libcrux-hmac-drbg 0.0.3",
++ "libcrux-ml-dsa",
++ "libcrux-sha2 0.0.10",
++ "libcrux-traits 0.0.10",
++ "openmls_memory_storage 0.7.0-rc.1",
++ "openmls_traits 0.7.0-rc.1",
+  "rand 0.10.1",
+  "tls_codec",
+ ]
+@@ -4189,7 +4251,20 @@ source = "git+https://github.com/openmls/openmls.git?rev=5cd48cd6de554068a024dac
+ dependencies = [
+  "hex",
+  "log",
+- "openmls_traits",
++ "openmls_traits 0.6.0",
++ "serde",
++ "serde_json",
++ "thiserror 2.0.18",
++]
++
++[[package]]
++name = "openmls_memory_storage"
++version = "0.7.0-rc.1"
++source = "git+https://github.com/openmls/openmls.git?rev=d8f4c85cd43e8ee62723e4ba1d28ec618dd90562#d8f4c85cd43e8ee62723e4ba1d28ec618dd90562"
++dependencies = [
++ "hex",
++ "log",
++ "openmls_traits 0.7.0-rc.1",
+  "serde",
+  "serde_json",
+  "thiserror 2.0.18",
+@@ -4210,8 +4285,34 @@ dependencies = [
+  "hpke-rs-crypto",
+  "hpke-rs-rust-crypto",
+  "ml-dsa",
+- "openmls_memory_storage",
+- "openmls_traits",
++ "openmls_memory_storage 0.6.0",
++ "openmls_traits 0.6.0",
++ "p256",
++ "p384",
++ "rand_chacha 0.10.0",
++ "rand_core 0.10.1",
++ "sha2 0.11.0",
++ "thiserror 2.0.18",
++ "tls_codec",
++]
++
++[[package]]
++name = "openmls_rust_crypto"
++version = "0.7.0-rc.1"
++source = "git+https://github.com/openmls/openmls.git?rev=d8f4c85cd43e8ee62723e4ba1d28ec618dd90562#d8f4c85cd43e8ee62723e4ba1d28ec618dd90562"
++dependencies = [
++ "aes-gcm",
++ "chacha20poly1305 0.11.0",
++ "ed25519-dalek",
++ "getrandom 0.4.3",
++ "hkdf 0.13.0",
++ "hmac 0.13.0",
++ "hpke-rs",
++ "hpke-rs-crypto",
++ "hpke-rs-rust-crypto",
++ "ml-dsa",
++ "openmls_memory_storage 0.7.0-rc.1",
++ "openmls_traits 0.7.0-rc.1",
+  "p256",
+  "p384",
+  "rand_chacha 0.10.0",
+@@ -4232,12 +4333,34 @@ dependencies = [
+  "thiserror 2.0.18",
+ ]
+ 
++[[package]]
++name = "openmls_serialization_helpers"
++version = "0.1.1-rc.1"
++source = "git+https://github.com/openmls/openmls.git?rev=d8f4c85cd43e8ee62723e4ba1d28ec618dd90562#d8f4c85cd43e8ee62723e4ba1d28ec618dd90562"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 3.0.6",
++ "thiserror 2.0.18",
++]
++
+ [[package]]
+ name = "openmls_sqlite_storage"
+ version = "0.3.0"
+ source = "git+https://github.com/openmls/openmls.git?rev=5cd48cd6de554068a024dac3f90316deae1cb0a1#5cd48cd6de554068a024dac3f90316deae1cb0a1"
+ dependencies = [
+- "openmls_traits",
++ "openmls_traits 0.6.0",
++ "refinery",
++ "rusqlite",
++ "serde",
++]
++
++[[package]]
++name = "openmls_sqlite_storage"
++version = "0.4.0-rc.1"
++source = "git+https://github.com/openmls/openmls.git?rev=d8f4c85cd43e8ee62723e4ba1d28ec618dd90562#d8f4c85cd43e8ee62723e4ba1d28ec618dd90562"
++dependencies = [
++ "openmls_traits 0.7.0-rc.1",
+  "refinery",
+  "rusqlite",
+  "serde",
+@@ -4248,10 +4371,23 @@ name = "openmls_test"
+ version = "0.3.0"
+ source = "git+https://github.com/openmls/openmls.git?rev=5cd48cd6de554068a024dac3f90316deae1cb0a1#5cd48cd6de554068a024dac3f90316deae1cb0a1"
+ dependencies = [
+- "openmls_libcrux_crypto",
+- "openmls_rust_crypto",
+- "openmls_sqlite_storage",
+- "openmls_traits",
++ "openmls_libcrux_crypto 0.4.0",
++ "openmls_rust_crypto 0.6.0",
++ "openmls_sqlite_storage 0.3.0",
++ "openmls_traits 0.6.0",
++ "quote",
++ "syn 3.0.6",
++]
++
++[[package]]
++name = "openmls_test"
++version = "0.4.0-rc.1"
++source = "git+https://github.com/openmls/openmls.git?rev=d8f4c85cd43e8ee62723e4ba1d28ec618dd90562#d8f4c85cd43e8ee62723e4ba1d28ec618dd90562"
++dependencies = [
++ "openmls_libcrux_crypto 0.5.0-rc.1",
++ "openmls_rust_crypto 0.7.0-rc.1",
++ "openmls_sqlite_storage 0.4.0-rc.1",
++ "openmls_traits 0.7.0-rc.1",
+  "quote",
+  "syn 3.0.6",
+ ]
+@@ -4266,6 +4402,16 @@ dependencies = [
+  "tls_codec",
+ ]
+ 
++[[package]]
++name = "openmls_traits"
++version = "0.7.0-rc.1"
++source = "git+https://github.com/openmls/openmls.git?rev=d8f4c85cd43e8ee62723e4ba1d28ec618dd90562#d8f4c85cd43e8ee62723e4ba1d28ec618dd90562"
++dependencies = [
++ "maybe-async",
++ "serde",
++ "tls_codec",
++]
++
+ [[package]]
+ name = "openssl"
+ version = "0.10.80"
+@@ -5792,8 +5938,8 @@ dependencies = [
+  "hex",
+  "libc",
+  "media-store",
+- "openmls",
+- "openmls_traits",
++ "openmls 0.10.0-rc.1",
++ "openmls_traits 0.7.0-rc.1",
+  "proc-macro2",
+  "quote",
+  "rmp-serde",
+@@ -7344,10 +7490,10 @@ dependencies = [
+  "num-bigint",
+  "num-traits",
+  "once_cell",
+- "openmls",
+- "openmls_memory_storage",
+- "openmls_rust_crypto",
+- "openmls_traits",
++ "openmls 0.9.0",
++ "openmls_memory_storage 0.6.0",
++ "openmls_rust_crypto 0.6.0",
++ "openmls_traits 0.6.0",
+  "percent-encoding",
+  "proc-macro2",
+  "quote",
+diff --git a/Cargo.toml b/Cargo.toml
+index 23eac23..22a7ca6 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -56,11 +56,11 @@ jsonschema = { version = "0.56.0", default-features = false }
+ # Keep every companion crate on the same repository commit to prevent source skew.
+ # Migration: once an upstream OpenMLS release contains all of them, replace all
+ # five git entries together with that release series.
+-openmls = { git = "https://github.com/openmls/openmls.git", rev = "5cd48cd6de554068a024dac3f90316deae1cb0a1", features = ["extensions-draft"] }
+-openmls_basic_credential = { git = "https://github.com/openmls/openmls.git", rev = "5cd48cd6de554068a024dac3f90316deae1cb0a1" }
+-openmls_libcrux_crypto = { git = "https://github.com/openmls/openmls.git", rev = "5cd48cd6de554068a024dac3f90316deae1cb0a1", features = ["extensions-draft"] }
+-openmls_rust_crypto = { git = "https://github.com/openmls/openmls.git", rev = "5cd48cd6de554068a024dac3f90316deae1cb0a1", features = ["extensions-draft"] }
+-openmls_traits = { git = "https://github.com/openmls/openmls.git", rev = "5cd48cd6de554068a024dac3f90316deae1cb0a1", features = ["extensions-draft"] }
++openmls = { git = "https://github.com/openmls/openmls.git", rev = "d8f4c85cd43e8ee62723e4ba1d28ec618dd90562", features = ["extensions-draft"] }
++openmls_basic_credential = { git = "https://github.com/openmls/openmls.git", rev = "d8f4c85cd43e8ee62723e4ba1d28ec618dd90562" }
++openmls_libcrux_crypto = { git = "https://github.com/openmls/openmls.git", rev = "d8f4c85cd43e8ee62723e4ba1d28ec618dd90562", features = ["extensions-draft"] }
++openmls_rust_crypto = { git = "https://github.com/openmls/openmls.git", rev = "d8f4c85cd43e8ee62723e4ba1d28ec618dd90562", features = ["extensions-draft"] }
++openmls_traits = { git = "https://github.com/openmls/openmls.git", rev = "d8f4c85cd43e8ee62723e4ba1d28ec618dd90562", features = ["extensions-draft"] }
+ tls_codec = "~0.5"
+ 
+ # async
+diff --git a/crates/cgka-engine/src/app_components.rs b/crates/cgka-engine/src/app_components.rs
+index b91e0c4..484f9fc 100644
+--- a/crates/cgka-engine/src/app_components.rs
++++ b/crates/cgka-engine/src/app_components.rs
+@@ -4580,7 +4580,6 @@ mod tests {
+         builder.with_app_data_dictionary_updates(app_data.changes());
+         let bundle = builder
+             .build(
+-                committer.provider.rand(),
+                 committer.provider.crypto(),
+                 &committer.signer,
+                 |_| true,
+diff --git a/crates/cgka-engine/src/device_tag.rs b/crates/cgka-engine/src/device_tag.rs
+index 5a00a55..047de51 100644
+--- a/crates/cgka-engine/src/device_tag.rs
++++ b/crates/cgka-engine/src/device_tag.rs
+@@ -38,7 +38,6 @@ use openmls::prelude::LeafNode;
+ #[cfg(test)]
+ use openmls_basic_credential::SignatureKeyPair;
+ use openmls_traits::crypto::OpenMlsCrypto;
+-use openmls_traits::random::OpenMlsRand;
+ use openmls_traits::signatures::Signer;
+ use openmls_traits::types::{AeadType, Ciphersuite, SignatureScheme};
+ use std::sync::LazyLock;
+@@ -54,7 +53,7 @@ static VERIFY_CRYPTO: LazyLock<EngineCrypto> = LazyLock::new(new_crypto);
+ /// `leaf_signature_key`: `slot` signed by `tag_signer`, the device's tag
+ /// signature key, sealed under the roster's `leaf_tag_key` with a nonce drawn
+ /// from `crypto`.
+-pub fn seal_device_tag<C: OpenMlsCrypto + OpenMlsRand>(
++pub fn seal_device_tag<C: OpenMlsCrypto>(
+     crypto: &C,
+     leaf_tag_key: &[u8; 32],
+     slot: &DeviceSlotId,
+@@ -172,7 +171,7 @@ impl OwnDeviceTag {
+ 
+     /// A fresh tag for a leaf carrying `leaf_signature_key`, signed by
+     /// `tag_signer` from this device's device group.
+-    pub(crate) fn seal_for_leaf<C: OpenMlsCrypto + OpenMlsRand>(
++    pub(crate) fn seal_for_leaf<C: OpenMlsCrypto>(
+         &self,
+         crypto: &C,
+         tag_signer: &impl Signer,
+diff --git a/crates/cgka-engine/src/history_key.rs b/crates/cgka-engine/src/history_key.rs
+index bb4aeb2..e32a5da 100644
+--- a/crates/cgka-engine/src/history_key.rs
++++ b/crates/cgka-engine/src/history_key.rs
+@@ -24,7 +24,6 @@ use cgka_traits::app_components::encode_component_vectors;
+ use cgka_traits::error::EngineError;
+ use cgka_traits::storage::{AccountDeviceHistoryKey, StorageProvider};
+ use openmls_traits::crypto::OpenMlsCrypto;
+-use openmls_traits::random::OpenMlsRand;
+ use openmls_traits::types::{Ciphersuite, HpkeCiphertext, HpkeKeyPair, HpkePrivateKey};
+ use tls_codec::{Deserialize as _, Serialize as _};
+ 
+@@ -33,7 +32,7 @@ const ENCRYPT_LABEL: &[u8] = b"MLS 1.0 Marmot History";
+ 
+ /// A fresh history key pair under `ciphersuite`, derived from random input
+ /// keying material the way MLS derives leaf encryption keys.
+-pub fn generate_history_key_pair<C: OpenMlsCrypto + OpenMlsRand>(
++pub fn generate_history_key_pair<C: OpenMlsCrypto>(
+     crypto: &C,
+     ciphersuite: Ciphersuite,
+ ) -> Result<HpkeKeyPair, EngineError> {
+diff --git a/crates/cgka-engine/src/message_processor/ingest.rs b/crates/cgka-engine/src/message_processor/ingest.rs
+index a2fd2e0..cac0f38 100644
+--- a/crates/cgka-engine/src/message_processor/ingest.rs
++++ b/crates/cgka-engine/src/message_processor/ingest.rs
+@@ -2386,9 +2386,6 @@ impl<S: StorageProvider> Engine<S> {
+                 .load_psks(tx_mls_storage)
+                 .map_err(|e| EngineError::Backend(format!("auto_commit load_psks: {e:?}")))?
+                 .build(
+-                    <EngineOpenMlsProvider<'_, S> as openmls_traits::OpenMlsProvider>::rand(
+-                        &tx_provider,
+-                    ),
+                     <EngineOpenMlsProvider<'_, S> as openmls_traits::OpenMlsProvider>::crypto(
+                         &tx_provider,
+                     ),
+diff --git a/crates/cgka-engine/src/message_processor/send.rs b/crates/cgka-engine/src/message_processor/send.rs
+index 53397dd..86b8bbf 100644
+--- a/crates/cgka-engine/src/message_processor/send.rs
++++ b/crates/cgka-engine/src/message_processor/send.rs
+@@ -497,7 +497,7 @@ impl<S: StorageProvider> Engine<S> {
+                 .leaf_node_parameters(leaf_node_parameters)
+                 .load_psks(provider.storage())
+                 .map_err(|e| EngineError::Backend(format!("add_members load_psks: {e:?}")))?
+-                .build(provider.rand(), provider.crypto(), &signer, |_| true)
++                .build(provider.crypto(), &signer, |_| true)
+                 .map_err(|e| EngineError::Backend(format!("add_members build: {e:?}")))?
+                 .stage_commit(&provider)
+                 .map_err(|e| EngineError::Backend(format!("add_members stage: {e:?}")))?;
+@@ -936,7 +936,7 @@ impl<S: StorageProvider> Engine<S> {
+                 .leaf_node_parameters(leaf_node_parameters)
+                 .load_psks(provider.storage())
+                 .map_err(|e| EngineError::Backend(format!("remove_members load_psks: {e:?}")))?
+-                .build(provider.rand(), provider.crypto(), &signer, |_| true)
++                .build(provider.crypto(), &signer, |_| true)
+                 .map_err(|e| EngineError::Backend(format!("remove_members build: {e:?}")))?
+                 .stage_commit(&provider)
+                 .map_err(|e| EngineError::Backend(format!("remove_members stage: {e:?}")))?
+diff --git a/crates/cgka-engine/src/openmls_projection/tests/candidate_replay.rs b/crates/cgka-engine/src/openmls_projection/tests/candidate_replay.rs
+index 82eef7a..846cfe2 100644
+--- a/crates/cgka-engine/src/openmls_projection/tests/candidate_replay.rs
++++ b/crates/cgka-engine/src/openmls_projection/tests/candidate_replay.rs
+@@ -480,7 +480,7 @@ fn rival_commit_inner(
+         .commit_builder()
+         .load_psks(provider.storage())
+         .expect("load PSKs")
+-        .build(provider.rand(), provider.crypto(), &signer, |_| true)
++        .build(provider.crypto(), &signer, |_| true)
+         .expect("build rival self-update commit")
+         .stage_commit(&provider)
+         .expect("stage rival self-update commit");
+diff --git a/crates/cgka-engine/src/own_account_devices.rs b/crates/cgka-engine/src/own_account_devices.rs
+index 9056dbe..14b82f6 100644
+--- a/crates/cgka-engine/src/own_account_devices.rs
++++ b/crates/cgka-engine/src/own_account_devices.rs
+@@ -1056,7 +1056,7 @@ impl<S: StorageProvider> Engine<S> {
+             .leaf_node_parameters(leaf_node_parameters)
+             .load_psks(provider.storage())
+             .map_err(|e| EngineError::Backend(format!("member edits load_psks: {e:?}")))?
+-            .build(provider.rand(), provider.crypto(), &signer, |_| true)
++            .build(provider.crypto(), &signer, |_| true)
+             .map_err(|e| EngineError::Backend(format!("member edits build: {e:?}")))?
+             .stage_commit(provider)
+             .map_err(|e| EngineError::Backend(format!("member edits stage: {e:?}")))?
+diff --git a/crates/cgka-engine/src/pending_commit_guard.rs b/crates/cgka-engine/src/pending_commit_guard.rs
+index 3b3febd..227a34a 100644
+--- a/crates/cgka-engine/src/pending_commit_guard.rs
++++ b/crates/cgka-engine/src/pending_commit_guard.rs
+@@ -344,7 +344,6 @@ mod tests {
+             .load_psks(alice_provider.storage())
+             .unwrap()
+             .build(
+-                alice_provider.rand(),
+                 alice_provider.crypto(),
+                 &alice_signer,
+                 |_| true,
+diff --git a/crates/cgka-engine/src/provider.rs b/crates/cgka-engine/src/provider.rs
+index 487e808..9cf05cd 100644
+--- a/crates/cgka-engine/src/provider.rs
++++ b/crates/cgka-engine/src/provider.rs
+@@ -80,17 +80,12 @@ impl<'a, S: StorageProvider> EngineOpenMlsProvider<'a, S> {
+ 
+ impl<'a, S: StorageProvider> OpenMlsProvider for EngineOpenMlsProvider<'a, S> {
+     type CryptoProvider = EngineCrypto;
+-    type RandProvider = EngineCrypto;
+     type StorageProvider = S::Mls;
+ 
+     fn crypto(&self) -> &Self::CryptoProvider {
+         self.crypto
+     }
+ 
+-    fn rand(&self) -> &Self::RandProvider {
+-        self.crypto
+-    }
+-
+     fn storage(&self) -> &Self::StorageProvider {
+         self.storage
+     }
+diff --git a/crates/cgka-engine/src/self_update.rs b/crates/cgka-engine/src/self_update.rs
+index 7ae2c1b..345e4cd 100644
+--- a/crates/cgka-engine/src/self_update.rs
++++ b/crates/cgka-engine/src/self_update.rs
+@@ -158,7 +158,7 @@ impl<S: StorageProvider> Engine<S> {
+             .leaf_node_parameters(leaf_node_parameters)
+             .load_psks(provider.storage())
+             .map_err(|e| EngineError::Backend(format!("self_update load_psks: {e:?}")))?
+-            .build(provider.rand(), provider.crypto(), &signer, |_| true)
++            .build(provider.crypto(), &signer, |_| true)
+             .map_err(|e| EngineError::Backend(format!("self_update build: {e:?}")))?
+             .stage_commit(&provider)
+             .map_err(|e| EngineError::Backend(format!("self_update stage: {e:?}")))?;
+diff --git a/crates/cgka-engine/src/update_group_data.rs b/crates/cgka-engine/src/update_group_data.rs
+index 71ca4f1..4e8bbee 100644
+--- a/crates/cgka-engine/src/update_group_data.rs
++++ b/crates/cgka-engine/src/update_group_data.rs
+@@ -797,7 +797,6 @@ impl<S: StorageProvider> Engine<S> {
+         builder.with_app_data_dictionary_updates(app_data.changes());
+         let commit_bundle = builder
+             .build(
+-                <EngineOpenMlsProvider<'_, S> as openmls_traits::OpenMlsProvider>::rand(provider),
+                 <EngineOpenMlsProvider<'_, S> as openmls_traits::OpenMlsProvider>::crypto(provider),
+                 &signer,
+                 |_| true,
+diff --git a/crates/cgka-engine/src/upgrade.rs b/crates/cgka-engine/src/upgrade.rs
+index a855740..8e49a2d 100644
+--- a/crates/cgka-engine/src/upgrade.rs
++++ b/crates/cgka-engine/src/upgrade.rs
+@@ -183,7 +183,6 @@ impl<S: StorageProvider> Engine<S> {
+         builder.with_app_data_dictionary_updates(app_data.changes());
+         let commit_bundle = builder
+             .build(
+-                <EngineOpenMlsProvider<'_, S> as openmls_traits::OpenMlsProvider>::rand(&provider),
+                 <EngineOpenMlsProvider<'_, S> as openmls_traits::OpenMlsProvider>::crypto(
+                     &provider,
+                 ),
+diff --git a/crates/cgka-engine/tests/engine/account_devices.rs b/crates/cgka-engine/tests/engine/account_devices.rs
+index 313e3ca..1900da1 100644
+--- a/crates/cgka-engine/tests/engine/account_devices.rs
++++ b/crates/cgka-engine/tests/engine/account_devices.rs
+@@ -947,13 +947,11 @@ fn try_craft_bundle(
+     builder.with_app_data_dictionary_updates(updater.changes());
+     let built = match &parts.new_signer {
+         None => builder.build(
+-            provider.rand(),
+             provider.crypto(),
+             &device_signer(sender),
+             |_| true,
+         ),
+         Some(new_signer) => builder.build_with_new_signer(
+-            provider.rand(),
+             provider.crypto(),
+             &device_signer(sender),
+             new_signer_bundle(sender, gid, new_signer),
+diff --git a/crates/cgka-engine/tests/engine/distributed_convergence.rs b/crates/cgka-engine/tests/engine/distributed_convergence.rs
+index 5bb3db5..789dd67 100644
+--- a/crates/cgka-engine/tests/engine/distributed_convergence.rs
++++ b/crates/cgka-engine/tests/engine/distributed_convergence.rs
+@@ -468,7 +468,7 @@ fn assert_openmls_rejects_remove_members_commit_dropping_app_data_dictionary(
+         .expect("propose GCE without app_data_dictionary")
+         .load_psks(provider.storage())
+         .expect("load PSKs")
+-        .build(provider.rand(), provider.crypto(), &signer, |_| true);
++        .build(provider.crypto(), &signer, |_| true);
+     let error = match result {
+         Ok(_) => panic!("OpenMLS accepted remove+GCE commit that drops app_data_dictionary"),
+         Err(error) => error,
+@@ -544,7 +544,7 @@ fn raw_remove_members_commit_with_admin_policy(
+     }
+     builder.with_app_data_dictionary_updates(app_data.changes());
+     let commit_bundle = builder
+-        .build(provider.rand(), provider.crypto(), &signer, |_| true)
++        .build(provider.crypto(), &signer, |_| true)
+         .expect("build raw remove+admin-policy commit")
+         .stage_commit(&provider)
+         .expect("stage raw remove+admin-policy commit");
+diff --git a/crates/cgka-engine/tests/engine/fork_detection.rs b/crates/cgka-engine/tests/engine/fork_detection.rs
+index bc3a0d1..46d7f7f 100644
+--- a/crates/cgka-engine/tests/engine/fork_detection.rs
++++ b/crates/cgka-engine/tests/engine/fork_detection.rs
+@@ -295,7 +295,7 @@ fn raw_self_update_commit(
+         .commit_builder()
+         .load_psks(provider.storage())
+         .expect("load PSKs")
+-        .build(provider.rand(), provider.crypto(), &signer, |_| true)
++        .build(provider.crypto(), &signer, |_| true)
+         .expect("build ordinary self-update commit")
+         .stage_commit(&provider)
+         .expect("stage ordinary self-update commit");
+diff --git a/crates/cgka-engine/tests/engine/group_creation.rs b/crates/cgka-engine/tests/engine/group_creation.rs
+index 603a186..a7e9cc1 100644
+--- a/crates/cgka-engine/tests/engine/group_creation.rs
++++ b/crates/cgka-engine/tests/engine/group_creation.rs
+@@ -5548,7 +5548,7 @@ async fn join_welcome_rejects_disbanded_lifecycle_in_current_and_legacy_profiles
+             ));
+             builder.with_app_data_dictionary_updates(app_data.changes());
+             let bundle = builder
+-                .build(provider.rand(), provider.crypto(), &signer, |_| true)
++                .build(provider.crypto(), &signer, |_| true)
+                 .unwrap()
+                 .stage_commit(&provider)
+                 .unwrap();
+diff --git a/crates/cgka-engine/tests/engine/invite_leave.rs b/crates/cgka-engine/tests/engine/invite_leave.rs
+index 3bd0378..8b6aadd 100644
+--- a/crates/cgka-engine/tests/engine/invite_leave.rs
++++ b/crates/cgka-engine/tests/engine/invite_leave.rs
+@@ -607,7 +607,7 @@ fn welcome_from_fork_with_self_promoted_admin(
+     }
+     builder.with_app_data_dictionary_updates(app_data.changes());
+     let commit_bundle = builder
+-        .build(provider.rand(), provider.crypto(), &signer, |_| true)
++        .build(provider.crypto(), &signer, |_| true)
+         .expect("non-admin can build Add+AppDataUpdate fork")
+         .stage_commit(&provider)
+         .expect("stage malicious Add+AppDataUpdate fork");
+diff --git a/crates/cgka-engine/tests/engine/mip03_guards.rs b/crates/cgka-engine/tests/engine/mip03_guards.rs
+index 7d848a0..521fe87 100644
+--- a/crates/cgka-engine/tests/engine/mip03_guards.rs
++++ b/crates/cgka-engine/tests/engine/mip03_guards.rs
+@@ -334,7 +334,7 @@ fn requires_admin_for_proposals(
+         .add_proposals(proposals)
+         .load_psks(provider.storage())
+         .expect("load psks")
+-        .build(provider.rand(), provider.crypto(), signer, |_| true)
++        .build(provider.crypto(), signer, |_| true)
+         .expect("build commit")
+         .stage_commit(&provider)
+         .expect("stage commit");
+diff --git a/crates/cgka-engine/tests/engine/multi_suite.rs b/crates/cgka-engine/tests/engine/multi_suite.rs
+index 6ac8d34..b527624 100644
+--- a/crates/cgka-engine/tests/engine/multi_suite.rs
++++ b/crates/cgka-engine/tests/engine/multi_suite.rs
+@@ -472,7 +472,7 @@ mod pq {
+             .load_psks(provider.storage())
+             .unwrap()
+             .use_ratchet_tree_extension(false)
+-            .build(provider.rand(), provider.crypto(), &signer, |_| true)
++            .build(provider.crypto(), &signer, |_| true)
+             .unwrap()
+             .stage_commit(&provider)
+             .unwrap();
+diff --git a/crates/cgka-engine/tests/engine/supplied_ratchet_tree.rs b/crates/cgka-engine/tests/engine/supplied_ratchet_tree.rs
+index c271b2d..f94aa53 100644
+--- a/crates/cgka-engine/tests/engine/supplied_ratchet_tree.rs
++++ b/crates/cgka-engine/tests/engine/supplied_ratchet_tree.rs
+@@ -254,7 +254,7 @@ fn commit_treeless_add(
+         builder.with_app_data_dictionary_updates(app_data.changes());
+     }
+     let bundle = builder
+-        .build(provider.rand(), provider.crypto(), &signer, |_| true)
++        .build(provider.crypto(), &signer, |_| true)
+         .unwrap()
+         .stage_commit(&provider)
+         .unwrap();
+@@ -351,7 +351,7 @@ fn commit_treeless_removal(
+         .propose_removals(leaf_indices)
+         .load_psks(provider.storage())
+         .unwrap()
+-        .build(provider.rand(), provider.crypto(), &signer, |_| true)
++        .build(provider.crypto(), &signer, |_| true)
+         .unwrap()
+         .stage_commit(&provider)
+         .unwrap();
+@@ -403,7 +403,7 @@ fn commit_self_update_export_tree(
+         .force_self_update(true)
+         .load_psks(provider.storage())
+         .unwrap()
+-        .build(provider.rand(), provider.crypto(), &signer, |_| true)
++        .build(provider.crypto(), &signer, |_| true)
+         .unwrap()
+         .stage_commit(&provider)
+         .unwrap();
+diff --git a/crates/cgka-engine/tests/engine/update_group_data.rs b/crates/cgka-engine/tests/engine/update_group_data.rs
+index bb74b8c..1d23c4b 100644
+--- a/crates/cgka-engine/tests/engine/update_group_data.rs
++++ b/crates/cgka-engine/tests/engine/update_group_data.rs
+@@ -539,7 +539,7 @@ fn raw_commit(
+     }
+     builder.with_app_data_dictionary_updates(app_data.changes());
+     let commit_bundle = builder
+-        .build(provider.rand(), provider.crypto(), &signer, |_| true)
++        .build(provider.crypto(), &signer, |_| true)
+         .expect("build malicious app-data commit")
+         .stage_commit(&provider)
+         .expect("stage malicious app-data commit");

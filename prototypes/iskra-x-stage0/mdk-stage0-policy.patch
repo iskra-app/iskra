@@ -1,0 +1,630 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 890d1b0..82dd7ce 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3390,6 +3390,7 @@ dependencies = [
+  "serde",
+  "serde_json",
+  "sha2 0.10.9",
++ "simple-dns",
+  "sonar-stickers",
+  "storage-sqlite",
+  "tempfile",
+@@ -5663,6 +5664,15 @@ version = "2.7.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
+ 
++[[package]]
++name = "simple-dns"
++version = "0.12.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2b6f884fa9a8d48101774bfbd3aeb81e968dd22cffd19a372da69f183db22c1a"
++dependencies = [
++ "bitflags",
++]
++
+ [[package]]
+ name = "siphasher"
+ version = "0.3.11"
+diff --git a/crates/marmot-app/Cargo.toml b/crates/marmot-app/Cargo.toml
+index 56812e6..d11acd3 100644
+--- a/crates/marmot-app/Cargo.toml
++++ b/crates/marmot-app/Cargo.toml
+@@ -62,6 +62,7 @@ secp256k1 = "0.30"
+ serde.workspace = true
+ serde_json.workspace = true
+ sha2.workspace = true
++simple-dns = "=0.12.0"
+ media-store.workspace = true
+ sonar-stickers.workspace = true
+ nostr044 = { package = "nostr", version = "0.44", default-features = false, features = ["std"] }
+diff --git a/crates/marmot-app/src/client/device_group.rs b/crates/marmot-app/src/client/device_group.rs
+index e1e5279..d9cc788 100644
+--- a/crates/marmot-app/src/client/device_group.rs
++++ b/crates/marmot-app/src/client/device_group.rs
+@@ -348,7 +348,7 @@ impl AppClient {
+                 settings: DeviceSettingsV1 {
+                     add_to_all_chats: true,
+                     bring_history: true,
+-                    keep_while_inactive: false,
++                    keep_while_inactive: true,
+                 },
+                 announced_key_package: own_lifecycle.current_key_package_ref,
+                 tag_signature_key: Some(self.runtime.own_signature_key()),
+@@ -364,7 +364,7 @@ impl AppClient {
+             settings: DeviceSettingsV1 {
+                 add_to_all_chats: choices.add_to_all_chats,
+                 bring_history: choices.bring_history,
+-                keep_while_inactive: false,
++                keep_while_inactive: true,
+             },
+             announced_key_package: Some(hex::decode(&link.key_package_ref_hex)?),
+             tag_signature_key: Some(metadata.leaf_signature_key.clone()),
+diff --git a/crates/marmot-app/src/client/device_inactivity.rs b/crates/marmot-app/src/client/device_inactivity.rs
+index 77797b1..00ed288 100644
+--- a/crates/marmot-app/src/client/device_inactivity.rs
++++ b/crates/marmot-app/src/client/device_inactivity.rs
+@@ -1,4 +1,4 @@
+-//! Marking and removing inactive siblings (mdk#2628 item 3.6b-2, D67(6),
++//! Marking inactive siblings (mdk#2628 item 3.6b-2, D67(6),
+ //! D94, D95).
+ //!
+ //! - **Caught up.** A device acts only on a maintenance pass that finds it
+@@ -24,14 +24,8 @@
+ //!   it is this pass's decision, and it decides no removal, which checks the
+ //!   clock again. A lost mark that is not reissued reads as a clear on the
+ //!   next pass and postpones that sibling's mark.
+-//! - **Remove.** At 90 days, while the roster still lists the sibling as
+-//!   `inactive` and its "keep while inactive" setting is off, a caught-up
+-//!   device removes it with the removal Commit a user's removal makes. Nothing
+-//!   is recorded first, and the engine never reissues it, so a removal that
+-//!   loses branch selection is decided afresh on a later pass (D94); a user's
+-//!   removal of the slot is left to its own record. An automatic removal does
+-//!   not delete the removed device's KeyPackage slot, which by then has
+-//!   expired unless the device kept running without reaching its group.
++//! - **Removal.** Iskra only makes a removal Commit in response to an
++//!   explicit unlink. Entries received from another client may omit protection.
+ //! - **Clear.** A device that finds its own entry `inactive` sets it back to
+ //!   `active` once it is caught up and has sent a heartbeat since its clock
+ //!   last restarted. The heartbeat and inactivity passes of one maintenance
+@@ -68,10 +62,6 @@ const TRACE_TARGET: &str = "marmot_app::client::device_inactivity";
+ /// A sibling is marked `inactive` once its clock has run this long.
+ pub(crate) const MARK_INACTIVE_AFTER_SECS: u64 = INACTIVE_AFTER_SECS;
+ 
+-/// A sibling still marked `inactive` is removed once its clock has run this
+-/// long.
+-pub(crate) const REMOVE_INACTIVE_AFTER_SECS: u64 = 90 * 24 * 60 * 60;
+-
+ /// The longest gap between two caught-up passes that still counts as
+ /// running time.
+ pub(crate) const RUNNING_GAP_SECS: u64 = 24 * 60 * 60;
+@@ -245,38 +235,16 @@ impl AppClient {
+             else {
+                 continue;
+             };
+-            match entry.status {
+-                DeviceStatusV1::Active if age >= MARK_INACTIVE_AFTER_SECS => {
+-                    // This device saw its own mark, so it sees the clear
+-                    // even when it applies it before its next pass.
+-                    if self
+-                        .set_inactivity_status(&group_id, slot, held, DeviceStatusV1::Inactive)
+-                        .await?
+-                    {
+-                        storage.note_device_marked_inactive(
+-                            &slot_hex,
+-                            entry.linked_at,
+-                            true,
+-                            now,
+-                        )?;
+-                    }
+-                    return Ok(());
+-                }
+-                DeviceStatusV1::Inactive
+-                    if age >= REMOVE_INACTIVE_AFTER_SECS && !entry.settings.keep_while_inactive =>
++            if entry.status == DeviceStatusV1::Active && age >= MARK_INACTIVE_AFTER_SECS {
++                // This device saw its own mark, so it sees the clear
++                // even when it applies it before its next pass.
++                if self
++                    .set_inactivity_status(&group_id, slot, held, DeviceStatusV1::Inactive)
++                    .await?
+                 {
+-                    // No one chose this removal, so it carries no human action.
+-                    return self
+-                        .commit_device_removal(
+-                            &group_id,
+-                            &exchange.roster,
+-                            slot,
+-                            now,
+-                            marmot_forensics::AuditEventContext::default(),
+-                        )
+-                        .await;
++                    storage.note_device_marked_inactive(&slot_hex, entry.linked_at, true, now)?;
+                 }
+-                _ => {}
++                return Ok(());
+             }
+         }
+         Ok(())
+diff --git a/crates/marmot-app/src/client/device_pairing/live.rs b/crates/marmot-app/src/client/device_pairing/live.rs
+index d4bd5c3..ceb15a0 100644
+--- a/crates/marmot-app/src/client/device_pairing/live.rs
++++ b/crates/marmot-app/src/client/device_pairing/live.rs
+@@ -2519,7 +2519,7 @@ fn device_settings(choices: &DeviceLinkChoices) -> DeviceSettingsV1 {
+     DeviceSettingsV1 {
+         add_to_all_chats: choices.add_to_all_chats,
+         bring_history: choices.bring_history,
+-        keep_while_inactive: false,
++        keep_while_inactive: true,
+     }
+ }
+ 
+diff --git a/crates/marmot-app/src/media/blossom.rs b/crates/marmot-app/src/media/blossom.rs
+index a0fc79c..18f20c4 100644
+--- a/crates/marmot-app/src/media/blossom.rs
++++ b/crates/marmot-app/src/media/blossom.rs
+@@ -368,7 +368,7 @@ impl BlossomHttpTransport {
+             BLOSSOM_ADDRESS_LEASE,
+             BLOSSOM_CANDIDATE_STARTUP_TIMEOUT,
+             MEDIA_BLOB_TRANSFER_TIMEOUT,
+-            system_dns_resolver(),
++            super::iskra_doh::media_dns_resolver(system_dns_resolver()),
+         )
+     }
+ 
+@@ -2001,7 +2001,10 @@ fn validated_media_domain_pin(
+ /// session, so nothing links one caller's fetch to another's (mdk#3805).
+ static UNPOOLED_PROFILE_MEDIA_HTTP: std::sync::LazyLock<SharedMediaClients> =
+     std::sync::LazyLock::new(|| {
+-        SharedMediaClients::new(system_dns_resolver(), MediaPooling::Unpooled)
++        SharedMediaClients::new(
++            super::iskra_doh::media_dns_resolver(system_dns_resolver()),
++            MediaPooling::Unpooled,
++        )
+     });
+ 
+ /// A client for one profile-image hop out of `clients`, `url`'s host vetted
+diff --git a/crates/marmot-app/src/media/iskra_doh.rs b/crates/marmot-app/src/media/iskra_doh.rs
+new file mode 100644
+index 0000000..98bbe85
+--- /dev/null
++++ b/crates/marmot-app/src/media/iskra_doh.rs
+@@ -0,0 +1,248 @@
++//! Stage 0 experiment for DNS over the selected SOCKS5 route.
++
++use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
++use std::sync::{Arc, LazyLock};
++use std::time::Duration;
++
++use reqwest::dns::{Name as HttpName, Resolve, Resolving};
++use reqwest::header::{ACCEPT, CONTENT_TYPE};
++use simple_dns::{CLASS, Name, OPCODE, Packet, PacketFlag, Question, RCODE, TYPE, rdata::RData};
++use url::Url;
++
++use super::blossom::DnsResolver;
++use crate::AppError;
++
++const MEDIA_TYPE: &str = "application/dns-message";
++const MAX_DNS_PAYLOAD: usize = 65_535;
++const CONFIG_ERROR: &str =
++    "private media requires an HTTPS DNS endpoint and a numeric bootstrap IP";
++const LOOKUP_ERROR: &str = "private media DNS lookup failed";
++
++pub(super) fn media_dns_resolver(direct: DnsResolver) -> DnsResolver {
++    Arc::new(move |name, port| {
++        let direct = direct.clone();
++        Box::pin(async move {
++            match crate::network_proxy::socks5_proxy()
++                .map_err(crate::network_proxy::config_error)?
++            {
++                None => direct(name, port).await,
++                Some(_) => configured_doh()?.resolve(&name, port).await,
++            }
++        })
++    })
++}
++
++fn configured_doh() -> Result<&'static DohResolver, AppError> {
++    static CONFIGURED: LazyLock<Result<DohResolver, &'static str>> = LazyLock::new(|| {
++        let endpoint = std::env::var("ISKRA_STAGE0_DOH_URL").map_err(|_| CONFIG_ERROR)?;
++        let bootstrap = std::env::var("ISKRA_STAGE0_DOH_IP").map_err(|_| CONFIG_ERROR)?;
++        let bootstrap = bootstrap.parse::<IpAddr>().map_err(|_| CONFIG_ERROR)?;
++        let builder = crate::network_proxy::http_builder(reqwest::Client::builder())?;
++        DohResolver::new(builder, &endpoint, bootstrap)
++    });
++    CONFIGURED
++        .as_ref()
++        .map_err(|detail| crate::network_proxy::config_error(detail))
++}
++
++struct RejectUnpinnedDns;
++
++impl Resolve for RejectUnpinnedDns {
++    fn resolve(&self, _: HttpName) -> Resolving {
++        Box::pin(async { Err("unconfigured DoH bootstrap host".into()) })
++    }
++}
++
++struct DohResolver {
++    endpoint: Url,
++    http: reqwest::Client,
++}
++
++impl DohResolver {
++    fn new(
++        builder: reqwest::ClientBuilder,
++        endpoint: &str,
++        bootstrap: IpAddr,
++    ) -> Result<Self, &'static str> {
++        let endpoint = Url::parse(endpoint).map_err(|_| CONFIG_ERROR)?;
++        let host = endpoint.domain().ok_or(CONFIG_ERROR)?;
++        if endpoint.scheme() != "https"
++            || !endpoint.username().is_empty()
++            || endpoint.password().is_some()
++            || endpoint.query().is_some()
++            || endpoint.fragment().is_some()
++            || endpoint.port() == Some(0)
++        {
++            return Err(CONFIG_ERROR);
++        }
++        let http = builder
++            .https_only(true)
++            .redirect(reqwest::redirect::Policy::none())
++            .timeout(Duration::from_secs(5))
++            .no_gzip()
++            .no_brotli()
++            .no_zstd()
++            .no_deflate()
++            .dns_resolver(Arc::new(RejectUnpinnedDns))
++            .resolve(host, SocketAddr::new(bootstrap, 0))
++            .build()
++            .map_err(|_| CONFIG_ERROR)?;
++        Ok(Self { endpoint, http })
++    }
++
++    async fn resolve(&self, name: &str, port: u16) -> Result<Vec<SocketAddr>, AppError> {
++        let (ipv4, ipv6) =
++            tokio::try_join!(self.query(name, TYPE::A), self.query(name, TYPE::AAAA))?;
++        Ok(ipv4
++            .into_iter()
++            .chain(ipv6)
++            .map(|ip| SocketAddr::new(ip, port))
++            .collect())
++    }
++
++    async fn query(&self, name: &str, kind: TYPE) -> Result<Vec<IpAddr>, AppError> {
++        let error = || AppError::BlobStore(LOOKUP_ERROR.into());
++        let name = Name::new(name.trim_end_matches('.')).map_err(|_| error())?;
++        let question = Question::new(name, kind.into(), CLASS::IN.into(), false);
++        let mut query = Packet::new_query(0);
++        query.set_flags(PacketFlag::RECURSION_DESIRED);
++        query.questions.push(question.clone());
++        let mut response = self
++            .http
++            .post(self.endpoint.clone())
++            .header(ACCEPT, MEDIA_TYPE)
++            .header(CONTENT_TYPE, MEDIA_TYPE)
++            .body(query.build_bytes_vec().map_err(|_| error())?)
++            .send()
++            .await
++            .map_err(|_| error())?;
++        if !response.status().is_success()
++            || response
++                .headers()
++                .get(CONTENT_TYPE)
++                .and_then(|value| value.to_str().ok())
++                != Some(MEDIA_TYPE)
++        {
++            return Err(error());
++        }
++        let mut bytes = Vec::new();
++        while let Some(chunk) = response.chunk().await.map_err(|_| error())? {
++            if chunk.len() > MAX_DNS_PAYLOAD - bytes.len() {
++                return Err(error());
++            }
++            bytes.extend_from_slice(&chunk);
++        }
++        dns_answers(&bytes, &question, kind).ok_or_else(error)
++    }
++}
++
++fn dns_answers(bytes: &[u8], question: &Question<'_>, kind: TYPE) -> Option<Vec<IpAddr>> {
++    let packet = Packet::parse(bytes).ok()?;
++    let [echo] = packet.questions.as_slice() else {
++        return None;
++    };
++    if packet.id() != 0
++        || !packet.has_flags(PacketFlag::RESPONSE)
++        || packet.has_flags(PacketFlag::TRUNCATION)
++        || packet.opcode() != OPCODE::StandardQuery
++        || packet.rcode() != RCODE::NoError
++        || echo.qclass != question.qclass
++        || echo.qtype != question.qtype
++        || !echo
++            .qname
++            .to_string()
++            .eq_ignore_ascii_case(&question.qname.to_string())
++    {
++        return None;
++    }
++    let mut name = &question.qname;
++    for _ in 0..=16 {
++        let mut alias = None;
++        let mut addresses = Vec::new();
++        for answer in packet.answers.iter().filter(|answer| {
++            answer.class == CLASS::IN
++                && answer
++                    .name
++                    .to_string()
++                    .eq_ignore_ascii_case(&name.to_string())
++        }) {
++            match (&answer.rdata, kind) {
++                (RData::CNAME(target), _) => {
++                    if alias
++                        .replace(&**target)
++                        .is_some_and(|known| known != &**target)
++                    {
++                        return None;
++                    }
++                }
++                (RData::A(record), TYPE::A) => {
++                    addresses.push(Ipv4Addr::from(record.address).into())
++                }
++                (RData::AAAA(record), TYPE::AAAA) => {
++                    addresses.push(Ipv6Addr::from(record.address).into())
++                }
++                _ => {}
++            }
++        }
++        match alias {
++            None => return Some(addresses),
++            Some(target) if addresses.is_empty() => name = target,
++            Some(_) => return None,
++        }
++    }
++    None
++}
++
++#[cfg(test)]
++mod tests {
++    use super::super::blossom::{
++        BlossomHttpTransport, fetch_http_with_bounded_redirects, validate_blossom_redirect_target,
++    };
++    use super::*;
++
++    async fn fetch(path: &str) -> Result<Vec<u8>, AppError> {
++        let transport = BlossomHttpTransport::new(false);
++        let endpoint = Url::parse(&format!("https://media.example.com/{path}")).unwrap();
++        fetch_http_with_bounded_redirects(
++            endpoint,
++            64,
++            tokio::time::Instant::now() + Duration::from_secs(8),
++            None,
++            None,
++            |url| {
++                let transport = transport.clone();
++                async move { transport.client_for_url(&url).await }
++            },
++            |current, location| {
++                let next = current.join(location).unwrap();
++                validate_blossom_redirect_target(current, &next, false)?;
++                Ok(next)
++            },
++        )
++        .await
++    }
++
++    #[tokio::test]
++    #[ignore = "requires the loopback DoH and SOCKS5 fixtures"]
++    async fn stage0_private_route_probe() {
++        let mode = std::env::var("ISKRA_STAGE0_TEST_MODE").unwrap();
++        match mode.as_str() {
++            "valid" => {
++                assert_eq!(fetch("ok").await.unwrap(), b"fixture");
++                let error = fetch("redirect").await.unwrap_err();
++                assert!(
++                    matches!(&error, AppError::BlobStore(detail)
++                        if detail.starts_with("redirect target refused by destination policy")),
++                    "{error}"
++                );
++            }
++            "refused" | "invalid-tls" | "missing-config" => {
++                assert!(
++                    fetch("ok").await.is_err(),
++                    "the private route must fail closed"
++                );
++            }
++            _ => panic!("unknown fixture mode"),
++        }
++    }
++}
+diff --git a/crates/marmot-app/src/media/mod.rs b/crates/marmot-app/src/media/mod.rs
+index 3d2afcc..8d13fd6 100644
+--- a/crates/marmot-app/src/media/mod.rs
++++ b/crates/marmot-app/src/media/mod.rs
+@@ -36,6 +36,7 @@ pub(crate) use crypto::media_hash_from_reference;
+ pub(crate) use crypto::{MediaKey, media_file_key_for_reference};
+ mod group_image;
+ mod host_safety;
++mod iskra_doh;
+ 
+ use blossom::{blossom_content_hash_from_url, upload_blossom_blob_with_content_type};
+ pub(crate) use blossom::{
+diff --git a/crates/marmot-app/src/network_proxy.rs b/crates/marmot-app/src/network_proxy.rs
+index d354f2d..bd14f52 100644
+--- a/crates/marmot-app/src/network_proxy.rs
++++ b/crates/marmot-app/src/network_proxy.rs
+@@ -24,9 +24,25 @@ pub(crate) fn http_builder(
+     // Remove explicit and environment proxies first: NO_PROXY must not bypass
+     // the chosen proxy, and ALL_PROXY must not replace it. Also install the
+     // explicit PQ-capable HTTP/1.1 rustls ClientConfig (`X25519MLKEM768` first).
+-    let builder = builder
+-        .no_proxy()
+-        .use_preconfigured_tls(transport_nostr_adapter::tls::http1_client_config());
++    #[cfg(test)]
++    if let Some(path) = std::env::var_os("ISKRA_STAGE0_TEST_CA") {
++        let pem = std::fs::read(path).map_err(|_| "cannot read the fixture CA")?;
++        let ca = reqwest::Certificate::from_pem(&pem).map_err(|_| "invalid fixture CA")?;
++        return apply_http_proxy(
++            builder
++                .tls_built_in_root_certs(false)
++                .add_root_certificate(ca),
++        );
++    }
++    apply_http_proxy(
++        builder.use_preconfigured_tls(transport_nostr_adapter::tls::http1_client_config()),
++    )
++}
++
++fn apply_http_proxy(
++    builder: reqwest::ClientBuilder,
++) -> Result<reqwest::ClientBuilder, &'static str> {
++    let builder = builder.no_proxy();
+     match process_proxy::socks5_proxy()? {
+         Some(config) => {
+             // socks5h would ignore resolve_to_addrs and allow proxy-side DNS
+diff --git a/crates/marmot-app/src/tests/device_group/inactivity.rs b/crates/marmot-app/src/tests/device_group/inactivity.rs
+index b06efb3..08f2125 100644
+--- a/crates/marmot-app/src/tests/device_group/inactivity.rs
++++ b/crates/marmot-app/src/tests/device_group/inactivity.rs
+@@ -1,17 +1,15 @@
+-//! Marking and removing inactive siblings (mdk#2628 item 3.6b-2, D67(6),
++//! Marking inactive siblings (mdk#2628 item 3.6b-2, D67(6),
+ //! D94, D95). A device acts only on passes that find it caught up with its
+ //! device group, counts time between them as running only across gaps of a
+ //! day or less, marks a sibling `inactive` 30 days after its clock last
+-//! restarted and removes it at 90 unless it is kept. A marked device clears
++//! restarted. Removal requires an explicit unlink. A marked device clears
+ //! its own mark, and a device that can no longer catch up is offered the
+ //! explicit reset (D112).
+ 
+ use super::heartbeats::{age_heartbeat, devices_storage, entry_of, heartbeat_sent, listed};
+ use super::*;
+ use crate::DeviceLinkOp;
+-use crate::client::device_inactivity::{
+-    MARK_INACTIVE_AFTER_SECS, REMOVE_INACTIVE_AFTER_SECS, RUNNING_GAP_SECS,
+-};
++use crate::client::device_inactivity::{MARK_INACTIVE_AFTER_SECS, RUNNING_GAP_SECS};
+ use storage_sqlite::{
+     DeviceInactivityClock, RecoveryCoverageProof, RecoveryCoverageSlice,
+     TransportReconciliationRoute,
+@@ -320,75 +318,65 @@ async fn a_remainder_since_the_last_restart_restarts_every_clock() {
+     assert_eq!(clock.restarted_at, restarted_at);
+ }
+ 
+-/// A sibling still marked `inactive` is removed at 90 days with the
+-/// removal Commit a user's removal makes, unless "keep while inactive" is
+-/// on. Nothing is recorded for it, so its slot is left alone, and the audit
+-/// log names neither that Commit nor the Remove of its chat leaf a user's
+-/// action.
++/// A legacy or external roster entry can lack the protection setting.
++/// Maintenance may mark it inactive. Only an explicit unlink removes it.
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+-async fn an_inactive_sibling_is_removed_at_ninety_days_unless_kept() {
++async fn iskra_inactivity_never_removes_even_legacy_devices() {
+     let (mut devices, group) = settled_linked_devices().await;
++    let slot = slot_of(&devices.laptop);
++    let slot_hex = own_slot(&devices.laptop);
++    let initial = roster(&devices.phone, &group);
++    assert_eq!(initial.devices.len(), 2);
++    assert!(
++        initial
++            .devices
++            .values()
++            .all(|entry| entry.settings.keep_while_inactive)
++    );
+     let chat = removal::chat_with_both(&mut devices).await;
+-    deliver_all(&mut devices.laptop, &devices.relay).await;
+-    prove_history(&devices.phone, &group);
+-    let laptop_slot = own_slot(&devices.laptop);
+     devices
+         .phone
+-        .update_linked_device_settings(&laptop_slot, None, None, Some(true))
++        .update_linked_device_settings(&slot_hex, None, None, Some(false))
+         .await
+         .unwrap();
+-    age_sibling(
+-        &mut devices.phone,
+-        &devices.laptop,
+-        REMOVE_INACTIVE_AFTER_SECS + 60,
+-        60,
++    assert!(
++        !roster(&devices.phone, &group).devices[&slot]
++            .settings
++            .keep_while_inactive
+     );
+-    devices.phone.run_due_maintenance().await.unwrap();
++    drop((devices.phone, devices.phone_app));
++    let phone_app = device_group_app_at(&devices._dirs[0], devices.relay.clone());
++    let mut phone = phone_app.client("alice").await.unwrap();
++    prove_history(&phone, &group);
++    age_sibling(&mut phone, &devices.laptop, 91 * DAY, 60);
++    phone.run_due_maintenance().await.unwrap();
++    phone.run_due_maintenance().await.unwrap();
+     assert_eq!(
+-        status_of(&devices.phone, &group, &devices.laptop),
++        status_of(&phone, &group, &devices.laptop),
+         DeviceStatusV1::Inactive
+     );
+-    devices.phone.run_due_maintenance().await.unwrap();
+     assert!(
+-        roster(&devices.phone, &group)
+-            .devices
+-            .contains_key(&slot_of(&devices.laptop))
++        !phone
++            .runtime
++            .own_account_leaf_claims(&chat, &roster(&phone, &group))
++            .unwrap()
++            .is_empty()
+     );
+ 
+-    devices
+-        .phone
+-        .update_linked_device_settings(&laptop_slot, None, None, Some(false))
+-        .await
+-        .unwrap();
+-    // Kept out of the test's inline future frame, which the chat outgrows.
+-    Box::pin(async move {
+-        let mut devices = with_phone_audit_log(devices).await;
+-        devices.phone.run_due_maintenance().await.unwrap();
+-        devices.phone.run_due_maintenance().await.unwrap();
+-        let roster = roster(&devices.phone, &group);
+-        assert!(!roster.devices.contains_key(&slot_of(&devices.laptop)));
+-        assert_eq!(
+-            roster.rejected_slots[&slot_of(&devices.laptop)].reason,
+-            RejectedSlotReasonV1::Removed
+-        );
+-        assert_eq!(removal::pending_removals(&devices.phone_app), 0);
+-        assert!(
+-            devices
+-                .phone
+-                .runtime
+-                .own_account_leaf_claims(&chat, &roster)
+-                .unwrap()
+-                .is_empty(),
+-            "the laptop's chat leaf is gone"
+-        );
+-        // No one chose the removal, so the audit log names no user action.
+-        let rows = crate::tests::recorded_audit_rows(&devices.phone_app);
+-        assert!(rows.iter().any(|row| row["event"]["type"] == "send_entry"));
+-        assert!(rows.iter().all(|row| {
+-            row["event"]["record_context"]["human_action"]["origin"] != "local_user"
+-        }));
+-    })
+-    .await;
++    phone.remove_linked_device(&slot_hex).await.unwrap();
++    let updated = roster(&phone, &group);
++    assert!(!updated.devices.contains_key(&slot));
++    assert_eq!(
++        updated.rejected_slots[&slot].reason,
++        RejectedSlotReasonV1::Removed
++    );
++    assert!(
++        phone
++            .runtime
++            .own_account_leaf_claims(&chat, &updated)
++            .unwrap()
++            .is_empty()
++    );
+ }
+ 
+ /// A device whose recovery gave up on a Commit it missed in its device

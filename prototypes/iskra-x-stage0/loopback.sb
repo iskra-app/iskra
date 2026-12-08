@@ -1,0 +1,7 @@
+(version 1)
+(allow default)
+(deny network*)
+(allow network-bind (local ip "localhost:*") (local unix-socket))
+(allow network-inbound (local ip "localhost:*") (local unix-socket))
+(allow network-outbound (remote ip "localhost:*") (remote unix-socket))
+(deny mach-lookup (global-name "com.apple.mDNSResponder"))
