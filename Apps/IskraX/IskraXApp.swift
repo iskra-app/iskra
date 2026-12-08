@@ -26,6 +26,9 @@ struct IskraXApp: App {
         if IskraXGroupProbe.wasRequested {
             IskraXGroupProbe.runAndExit()
         }
+        if CommandLine.arguments.contains("--probe-iskra-x-attachments") {
+            IskraXAttachmentProbe.runAndExit()
+        }
         #endif
     }
 

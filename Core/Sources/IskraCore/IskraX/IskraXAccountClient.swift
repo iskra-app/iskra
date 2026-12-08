@@ -12,7 +12,7 @@ public actor IskraXAccountClient {
         let handle: UInt64
     }
 
-    private struct GroupSession: Sendable {
+    private struct WorkspaceSession: Sendable {
         let library: IskraXLibrary
         let handle: UInt64
         let request: IskraXLibrary.Request
@@ -20,9 +20,35 @@ public actor IskraXAccountClient {
         let close: IskraXLibrary.Close
     }
 
-    private typealias OpenGroups = @convention(c) (UInt64, UnsafePointer<CChar>, UnsafePointer<UInt8>) -> UInt64
+    private enum WorkspaceKind {
+        case groups, attachments
+
+        var symbolPrefix: String {
+            switch self {
+            case .groups: "iskra_x_group_workspace"
+            case .attachments: "iskra_x_attachment"
+            }
+        }
+
+        var folder: String {
+            switch self {
+            case .groups: "native-groups"
+            case .attachments: "attachments"
+            }
+        }
+
+        var keySalt: String {
+            switch self {
+            case .groups: "Iskra X native group storage v1"
+            case .attachments: "Iskra X native attachment storage v1"
+            }
+        }
+    }
+
+    private typealias OpenWorkspace = @convention(c) (UInt64, UnsafePointer<CChar>, UnsafePointer<UInt8>) -> UInt64
     private static let classicSessions = IskraXScopedSessions<ClassicSession>()
-    private static let groupSessions = IskraXScopedSessions<GroupSession>()
+    private static let groupSessions = IskraXScopedSessions<WorkspaceSession>()
+    private static let attachmentSessions = IskraXScopedSessions<WorkspaceSession>()
     private struct StoreScope {
         var probeID: UUID?
         var directory: String { probeID.map { "Iskra-X-Account-Probe-\($0)" } ?? "Iskra-X-Accounts" }
@@ -78,6 +104,7 @@ public actor IskraXAccountClient {
     private var scope = StoreScope()
     private let classicSessionID = UUID()
     private let groupSessionID = UUID()
+    private let attachmentSessionID = UUID()
 
     public init() throws {
         library = try IskraXLibrary(scope: "account")
@@ -123,6 +150,7 @@ public actor IskraXAccountClient {
     private func closeAccount() {
         Self.classicSessions.close(classicSessionID)
         Self.groupSessions.close(groupSessionID)
+        Self.attachmentSessions.close(attachmentSessionID)
         guard id != 0 else { return }
         library.close(id)
         id = 0
@@ -210,40 +238,53 @@ public actor IskraXAccountClient {
     }
 
     public func openGroupWorkspace() throws {
+        try openWorkspace(.groups, sessions: Self.groupSessions, sessionID: groupSessionID)
+    }
+
+    public func openAttachmentWorkspace() throws {
+        try openWorkspace(.attachments, sessions: Self.attachmentSessions, sessionID: attachmentSessionID)
+    }
+
+    private func openWorkspace(_ kind: WorkspaceKind, sessions: IskraXScopedSessions<WorkspaceSession>,
+                               sessionID: UUID) throws {
         try Task.checkCancellation()
         try Self.lifecycle.withLock {
+            let prefix = kind.symbolPrefix
             guard id != 0, !recoveryOnly, scope.state == nil,
-                  let open = library.symbol("iskra_x_group_workspace_open"),
-                  let request = library.symbol("iskra_x_group_workspace_request"),
-                  let free = library.symbol("iskra_x_group_workspace_free"),
-                  let close = library.symbol("iskra_x_group_workspace_close"),
+                  let open = library.symbol("\(prefix)_open"),
+                  let request = library.symbol("\(prefix)_request"),
+                  let free = library.symbol("\(prefix)_free"),
+                  let close = library.symbol("\(prefix)_close"),
                   var master = try AppEnvironment.iskraXAccountKeychain.data(for: scope.keyName), master.count == 32 else {
                 throw IskraXFixtureClient.Failure.storage
             }
             defer { master.resetBytes(in: 0..<master.count) }
-            let identity = try groupWorkspaceIdentity()
-            let directory = scope.accountDirectory.appending(component: "native-groups", directoryHint: .isDirectory)
+            let identity = try selectedWorkspaceIdentity()
+            let directory = scope.accountDirectory.appending(component: kind.folder, directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                      attributes: [.posixPermissions: 0o700])
-            let database = directory.appending(component: "\(identity).sqlite3")
+            let location = switch kind {
+            case .groups: directory.appending(component: "\(identity).sqlite3")
+            case .attachments: directory.appending(component: identity, directoryHint: .isDirectory)
+            }
             let storageKey = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: master),
-                                                    salt: Data("Iskra X native group storage v1".utf8),
+                                                    salt: Data(kind.keySalt.utf8),
                                                     info: Data(identity.utf8), outputByteCount: 32)
-            let openGroup = unsafeBitCast(open, to: OpenGroups.self)
-            Self.groupSessions.close(groupSessionID)
-            let handle = database.path.withCString { path in
-                storageKey.withUnsafeBytes { key in openGroup(id, path, key.bindMemory(to: UInt8.self).baseAddress!) }
+            let openWorkspace = unsafeBitCast(open, to: OpenWorkspace.self)
+            sessions.close(sessionID)
+            let handle = location.path.withCString { path in
+                storageKey.withUnsafeBytes { key in openWorkspace(id, path, key.bindMemory(to: UInt8.self).baseAddress!) }
             }
             guard handle != 0 else { throw IskraXFixtureClient.Failure.storage }
-            let session = GroupSession(library: library, handle: handle,
-                                       request: unsafeBitCast(request, to: IskraXLibrary.Request.self),
-                                       free: unsafeBitCast(free, to: IskraXLibrary.Free.self),
-                                       close: unsafeBitCast(close, to: IskraXLibrary.Close.self))
-            Self.groupSessions.add(groupSessionID, scope: scope.directory, session: session) { $0.close($0.handle) }
+            let session = WorkspaceSession(library: library, handle: handle,
+                                           request: unsafeBitCast(request, to: IskraXLibrary.Request.self),
+                                           free: unsafeBitCast(free, to: IskraXLibrary.Free.self),
+                                           close: unsafeBitCast(close, to: IskraXLibrary.Close.self))
+            sessions.add(sessionID, scope: scope.directory, session: session) { $0.close($0.handle) }
         }
     }
 
-    private func groupWorkspaceIdentity() throws -> String {
+    private func selectedWorkspaceIdentity() throws -> String {
         struct Device: Decodable { let id: String; let local: Bool }
         struct Account: Decodable { let id: String; let active: Bool; let devices: [Device] }
         struct List: Decodable { let selected: String?; let accounts: [Account] }
@@ -261,9 +302,19 @@ public actor IskraXAccountClient {
     }
 
     public func requestGroupWorkspace(_ body: Data) async throws -> Data {
+        try await requestWorkspace(body, sessions: Self.groupSessions, sessionID: groupSessionID)
+    }
+
+    public func requestAttachmentWorkspace(_ body: Data) async throws -> Data {
+        try await requestWorkspace(body, sessions: Self.attachmentSessions, sessionID: attachmentSessionID,
+                                   closeOnCancellation: true)
+    }
+
+    private func requestWorkspace(_ body: Data, sessions: IskraXScopedSessions<WorkspaceSession>,
+                                  sessionID: UUID, closeOnCancellation: Bool = false) async throws -> Data {
         try Task.checkCancellation()
         let session = try Self.lifecycle.withLock {
-            guard id != 0, !recoveryOnly, scope.state == nil, let session = Self.groupSessions.get(groupSessionID) else {
+            guard id != 0, !recoveryOnly, scope.state == nil, let session = sessions.get(sessionID) else {
                 throw IskraXFixtureClient.Failure.storage
             }
             return session
@@ -285,11 +336,16 @@ public actor IskraXAccountClient {
             try await pending.value
         } onCancel: {
             pending.cancel()
+            if closeOnCancellation {
+                Self.lifecycle.withLock {
+                    if sessions.get(sessionID)?.handle == session.handle { sessions.close(sessionID) }
+                }
+            }
         }
         try Task.checkCancellation()
         return try Self.lifecycle.withLock {
             guard id != 0, !recoveryOnly, scope.state == nil,
-                  Self.groupSessions.get(groupSessionID)?.handle == session.handle else {
+                  sessions.get(sessionID)?.handle == session.handle else {
                 throw IskraXFixtureClient.Failure.storage
             }
             return response
@@ -298,6 +354,10 @@ public actor IskraXAccountClient {
 
     public func closeGroupWorkspace() {
         Self.lifecycle.withLock { Self.groupSessions.close(groupSessionID) }
+    }
+
+    public func closeAttachmentWorkspace() {
+        Self.lifecycle.withLock { Self.attachmentSessions.close(attachmentSessionID) }
     }
 
     public func removeProbeData(_ probeID: UUID) throws {
@@ -401,6 +461,7 @@ public actor IskraXAccountClient {
     private func completeErasure() throws {
         Self.classicSessions.close(scope: scope.directory)
         Self.groupSessions.close(scope: scope.directory)
+        Self.attachmentSessions.close(scope: scope.directory)
         guard let invalidate = library.invalidate, invalidate() != 0 else {
             throw IskraXFixtureClient.Failure.storage
         }
@@ -442,6 +503,7 @@ public actor IskraXAccountClient {
         Self.lifecycle.withLock {
             Self.classicSessions.close(classicSessionID)
             Self.groupSessions.close(groupSessionID)
+            Self.attachmentSessions.close(attachmentSessionID)
             if account != 0 { library.close(account) }
         }
     }
