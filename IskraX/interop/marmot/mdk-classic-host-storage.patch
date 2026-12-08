@@ -1,0 +1,20 @@
+diff --git a/crates/storage-sqlite/src/protocol/handle.rs b/crates/storage-sqlite/src/protocol/handle.rs
+--- a/crates/storage-sqlite/src/protocol/handle.rs
++++ b/crates/storage-sqlite/src/protocol/handle.rs
+@@ -251,6 +251,16 @@ impl SqliteAccountStorage {
+         self.connection.lock()
+     }
+ 
++    /// Run application-owned SQL on the same connection as OpenMLS. Callers
++    /// use their own tables and must not hold this borrow across engine calls.
++    pub fn with_iskra_host_connection<T>(
++        &self,
++        f: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>,
++    ) -> StorageResult<T> {
++        let connection = self.lock()?;
++        crate::SqliteResultExt::storage(f(&connection))
++    }
++
+     /// Whether `other` is a clone of this same opened database handle, not
+     /// merely another connection to the same file.
+     pub fn shares_connection_with(&self, other: &SqliteAccountStorage) -> bool {
