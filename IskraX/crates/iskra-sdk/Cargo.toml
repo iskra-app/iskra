@@ -1,0 +1,28 @@
+[package]
+name = "iskra-x-sdk"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+iskra-x-core = { path = "../iskra-core" }
+rusqlite = { version = "=0.41.1", features = ["bundled-sqlcipher-vendored-openssl"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+hex = "0.4"
+base64 = "=0.23.1"
+getrandom = "0.4"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tungstenite = "=0.28.0"
+ureq = { version = "=3.3.0", default-features = false, features = ["rustls"] }
+nostr = { git = "https://github.com/nostrdevkit/nostr", rev = "4904ffb85f60178375a1dda659a61793f36f03b8", default-features = false, features = ["std", "os-rng"] }
+
+[dev-dependencies]
+tempfile = "3"
+rcgen = "=0.14.10"

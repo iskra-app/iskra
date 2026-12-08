@@ -1,0 +1,1376 @@
+//! Versioned C entry point for the selected account's native group workspace.
+
+use std::{
+    collections::BTreeMap,
+    ffi::{CStr, CString, c_char},
+    path::Path,
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
+
+use iskra_x_core::{
+    accounts::Digest,
+    messages::{ConversationId, EventId},
+    native_mls::group::MemberIdentity,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+    SdkError, Store, SystemClock,
+    account_api::with_selected_native,
+    accounts::AccountStoreError,
+    group_workspace::{MessageChange, Workspace, WorkspaceError, network},
+};
+
+const VERSION: u8 = 1;
+const MAX_REQUEST: usize = 128 * 1024;
+static SESSIONS: LazyLock<Mutex<BTreeMap<u64, Arc<ActiveSession>>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+struct Session {
+    account: u64,
+    groups: Store<SystemClock>,
+}
+
+struct ActiveSession {
+    session: Mutex<Session>,
+    closed: AtomicBool,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    List,
+    Create {
+        name: String,
+    },
+    Timeline {
+        room: String,
+    },
+    Send {
+        room: String,
+        nonce: String,
+        text: String,
+        reply_to: Option<String>,
+    },
+    ChangeMessage {
+        room: String,
+        nonce: String,
+        event_id: String,
+        change: MessageChangeWire,
+    },
+    DeliverySettings,
+    SetRoute {
+        route: network::RouteInput,
+        slot: Option<u8>,
+    },
+    RemoveRoute {
+        slot: Option<u8>,
+    },
+    PreviewContact {
+        descriptor: String,
+    },
+    TrustContact {
+        descriptor: String,
+        expected_fingerprint: String,
+    },
+    Sync {
+        room: String,
+    },
+    PrepareInvite {
+        witness: String,
+    },
+    DescribeGroup {
+        room: String,
+        witness: String,
+    },
+    ReceiveInvites {
+        id: String,
+    },
+    AcceptInvite {
+        id: String,
+        event_id: String,
+        name: String,
+        contacts: Option<Vec<ContactReference>>,
+    },
+    InviteContact {
+        room: String,
+        account: String,
+        device: Option<String>,
+    },
+    GroupMembers {
+        room: String,
+    },
+    RekeyGroup {
+        room: String,
+    },
+    RemoveGroupMember {
+        room: String,
+        account: String,
+        device: String,
+    },
+    SettingsSyncStatus,
+    EnableSettingsSync {
+        room: String,
+    },
+    SyncSettings,
+    GetDraft {
+        room: String,
+    },
+    SetDraft {
+        room: String,
+        nonce: String,
+        text: Option<String>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum MessageChangeWire {
+    Edit { text: String },
+    Delete,
+    Reaction { emoji: String, present: bool },
+}
+
+impl From<MessageChangeWire> for MessageChange {
+    fn from(change: MessageChangeWire) -> Self {
+        match change {
+            MessageChangeWire::Edit { text } => Self::Edit(text),
+            MessageChangeWire::Delete => Self::Delete,
+            MessageChangeWire::Reaction { emoji, present } => Self::Reaction { emoji, present },
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContactReference {
+    account: String,
+    device: String,
+}
+
+impl TryFrom<ContactReference> for MemberIdentity {
+    type Error = SdkError;
+
+    fn try_from(reference: ContactReference) -> Result<Self, Self::Error> {
+        Ok(Self {
+            account: id(&reference.account)?,
+            device: id(&reference.device)?,
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Error {
+    Storage(SdkError),
+    Account(AccountStoreError),
+}
+
+impl From<WorkspaceError> for Error {
+    fn from(error: WorkspaceError) -> Self {
+        match error {
+            WorkspaceError::Account(error) => Self::Account(error),
+            WorkspaceError::Group(error) => Self::Storage(error),
+            WorkspaceError::Relay(_) => Self::Storage(SdkError::Policy),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Reply {
+    version: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<Error>,
+}
+
+fn id(value: &str) -> Result<Digest, SdkError> {
+    if value.len() != 64
+        || value
+            .bytes()
+            .any(|byte| !matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(SdkError::InvalidRequest);
+    }
+    let mut decoded = [0; 32];
+    hex::decode_to_slice(value, &mut decoded).map_err(|_| SdkError::InvalidRequest)?;
+    Ok(decoded)
+}
+
+impl Session {
+    fn new(account: u64, path: &Path, key: &Digest) -> Result<Self, Error> {
+        let groups = with_selected_native(account, |identity| {
+            let mut store = Store::open(path, key, SystemClock)?;
+            Workspace::open(store.native_groups(), identity, true)?;
+            Ok(store)
+        })
+        .map_err(Error::Account)?
+        .map_err(Error::Storage)?;
+        Ok(Self { account, groups })
+    }
+
+    fn execute(&mut self, command: Request, closed: &dyn Fn() -> bool) -> Result<Value, Error> {
+        if closed() {
+            return Err(Error::Storage(SdkError::Cancelled));
+        }
+        // These entry points validate the selected account themselves at each
+        // trust or I/O boundary, so they cannot hold a nested account lock.
+        let command = match command {
+            Request::TrustContact {
+                descriptor,
+                expected_fingerprint,
+            } => {
+                let expected = id(&expected_fingerprint).map_err(Error::Storage)?;
+                return network::trust_contact(
+                    self.account,
+                    &mut self.groups,
+                    &descriptor,
+                    expected,
+                )
+                .map_err(Into::into);
+            }
+            Request::Sync { room } => {
+                let room = ConversationId(id(&room).map_err(Error::Storage)?);
+                return network::sync(self.account, &mut self.groups, room, closed)
+                    .map_err(Into::into);
+            }
+            Request::PrepareInvite { witness } => {
+                return network::prepare_invite(self.account, &mut self.groups, &witness)
+                    .map_err(Into::into);
+            }
+            Request::DescribeGroup { room, witness } => {
+                let room = ConversationId(id(&room).map_err(Error::Storage)?);
+                return network::describe_group(self.account, &mut self.groups, room, &witness)
+                    .map_err(Into::into);
+            }
+            Request::ReceiveInvites { id: invite } => {
+                let invite = id(&invite).map_err(Error::Storage)?;
+                return network::receive_invites(self.account, &mut self.groups, invite, closed)
+                    .map_err(Into::into);
+            }
+            Request::AcceptInvite {
+                id: invite,
+                event_id,
+                name,
+                contacts,
+            } => {
+                let invite = id(&invite).map_err(Error::Storage)?;
+                let event = EventId(id(&event_id).map_err(Error::Storage)?);
+                let contacts = contacts
+                    .map(|contacts| contacts.into_iter().map(MemberIdentity::try_from).collect())
+                    .transpose()
+                    .map_err(Error::Storage)?;
+                return network::accept_invite(
+                    self.account,
+                    &mut self.groups,
+                    invite,
+                    event,
+                    &name,
+                    contacts,
+                    closed,
+                )
+                .map_err(Into::into);
+            }
+            Request::InviteContact {
+                room,
+                account,
+                device,
+            } => {
+                let room = ConversationId(id(&room).map_err(Error::Storage)?);
+                let account = id(&account).map_err(Error::Storage)?;
+                let device = device
+                    .as_deref()
+                    .map(id)
+                    .transpose()
+                    .map_err(Error::Storage)?;
+                return network::apply_control(
+                    self.account,
+                    &mut self.groups,
+                    room,
+                    network::ControlRequest::Invite { account, device },
+                    closed,
+                )
+                .map_err(Into::into);
+            }
+            Request::RekeyGroup { room } => {
+                let room = ConversationId(id(&room).map_err(Error::Storage)?);
+                return network::apply_control(
+                    self.account,
+                    &mut self.groups,
+                    room,
+                    network::ControlRequest::Rekey,
+                    closed,
+                )
+                .map_err(Into::into);
+            }
+            Request::RemoveGroupMember {
+                room,
+                account,
+                device,
+            } => {
+                let room = ConversationId(id(&room).map_err(Error::Storage)?);
+                let member = MemberIdentity::try_from(ContactReference { account, device })
+                    .map_err(Error::Storage)?;
+                return network::apply_control(
+                    self.account,
+                    &mut self.groups,
+                    room,
+                    network::ControlRequest::Remove(member),
+                    closed,
+                )
+                .map_err(Into::into);
+            }
+            Request::SyncSettings => {
+                return network::settings::synchronize_settings(
+                    self.account,
+                    &mut self.groups,
+                    closed,
+                )
+                .map_err(Into::into);
+            }
+            command => command,
+        };
+        with_selected_native(self.account, |identity| {
+            let mut workspace = Workspace::open(self.groups.native_groups(), identity, false)?;
+            let response = match command {
+                Request::List => {
+                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_shared_drafts", "group_membership_controls"], "rooms":workspace.rooms()?})
+                }
+                Request::Create { name } => {
+                    let room = workspace.create(&name)?;
+                    json!({"room":room, "rooms":workspace.rooms()?})
+                }
+                Request::Timeline { room } => {
+                    json!({"messages": workspace.timeline(ConversationId(id(&room)?))?})
+                }
+                Request::Send {
+                    room,
+                    nonce,
+                    text,
+                    reply_to,
+                } => {
+                    let reply_to = reply_to.as_deref().map(id).transpose()?.map(EventId);
+                    let messages =
+                        workspace.send(ConversationId(id(&room)?), id(&nonce)?, text, reply_to)?;
+                    json!({"messages":messages})
+                }
+                Request::ChangeMessage { room, nonce, event_id, change } => {
+                    let messages = workspace.change_message(ConversationId(id(&room)?), id(&nonce)?, EventId(id(&event_id)?), change.into())?;
+                    json!({"messages":messages})
+                }
+                Request::DeliverySettings => workspace.delivery_settings()?,
+                Request::SetRoute { route, slot } => workspace.set_route(slot.unwrap_or(1), route)?,
+                Request::RemoveRoute { slot } => workspace.remove_route(slot.unwrap_or(1))?,
+                Request::PreviewContact { descriptor } => workspace.preview_contact(&descriptor)?,
+                Request::SettingsSyncStatus => workspace.settings_status()?,
+                Request::EnableSettingsSync { room } => workspace.enable_settings(ConversationId(id(&room)?))?,
+                Request::GetDraft { room } => workspace.draft(ConversationId(id(&room)?))?,
+                Request::GroupMembers { room } => workspace.group_members(ConversationId(id(&room)?))?,
+                Request::SetDraft { room, nonce, text } => workspace.set_draft(ConversationId(id(&room)?), id(&nonce)?, text)?,
+                Request::TrustContact { .. } | Request::Sync { .. } | Request::PrepareInvite { .. }
+                | Request::DescribeGroup { .. } | Request::ReceiveInvites { .. }
+                | Request::AcceptInvite { .. } | Request::InviteContact { .. } | Request::SyncSettings
+                | Request::RekeyGroup { .. } | Request::RemoveGroupMember { .. }
+                => unreachable!("routed above"),
+            };
+            Ok(response)
+        })
+        .map_err(Error::Account)?
+        .map_err(Error::Storage)
+    }
+}
+
+/// # Safety
+/// `path` is NUL-terminated UTF-8. `key` points to 32 bytes valid during
+/// this call. The handle must belong to the same loaded account SDK.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn iskra_x_group_workspace_open(
+    account: u64,
+    path: *const c_char,
+    key: *const u8,
+) -> u64 {
+    std::panic::catch_unwind(|| {
+        if path.is_null() || key.is_null() {
+            return 0;
+        }
+        let Ok(path) = (unsafe { CStr::from_ptr(path) }).to_str() else {
+            return 0;
+        };
+        let key = unsafe { &*key.cast::<Digest>() };
+        let Ok(session) = Session::new(account, Path::new(path), key) else {
+            return 0;
+        };
+        let Ok(mut sessions) = SESSIONS.lock() else {
+            return 0;
+        };
+        let handle = NEXT.fetch_add(1, Ordering::Relaxed);
+        sessions.insert(
+            handle,
+            Arc::new(ActiveSession {
+                session: Mutex::new(session),
+                closed: AtomicBool::new(false),
+            }),
+        );
+        handle
+    })
+    .unwrap_or(0)
+}
+
+/// # Safety
+/// `request` points to `length` bytes valid during this call. Free the
+/// returned buffer once with `iskra_x_group_workspace_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn iskra_x_group_workspace_request(
+    handle: u64,
+    request: *const u8,
+    length: usize,
+) -> *mut c_char {
+    std::panic::catch_unwind(|| {
+        let result = (|| {
+            if request.is_null() || length > MAX_REQUEST {
+                return Err(Error::Storage(SdkError::InvalidRequest));
+            }
+            let input = unsafe { std::slice::from_raw_parts(request, length) };
+            let command = serde_json::from_slice(input)
+                .map_err(|_| Error::Storage(SdkError::InvalidRequest))?;
+            let session = SESSIONS
+                .lock()
+                .map_err(|_| Error::Storage(SdkError::Storage))?
+                .get(&handle)
+                .cloned()
+                .ok_or(Error::Storage(SdkError::InvalidRequest))?;
+            let result = session
+                .session
+                .lock()
+                .map_err(|_| Error::Storage(SdkError::Storage))?
+                .execute(command, &|| session.closed.load(Ordering::Acquire));
+            if session.closed.load(Ordering::Acquire) {
+                Err(Error::Storage(SdkError::Cancelled))
+            } else {
+                result
+            }
+        })();
+        let reply = match result {
+            Ok(data) => Reply {
+                version: VERSION,
+                data: Some(data),
+                error: None,
+            },
+            Err(error) => Reply {
+                version: VERSION,
+                data: None,
+                error: Some(error),
+            },
+        };
+        serde_json::to_vec(&reply)
+            .ok()
+            .and_then(|bytes| CString::new(bytes).ok())
+            .map(CString::into_raw)
+            .unwrap_or(std::ptr::null_mut())
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// # Safety
+/// `pointer` is null or a result from this library's workspace request.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn iskra_x_group_workspace_free(pointer: *mut c_char) {
+    if !pointer.is_null() {
+        drop(unsafe { CString::from_raw(pointer) });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn iskra_x_group_workspace_close(handle: u64) {
+    if let Ok(mut sessions) = SESSIONS.lock()
+        && let Some(session) = sessions.remove(&handle)
+    {
+        session.closed.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::account_api::{
+        iskra_x_account_close, iskra_x_account_free, iskra_x_account_open,
+        iskra_x_account_open_recovery, iskra_x_account_request,
+    };
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use nostr::prelude::Event;
+    use rustls::{ServerConfig, ServerConnection, StreamOwned, pki_types::PrivatePkcs8KeyDer};
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::{SocketAddr, TcpListener},
+        time::Duration,
+    };
+    use tempfile::tempdir;
+
+    // Account registration exercises the production KDF and holds the
+    // process-wide account state while it commits. Keep these timing-sensitive
+    // relay fixtures from competing with other fixture registrations.
+    static ACCOUNT_FIXTURES: Mutex<()> = Mutex::new(());
+
+    fn call(
+        handle: u64,
+        command: Value,
+        request: unsafe extern "C" fn(u64, *const u8, usize) -> *mut c_char,
+        release: unsafe extern "C" fn(*mut c_char),
+    ) -> Value {
+        let body = serde_json::to_vec(&command).unwrap();
+        let pointer = unsafe { request(handle, body.as_ptr(), body.len()) };
+        assert!(!pointer.is_null());
+        let answer: Value =
+            serde_json::from_slice(unsafe { CStr::from_ptr(pointer) }.to_bytes()).unwrap();
+        unsafe { release(pointer) };
+        assert_eq!(answer["version"], 1);
+        answer
+    }
+
+    fn account(handle: u64, command: Value) -> Value {
+        call(
+            handle,
+            command,
+            iskra_x_account_request,
+            iskra_x_account_free,
+        )
+    }
+
+    fn group(handle: u64, command: Value) -> Value {
+        call(
+            handle,
+            command,
+            iskra_x_group_workspace_request,
+            iskra_x_group_workspace_free,
+        )
+    }
+
+    fn register(handle: u64, name: &str) -> String {
+        let password = "workspace fixture verified account password";
+        let export = account(
+            handle,
+            json!({
+                "command":"register", "name":name, "device":"Workspace test device", "password":password,
+            }),
+        );
+        let file = export["data"]["file"].as_str().unwrap();
+        let key = export["data"]["recovery_key"].as_str().unwrap();
+        let confirmed = account(
+            handle,
+            json!({
+                "command":"confirm_export", "file":file, "password":password, "recovery_key":key,
+            }),
+        );
+        confirmed["data"]["selected"].as_str().unwrap().to_owned()
+    }
+
+    fn test_tls() -> (String, Arc<ServerConfig>, TcpListener, SocketAddr) {
+        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let encoded = STANDARD.encode(certificate.cert.der());
+        let config =
+            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![certificate.cert.der().clone()],
+                    PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()).into(),
+                )
+                .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        (encoded, Arc::new(config), listener, address)
+    }
+
+    fn serve_route() -> (Value, std::thread::JoinHandle<()>) {
+        let (encoded, config, listener, address) = test_tls();
+        let fixture = std::thread::spawn(move || {
+            let accept = || {
+                let (socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let tls = StreamOwned::new(ServerConnection::new(config.clone()).unwrap(), socket);
+                tungstenite::accept(tls).unwrap()
+            };
+            {
+                let mut socket = accept();
+                let request: Value =
+                    serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
+                assert_eq!(request[0], "EVENT");
+                let event: Event = serde_json::from_value(request[1].clone()).unwrap();
+                assert_eq!(
+                    event.kind,
+                    crate::native_delivery::PROVISIONAL_GROUP_APPLICATION_KIND
+                );
+                event.verify().unwrap();
+                socket
+                    .send(tungstenite::Message::Text(
+                        json!(["OK", event.id, true, ""]).to_string().into(),
+                    ))
+                    .unwrap();
+            }
+            {
+                let mut socket = accept();
+                let request: Value =
+                    serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
+                assert_eq!(request[0], "REQ");
+                assert_eq!(request[2]["#g"].as_array().unwrap().len(), 1);
+                socket
+                    .send(tungstenite::Message::Text(
+                        json!(["EOSE", request[1]]).to_string().into(),
+                    ))
+                    .unwrap();
+            }
+        });
+        (
+            json!({"relay": format!("wss://localhost:{}/", address.port()), "address": address.to_string(), "ca_der":encoded}),
+            fixture,
+        )
+    }
+
+    fn relay_with_history(rounds: usize) -> (Value, std::thread::JoinHandle<()>) {
+        let (cert, config, listener, address) = test_tls();
+        let thread = std::thread::spawn(move || {
+            let mut events = Vec::<Event>::new();
+            for _ in 0..rounds {
+                let (socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let tls = StreamOwned::new(ServerConnection::new(config.clone()).unwrap(), socket);
+                let mut ws = tungstenite::accept(tls).unwrap();
+                let request: Value =
+                    serde_json::from_str(&ws.read().unwrap().into_text().unwrap()).unwrap();
+                let mut send = |frame: Value| {
+                    ws.send(tungstenite::Message::Text(frame.to_string().into()))
+                        .unwrap();
+                };
+                match request[0].as_str().unwrap() {
+                    "EVENT" => {
+                        let event: Event = serde_json::from_value(request[1].clone()).unwrap();
+                        event.verify().unwrap();
+                        send(json!(["OK", event.id, true, ""]));
+                        if (1_000..10_000).contains(&event.kind.as_u16()) {
+                            events.push(event);
+                        }
+                    }
+                    "REQ" => {
+                        let filter = request[2].as_object().unwrap();
+                        for event in &events {
+                            let expected =
+                                filter["kinds"].as_array().unwrap().iter().any(|kind| {
+                                    kind.as_u64() == Some(u64::from(event.kind.as_u16()))
+                                });
+                            let mailbox = event.tags.iter().any(|tag| {
+                                matches!(tag.as_slice(), [name, content, ..] if filter.get(&format!("#{}", name)).and_then(Value::as_array).is_some_and(|tags| tags.iter().any(|value| value.as_str() == Some(content))))
+                            });
+                            if expected && mailbox {
+                                send(json!(["EVENT", request[1], event]));
+                            }
+                        }
+                        send(json!(["EOSE", request[1]]));
+                    }
+                    other => panic!("unexpected relay command {other}"),
+                }
+            }
+        });
+        (
+            json!({"relay":format!("wss://localhost:{}/", address.port()),"address":address.to_string(),"ca_der":cert}),
+            thread,
+        )
+    }
+
+    fn witness_api(
+        dir: &Path,
+        accounts: &[u64],
+        rounds: usize,
+    ) -> (Vec<String>, std::thread::JoinHandle<()>) {
+        let (cert, config, listener, address) = test_tls();
+        let mut witness =
+            crate::witness_store::WitnessStore::open(&dir.join("witness.sqlite3"), &[89; 32])
+                .unwrap();
+        let descriptors = accounts.iter().map(|handle| {
+            let data = account(*handle, json!({"command":"export_ledger"}));
+            let ledger: iskra_x_core::accounts::registry::Ledger = serde_json::from_value(data["data"]["ledger"].clone()).unwrap();
+            let pin = witness.provision_live(ledger.state().unwrap().checkpoint.account).unwrap();
+            witness.advance_live(&ledger).unwrap();
+            json!({"origin": format!("https://localhost:{}/", address.port()), "address":address.to_string(), "ca_der":cert, "key":pin.public_key()}).to_string()
+        }).collect();
+        let thread = std::thread::spawn(move || {
+            use std::io::Read;
+            for _ in 0..rounds {
+                let (socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut tls =
+                    StreamOwned::new(ServerConnection::new(config.clone()).unwrap(), socket);
+                let response = {
+                    let mut reader = BufReader::new(&mut tls);
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    assert_eq!(line.trim(), "POST /iskra-x/live-head HTTP/1.1");
+                    let mut length: Option<usize> = None;
+                    loop {
+                        line.clear();
+                        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                        if line.trim().is_empty() {
+                            break;
+                        }
+                        if let Some(value) = line.strip_prefix("Content-Length:") {
+                            length = Some(value.trim().parse().unwrap());
+                        }
+                    }
+                    let mut bytes = vec![0; length.unwrap()];
+                    reader.read_exact(&mut bytes).unwrap();
+                    let proof = witness
+                        .answer_live(serde_json::from_slice(&bytes).unwrap())
+                        .unwrap();
+                    serde_json::to_vec(&proof).unwrap()
+                };
+                write!(
+                    tls,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    response.len()
+                )
+                .unwrap();
+                tls.write_all(&response).unwrap();
+                tls.conn.send_close_notify();
+                tls.flush().unwrap();
+            }
+        });
+        (descriptors, thread)
+    }
+
+    #[test]
+    fn selected_workspaces_exchange_invite_and_native_text_through_the_c_api() {
+        let _fixture = ACCOUNT_FIXTURES.lock().unwrap();
+        let directory = tempdir().unwrap();
+        let make_account = |name, key: u8| {
+            let path = CString::new(
+                directory
+                    .path()
+                    .join(format!("{name}-account.sqlite3"))
+                    .to_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            let account = unsafe { iskra_x_account_open(path.as_ptr(), [key; 32].as_ptr()) };
+            let root = register(account, name);
+            (account, root)
+        };
+        let (owner, owner_root) = make_account("Owner", 90);
+        let (guest, guest_root) = make_account("Guest", 91);
+        let make_workspace = |handle, name, key: u8| {
+            let path = CString::new(
+                directory
+                    .path()
+                    .join(format!("{name}-groups.sqlite3"))
+                    .to_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            let workspace =
+                unsafe { iskra_x_group_workspace_open(handle, path.as_ptr(), [key; 32].as_ptr()) };
+            assert_ne!(workspace, 0);
+            workspace
+        };
+        let owner_workspace = make_workspace(owner, "Owner", 92);
+        let guest_workspace = make_workspace(guest, "Guest", 93);
+        let (relay, relay_task) = relay_with_history(18);
+        let (witnesses, witness_task) = witness_api(directory.path(), &[owner, guest], 8);
+        for workspace in [owner_workspace, guest_workspace] {
+            assert!(
+                group(workspace, json!({"command":"set_route","route":relay}))["error"].is_null()
+            );
+        }
+        let created = group(
+            owner_workspace,
+            json!({"command":"create","name":"Real WSS invitation"}),
+        );
+        let room = created["data"]["room"]["id"].as_str().unwrap();
+        let advertised = group(
+            owner_workspace,
+            json!({"command":"describe_group","room":room,"witness":witnesses[0]}),
+        );
+        let prepared = group(
+            guest_workspace,
+            json!({"command":"prepare_invite","witness":witnesses[1]}),
+        );
+        assert!(advertised["error"].is_null(), "{advertised}");
+        assert!(prepared["error"].is_null(), "{prepared}");
+        let invite = &prepared["data"]["invite"];
+        let id = invite["id"].as_str().unwrap();
+        assert_eq!(
+            group(guest_workspace, json!({"command":"delivery_settings"}))["data"]["invite"],
+            *invite
+        );
+        for (workspace, public) in [
+            (guest_workspace, &advertised["data"]["contact_card"]),
+            (owner_workspace, invite),
+        ] {
+            let preview = group(
+                workspace,
+                json!({"command":"preview_contact","descriptor":public["descriptor"]}),
+            );
+            assert_eq!(
+                preview["data"]["contact"]["fingerprint"],
+                public["fingerprint"]
+            );
+            let bogus = group(
+                workspace,
+                json!({"command":"trust_contact","descriptor":public["descriptor"],"expected_fingerprint":hex::encode([0;32])}),
+            );
+            assert_eq!(bogus["error"], "policy");
+            let trusted = group(
+                workspace,
+                json!({"command":"trust_contact","descriptor":public["descriptor"],"expected_fingerprint":public["fingerprint"]}),
+            );
+            assert!(trusted["error"].is_null(), "{trusted}");
+        }
+        let sent = group(
+            owner_workspace,
+            json!({"command":"invite_contact","room":room,"account":guest_root}),
+        );
+        assert_eq!(sent["data"]["sync"]["published"], 1, "{sent}");
+        iskra_x_group_workspace_close(guest_workspace);
+        let guest_workspace = make_workspace(guest, "Guest", 93);
+        let incoming = group(
+            guest_workspace,
+            json!({"command":"receive_invites","id":id}),
+        );
+        let row = &incoming["data"]["invites"][0];
+        assert_eq!(row["account"], owner_root, "{incoming}");
+        assert_eq!(row["room"], room);
+        let event = row["id"].as_str().unwrap();
+        let accepted = group(
+            guest_workspace,
+            json!({"command":"accept_invite","id":id,"event_id":event,"name":"Accepted through actual WSS"}),
+        );
+        assert_eq!(accepted["data"]["room"]["id"], room, "{accepted}");
+        assert!(
+            group(guest_workspace, json!({"command":"delivery_settings"}))["data"]["invite"]
+                .is_null()
+        );
+        let text = "Delivered after verified group admission";
+        let queued = group(
+            owner_workspace,
+            json!({"command":"send","room":room,"nonce":hex::encode([94;32]),"text":text}),
+        );
+        assert_eq!(queued["data"]["messages"][0]["status"], "queued");
+        let published = group(owner_workspace, json!({"command":"sync","room":room}));
+        assert_eq!(published["data"]["sync"]["published"], 1, "{published}");
+        let received = group(guest_workspace, json!({"command":"sync","room":room}));
+        assert_eq!(received["data"]["sync"]["received"], 1, "{received}");
+        assert_eq!(received["data"]["messages"][0]["text"], text);
+        let text_id = received["data"]["messages"][0]["id"].as_str().unwrap();
+        let non_author = group(
+            guest_workspace,
+            json!({"command":"change_message","room":room,
+            "nonce":hex::encode([95;32]),"event_id":text_id,"change":{"kind":"edit","text":"Wrong author"}}),
+        );
+        assert_eq!(non_author["error"], "policy");
+        let reaction = group(
+            guest_workspace,
+            json!({"command":"change_message","room":room,
+            "nonce":hex::encode([96;32]),"event_id":text_id,"change":{"kind":"reaction","emoji":"👍🏽","present":true}}),
+        );
+        assert_eq!(
+            reaction["data"]["messages"][0]["reactions"][0]["emoji"],
+            "👍🏽"
+        );
+        let reaction_sent = group(guest_workspace, json!({"command":"sync","room":room}));
+        assert_eq!(
+            reaction_sent["data"]["sync"]["published"], 1,
+            "{reaction_sent}"
+        );
+        let owner_view = group(owner_workspace, json!({"command":"sync","room":room}));
+        assert_eq!(
+            owner_view["data"]["messages"][0]["reactions"][0]["count"], 1,
+            "{owner_view}"
+        );
+        let edit = group(
+            owner_workspace,
+            json!({"command":"change_message","room":room,
+            "nonce":hex::encode([97;32]),"event_id":text_id,"change":{"kind":"edit","text":"Edited before removal"}}),
+        );
+        assert_eq!(edit["data"]["messages"][0]["edited"], true, "{edit}");
+        let delete = group(
+            owner_workspace,
+            json!({"command":"change_message","room":room,
+            "nonce":hex::encode([98;32]),"event_id":text_id,"change":{"kind":"delete"}}),
+        );
+        assert_eq!(delete["data"]["messages"][0]["deleted"], true, "{delete}");
+        let changed = group(owner_workspace, json!({"command":"sync","room":room}));
+        assert_eq!(changed["data"]["sync"]["published"], 2, "{changed}");
+        let guest_view = group(guest_workspace, json!({"command":"sync","room":room}));
+        assert_eq!(guest_view["data"]["sync"]["received"], 2, "{guest_view}");
+        assert_eq!(
+            guest_view["data"]["messages"][0]["deleted"], true,
+            "{guest_view}"
+        );
+        assert!(guest_view["data"]["messages"][0]["text"].is_null());
+        relay_task.join().unwrap();
+        witness_task.join().unwrap();
+        for workspace in [owner_workspace, guest_workspace] {
+            iskra_x_group_workspace_close(workspace);
+        }
+        for account in [owner, guest] {
+            iskra_x_account_close(account);
+        }
+    }
+
+    #[test]
+    fn selected_workspace_remembers_the_route_and_updates_delivery_after_exact_ack() {
+        let _fixture = ACCOUNT_FIXTURES.lock().unwrap();
+        let directory = tempdir().unwrap();
+        let accounts_file =
+            CString::new(directory.path().join("account.sqlite3").to_str().unwrap()).unwrap();
+        let groups_file =
+            CString::new(directory.path().join("groups.sqlite3").to_str().unwrap()).unwrap();
+        let accounts = unsafe { iskra_x_account_open(accounts_file.as_ptr(), [79; 32].as_ptr()) };
+        register(accounts, "WSS workspace");
+        let open_group = || unsafe {
+            iskra_x_group_workspace_open(accounts, groups_file.as_ptr(), [80; 32].as_ptr())
+        };
+        let workspace = open_group();
+        assert_ne!(workspace, 0);
+        let room = group(
+            workspace,
+            json!({"command":"create","name":"WSS test room"}),
+        )["data"]["room"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (route, fixture) = serve_route();
+        let unavailable = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = unavailable.local_addr().unwrap();
+        drop(unavailable);
+        let primary = json!({"relay":format!("wss://localhost:{}/", address.port()),"address":address.to_string(),"ca_der":route["ca_der"]});
+        assert!(
+            group(
+                workspace,
+                json!({"command":"set_route","slot":1,"route":primary})
+            )["error"]
+                .is_null()
+        );
+        let saved = group(
+            workspace,
+            json!({"command":"set_route","slot":2,"route":route}),
+        );
+        assert_eq!(saved["data"]["route"]["relay"], primary["relay"]);
+        assert_eq!(saved["data"]["routes"][1]["relay"], route["relay"]);
+        assert!(saved["data"]["route"]["ca_der"].is_null());
+        let sent = group(
+            workspace,
+            json!({"command":"send","room":room,"nonce":hex::encode([81;32]),"text":"Queued native TLS message"}),
+        );
+        assert_eq!(sent["data"]["messages"][0]["status"], "queued");
+        iskra_x_group_workspace_close(workspace);
+        let workspace = open_group();
+        assert_eq!(
+            group(workspace, json!({"command":"delivery_settings"})),
+            saved
+        );
+        let synced = group(workspace, json!({"command":"sync","room":room}));
+        assert_eq!(
+            synced["data"]["sync"],
+            json!({"published":1,"received":0,"queued":0,"status":"synchronized"})
+        );
+        assert_eq!(synced["data"]["messages"][0]["status"], "sent");
+        let removed = group(workspace, json!({"command":"remove_route","slot":1}));
+        assert_eq!(removed["data"]["route"]["relay"], route["relay"]);
+        assert!(
+            group(workspace, json!({"command":"remove_route","slot":2}))["data"]["route"].is_null()
+        );
+        fixture.join().unwrap();
+        iskra_x_group_workspace_close(workspace);
+        iskra_x_account_close(accounts);
+    }
+
+    #[test]
+    fn closing_a_workspace_does_not_wait_for_a_blocked_relay() {
+        let _fixture = ACCOUNT_FIXTURES.lock().unwrap();
+        let directory = tempdir().unwrap();
+        let account_file =
+            CString::new(directory.path().join("account.sqlite3").to_str().unwrap()).unwrap();
+        let groups_file =
+            CString::new(directory.path().join("groups.sqlite3").to_str().unwrap()).unwrap();
+        let account = unsafe { iskra_x_account_open(account_file.as_ptr(), [88; 32].as_ptr()) };
+        register(account, "Cancellation workspace");
+        let open = || unsafe {
+            iskra_x_group_workspace_open(account, groups_file.as_ptr(), [89; 32].as_ptr())
+        };
+        let workspace = open();
+        assert_ne!(workspace, 0);
+        let created = group(
+            workspace,
+            json!({"command":"create","name":"Waiting for a relay"}),
+        );
+        let room = created["data"]["room"]["id"].as_str().unwrap().to_owned();
+        let (cert, config, listener, address) = test_tls();
+        let route = json!({"relay":format!("wss://localhost:{}/", address.port()),"address":address.to_string(),"ca_der":cert});
+        assert!(group(workspace, json!({"command":"set_route","route":route}))["error"].is_null());
+        let queued = group(
+            workspace,
+            json!({"command":"send","room":room,"nonce":hex::encode([90;32]),"text":"Keep this queued"}),
+        );
+        assert_eq!(queued["data"]["messages"][0]["status"], "queued");
+        let (saw_event, received) = std::sync::mpsc::channel();
+        let (release, reply) = std::sync::mpsc::channel();
+        let fixture = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut socket = tungstenite::accept(StreamOwned::new(
+                ServerConnection::new(config).unwrap(),
+                socket,
+            ))
+            .unwrap();
+            let request: Value =
+                serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
+            assert_eq!(request[0], "EVENT");
+            let event: Event = serde_json::from_value(request[1].clone()).unwrap();
+            saw_event.send(()).unwrap();
+            reply.recv_timeout(Duration::from_secs(3)).unwrap();
+            let _ = socket.send(tungstenite::Message::Text(
+                json!(["OK", event.id, true, ""]).to_string().into(),
+            ));
+        });
+        let sync_room = room.clone();
+        let pending = std::thread::spawn(move || {
+            group(workspace, json!({"command":"sync","room":sync_room}))
+        });
+        received.recv_timeout(Duration::from_secs(30)).unwrap();
+        let (finished, closed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            iskra_x_group_workspace_close(workspace);
+            finished.send(()).unwrap();
+        });
+        let close_result = closed.recv_timeout(Duration::from_secs(1));
+        release.send(()).unwrap();
+        assert!(close_result.is_ok());
+        assert_eq!(pending.join().unwrap()["error"], "cancelled");
+        fixture.join().unwrap();
+        let reopened = open();
+        let messages = group(reopened, json!({"command":"timeline","room":room}));
+        assert_eq!(messages["data"]["messages"][0]["status"], "queued");
+        iskra_x_group_workspace_close(reopened);
+        iskra_x_account_close(account);
+    }
+
+    #[test]
+    fn upgrading_v10_keeps_the_queued_message_and_changes_only_its_outer_carrier() {
+        let _fixture = ACCOUNT_FIXTURES.lock().unwrap();
+        use crate::native_delivery::{
+            LEGACY_GROUP_APPLICATION_KIND, PROVISIONAL_GROUP_APPLICATION_KIND,
+            update_regular_carrier,
+        };
+        use iskra_x_core::messages::{ActorId, Projection, RelayEventId};
+        use rusqlite::params;
+
+        let directory = tempdir().unwrap();
+        let account_file =
+            CString::new(directory.path().join("account.sqlite3").to_str().unwrap()).unwrap();
+        let group_path = directory.path().join("groups.sqlite3");
+        let group_file = CString::new(group_path.to_str().unwrap()).unwrap();
+        let account = unsafe { iskra_x_account_open(account_file.as_ptr(), [99; 32].as_ptr()) };
+        let root = register(account, "Migrating native carrier");
+        let group_key = [100; 32];
+        let open = || unsafe {
+            iskra_x_group_workspace_open(account, group_file.as_ptr(), group_key.as_ptr())
+        };
+        let workspace = open();
+        let created = group(
+            workspace,
+            json!({"command":"create","name":"Existing v10 group"}),
+        );
+        let room = created["data"]["room"]["id"].as_str().unwrap();
+        let queued = group(
+            workspace,
+            json!({"command":"send","room":room,"nonce":hex::encode([101;32]),"text":"Keep this queued"}),
+        );
+        assert_eq!(queued["data"]["messages"][0]["status"], "queued");
+        iskra_x_group_workspace_close(workspace);
+        let room_id = ConversationId(id(room).unwrap());
+        let old = {
+            let mut store = Store::open(&group_path, &group_key, SystemClock).unwrap();
+            let groups = store.native_groups();
+            let db = groups.db;
+            let wire: Vec<u8> = db
+                .query_row("SELECT event FROM native_group_app_outbox", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            let regular: Event = serde_json::from_slice(&wire).unwrap();
+            let old = update_regular_carrier(
+                &regular,
+                PROVISIONAL_GROUP_APPLICATION_KIND,
+                LEGACY_GROUP_APPLICATION_KIND,
+            )
+            .unwrap()
+            .unwrap();
+            db.execute(
+                "UPDATE native_group_app_outbox SET event=?1,relay_event=?2",
+                params![
+                    serde_json::to_vec(&old).unwrap(),
+                    old.id.to_bytes().as_slice()
+                ],
+            )
+            .unwrap();
+            let view: Vec<u8> = db
+                .query_row("SELECT state FROM native_group_projection", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            let mut projection =
+                Projection::restore(room_id, ActorId(id(&root).unwrap()), &view).unwrap();
+            let message = id(queued["data"]["messages"][0]["id"].as_str().unwrap()).unwrap();
+            let target = projection.known_message(EventId(message)).unwrap();
+            assert!(projection.replace_queued_carrier(
+                target,
+                RelayEventId(regular.id.to_bytes()),
+                RelayEventId(old.id.to_bytes())
+            ));
+            let updated = projection.snapshot().unwrap();
+            db.execute(
+                "UPDATE native_group_projection SET state=?1",
+                [updated.as_slice()],
+            )
+            .unwrap();
+            network::drop_schema(db).unwrap();
+            crate::native_groups::organization_sync_store::drop_transport_for_migration_test(db)
+                .unwrap();
+            crate::group_workspace::drop_control_for_migration_test(db).unwrap();
+            db.pragma_update(None, "user_version", 10).unwrap();
+            old
+        };
+        {
+            let mut store = Store::open(&group_path, &group_key, SystemClock).unwrap();
+            let groups = store.native_groups();
+            let wire: Vec<u8> = groups
+                .db
+                .query_row("SELECT event FROM native_group_app_outbox", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            let migrated: Event = serde_json::from_slice(&wire).unwrap();
+            assert_eq!(migrated.kind, PROVISIONAL_GROUP_APPLICATION_KIND);
+            assert_ne!(migrated.id, old.id);
+            assert_eq!(migrated.content, old.content);
+            assert_eq!(migrated.tags, old.tags);
+            migrated.verify().unwrap();
+        }
+        let reopened = open();
+        let timeline = group(reopened, json!({"command":"timeline","room":room}));
+        assert_eq!(timeline["data"]["messages"], queued["data"]["messages"]);
+        let (route, fixture) = serve_route();
+        assert!(group(reopened, json!({"command":"set_route","route":route}))["error"].is_null());
+        let updated = group(reopened, json!({"command":"sync","room":room}));
+        assert_eq!(
+            updated["data"]["messages"][0]["status"], "sent",
+            "{updated}"
+        );
+        fixture.join().unwrap();
+        iskra_x_group_workspace_close(reopened);
+        iskra_x_account_close(account);
+    }
+
+    #[test]
+    fn account_bound_drafts_reopen_and_settings_room_stays_separate() {
+        let _fixture = ACCOUNT_FIXTURES.lock().unwrap();
+        let directory = tempdir().unwrap();
+        let accounts_file =
+            CString::new(directory.path().join("account.sqlite3").to_str().unwrap()).unwrap();
+        let groups_file =
+            CString::new(directory.path().join("groups.sqlite3").to_str().unwrap()).unwrap();
+        let account = unsafe { iskra_x_account_open(accounts_file.as_ptr(), [102; 32].as_ptr()) };
+        register(account, "Settings workspace");
+        let open = || unsafe {
+            iskra_x_group_workspace_open(account, groups_file.as_ptr(), [103; 32].as_ptr())
+        };
+        let workspace = open();
+        let chat = group(workspace, json!({"command":"create","name":"Real chat"}));
+        let chat = chat["data"]["room"]["id"].as_str().unwrap();
+        let settings = group(
+            workspace,
+            json!({"command":"create","name":"Sync my settings"}),
+        );
+        let settings = settings["data"]["room"]["id"].as_str().unwrap();
+        let local = group(
+            workspace,
+            json!({"command":"set_draft","room":chat,"nonce":hex::encode([104;32]),"text":"Local draft"}),
+        );
+        assert_eq!(local["data"], json!({"shared":false,"draft":"Local draft"}));
+        let enabled = group(
+            workspace,
+            json!({"command":"enable_settings_sync","room":settings}),
+        );
+        assert_eq!(enabled["data"]["settings_room"], settings, "{enabled}");
+        let rooms = group(workspace, json!({"command":"list"}));
+        assert_eq!(rooms["data"]["rooms"].as_array().unwrap().len(), 1);
+        assert_eq!(rooms["data"]["rooms"][0]["id"], chat);
+        let blocked = group(
+            workspace,
+            json!({"command":"send","room":settings,"nonce":hex::encode([105;32]),"text":"Do not mix with settings"}),
+        );
+        assert_eq!(blocked["error"], "policy");
+        let staged = group(
+            workspace,
+            json!({"command":"set_draft","room":chat,"nonce":hex::encode([106;32]),"text":"Shared draft"}),
+        );
+        assert_eq!(
+            staged["data"],
+            json!({"shared":true,"draft":"Shared draft"})
+        );
+        iskra_x_group_workspace_close(workspace);
+        let reopened = open();
+        assert_eq!(
+            group(reopened, json!({"command":"get_draft","room":chat})),
+            staged
+        );
+        let exchanged = group(reopened, json!({"command":"sync_settings"}));
+        assert_eq!(
+            exchanged["data"]["settings_sync"]["status"],
+            "route_required"
+        );
+        let removed = group(
+            reopened,
+            json!({"command":"set_draft","room":chat,"nonce":hex::encode([107;32]),"text":null}),
+        );
+        assert_eq!(removed["data"], json!({"shared":true,"draft":null}));
+        assert_eq!(
+            group(reopened, json!({"command":"get_draft","room":chat})),
+            removed
+        );
+        iskra_x_group_workspace_close(reopened);
+        iskra_x_account_close(account);
+    }
+
+    #[test]
+    fn real_group_workspace_is_bound_to_the_selected_account_and_reopens() {
+        let _fixture = ACCOUNT_FIXTURES.lock().unwrap();
+        let directory = tempdir().unwrap();
+        let accounts_file =
+            CString::new(directory.path().join("account.sqlite3").to_str().unwrap()).unwrap();
+        let groups_file =
+            CString::new(directory.path().join("groups.sqlite3").to_str().unwrap()).unwrap();
+        let account_key = [72; 32];
+        let group_key = [73; 32];
+        let accounts =
+            unsafe { iskra_x_account_open(accounts_file.as_ptr(), account_key.as_ptr()) };
+        assert_ne!(accounts, 0);
+        let open_group = |account| unsafe {
+            iskra_x_group_workspace_open(account, groups_file.as_ptr(), group_key.as_ptr())
+        };
+        assert_eq!(open_group(accounts), 0);
+        let first = register(accounts, "First real group account");
+        let workspace = open_group(accounts);
+        assert_ne!(workspace, 0);
+        let list = json!({"command":"list"});
+        let initial = group(workspace, list.clone());
+        assert_eq!(
+            initial["data"]["capabilities"],
+            json!([
+                "native_groups",
+                "group_delivery",
+                "group_contacts",
+                "group_invites",
+                "group_message_actions",
+                "group_relay_pool",
+                "group_shared_drafts",
+                "group_membership_controls"
+            ])
+        );
+        assert_eq!(initial["data"]["rooms"], json!([]));
+        let created = group(
+            workspace,
+            json!({"command": "create", "name":"Рабочая группа"}),
+        );
+        let room = created["data"]["room"]["id"].as_str().unwrap();
+        assert_eq!(created["data"]["room"]["name"], "Рабочая группа");
+        assert_eq!(created["data"]["room"]["member_count"], 1);
+        assert_eq!(created["data"]["room"]["status"], "active");
+        assert_eq!(created["data"]["room"]["epoch"], 0);
+        let timeline = json!({"command":"timeline", "room":room});
+        assert_eq!(
+            group(workspace, timeline.clone())["data"]["messages"],
+            json!([])
+        );
+        let nonce = hex::encode([74; 32]);
+        let send =
+            json!({"command":"send", "room":room, "nonce":nonce, "text":"Сообщение без сети"});
+        let sent = group(workspace, send.clone());
+        let first_line = &sent["data"]["messages"][0];
+        assert_eq!(first_line["text"], "Сообщение без сети");
+        assert_eq!(first_line["status"], "queued");
+        assert_eq!(first_line["sender_id"], first);
+        assert_eq!(first_line["sender_name"], "First real group account");
+        assert!(first_line["timestamp_ms"].as_i64().unwrap() > 0);
+        let offline = group(workspace, json!({"command":"sync", "room":room}));
+        assert_eq!(offline["data"]["sync"]["status"], "route_required");
+        assert_eq!(offline["data"]["sync"]["queued"], 1);
+        assert_eq!(
+            group(
+                workspace,
+                json!({"command":"set_route","route":{"relay":"ws://unselected.invalid:443/","address":"127.0.0.1:443","ca_der":"bad"}})
+            )["error"],
+            "invalid_request",
+        );
+        assert_eq!(
+            group(
+                workspace,
+                json!({"command":"send", "room":room, "nonce":nonce, "text":"Other"})
+            )["error"],
+            "operation_conflict"
+        );
+        assert_eq!(group(workspace, send.clone()), sent);
+        assert_eq!(
+            group(
+                workspace,
+                json!({"command":"send", "room":room, "nonce":nonce, "text":"Other", "sender":first})
+            )["error"],
+            "invalid_request"
+        );
+
+        iskra_x_group_workspace_close(workspace);
+        let workspace = open_group(accounts);
+        assert_ne!(workspace, 0);
+        assert_eq!(group(workspace, timeline.clone()), sent);
+        let replied = group(
+            workspace,
+            json!({"command":"send","room":room,"nonce":hex::encode([75;32]),
+            "text":"Ответ", "reply_to":first_line["id"]}),
+        );
+        assert_eq!(replied["data"]["messages"][1]["reply_to"], first_line["id"]);
+        assert_eq!(group(workspace, send)["data"]["messages"][0], *first_line);
+
+        let second = register(accounts, "Second real group account");
+        assert_ne!(first, second);
+        assert_eq!(group(workspace, list.clone())["error"], "policy");
+        iskra_x_group_workspace_close(workspace);
+        assert_eq!(open_group(accounts), 0);
+        let selected = account(accounts, json!({"command":"select", "id":first}));
+        assert_eq!(selected["data"]["selected"], first);
+        let workspace = open_group(accounts);
+        assert_ne!(workspace, 0);
+        assert_eq!(group(workspace, timeline), replied);
+        iskra_x_account_close(accounts);
+        assert_eq!(group(workspace, list)["error"], "no_account");
+        iskra_x_group_workspace_close(workspace);
+
+        let recovery =
+            unsafe { iskra_x_account_open_recovery(accounts_file.as_ptr(), account_key.as_ptr()) };
+        assert_ne!(recovery, 0);
+        assert_eq!(open_group(recovery), 0);
+        iskra_x_account_close(recovery);
+    }
+}

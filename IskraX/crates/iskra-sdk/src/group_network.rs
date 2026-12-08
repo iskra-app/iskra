@@ -1,0 +1,939 @@
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use iskra_x_core::{
+    accounts::{
+        HybridPublic, delivery::Advertisement, digest, live_head::WitnessPin,
+        native_leaf::LeafAttestation,
+    },
+    messages::EventId,
+    native_mls::group::{MemberIdentity, TransitionIntent},
+};
+use nostr::prelude::Timestamp;
+use rustls::{RootCertStore, pki_types::CertificateDer};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::{PinnedRelayPool, RelayFailure, native_groups::ControlOutcome};
+
+const SYNC_DEADLINE: Duration = Duration::from_secs(12);
+
+#[path = "group_settings.rs"]
+pub(crate) mod settings;
+
+pub(crate) fn migrate(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS native_group_network (
+            slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 1 AND 4), route BLOB NOT NULL
+         ) STRICT;
+         CREATE TABLE IF NOT EXISTS native_group_contact_cards (
+            account BLOB NOT NULL CHECK(length(account)=32),
+            device BLOB NOT NULL CHECK(length(device)=32),
+            card TEXT NOT NULL,
+            PRIMARY KEY(account,device)
+         ) STRICT;
+         CREATE TABLE IF NOT EXISTS native_group_public_invite (
+            slot INTEGER PRIMARY KEY CHECK(slot=1), handle BLOB NOT NULL CHECK(length(handle)=32),
+            descriptor TEXT NOT NULL, expires INTEGER NOT NULL
+         ) STRICT;
+         CREATE TABLE IF NOT EXISTS native_group_drafts (
+            room BLOB PRIMARY KEY REFERENCES native_group_workspace_rooms(room),
+            draft TEXT NOT NULL
+         ) STRICT;",
+    )?;
+    Ok(())
+}
+
+pub(crate) fn widen_v11_routes(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE native_group_network_v12 (
+            slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 1 AND 4), route BLOB NOT NULL
+         ) STRICT;
+         INSERT INTO native_group_network_v12 SELECT slot,route FROM native_group_network;
+         DROP TABLE native_group_network;
+         ALTER TABLE native_group_network_v12 RENAME TO native_group_network;",
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn drop_schema(db: &Connection) -> Result<()> {
+    db.execute_batch("DROP TABLE native_group_drafts; DROP TABLE native_group_public_invite; DROP TABLE native_group_contact_cards; DROP TABLE native_group_network;")?;
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RouteInput {
+    relay: String,
+    address: String,
+    ca_der: String,
+}
+
+fn tls(endpoint: &str, address: &str, certificate: &str) -> Result<(PinnedTls, Digest)> {
+    if endpoint.len() > 1024 || address.len() > 64 || certificate.len() > 16 * 1024 {
+        return Err(SdkError::InvalidRequest);
+    }
+    let address: SocketAddr = address.parse().map_err(|_| SdkError::InvalidRequest)?;
+    if address.port() == 0 || address.ip().is_unspecified() || address.ip().is_multicast() {
+        return Err(SdkError::InvalidRequest);
+    }
+    let der = STANDARD
+        .decode(certificate)
+        .map_err(|_| SdkError::InvalidRequest)?;
+    let fingerprint = digest(&der);
+    let mut anchors = RootCertStore::empty();
+    anchors
+        .add(CertificateDer::from(der))
+        .map_err(|_| SdkError::InvalidRequest)?;
+    let relay =
+        PinnedTls::resolved(address, endpoint, anchors).map_err(|_| SdkError::InvalidRequest)?;
+    Ok((relay, fingerprint))
+}
+
+impl RouteInput {
+    fn connector(&self) -> Result<(PinnedTls, Digest)> {
+        tls(&self.relay, &self.address, &self.ca_der)
+    }
+
+    fn summary(&self, slot: u8) -> Result<Value> {
+        let (_, fingerprint) = self.connector()?;
+        Ok(
+            json!({"slot": slot, "relay": self.relay, "address": self.address, "tls_fingerprint": hex::encode(fingerprint)}),
+        )
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct WitnessRoute {
+    origin: String,
+    address: String,
+    ca_der: String,
+    key: HybridPublic,
+}
+
+impl WitnessRoute {
+    fn connector(&self) -> Result<(PinnedTls, Digest)> {
+        // PinnedTls binds the origin and socket; the witness uses a fixed HTTPS
+        // path and never takes URLs or redirects from the remote response.
+        let suffix = self
+            .origin
+            .strip_prefix("https://")
+            .ok_or(SdkError::InvalidRequest)?;
+        let authority = suffix.strip_suffix('/').unwrap_or(suffix);
+        if authority.contains('/') {
+            return Err(SdkError::InvalidRequest);
+        }
+        tls(&format!("wss://{authority}/"), &self.address, &self.ca_der)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ContactCard {
+    version: u8,
+    ledger: Ledger,
+    package: String,
+    attestation: LeafAttestation,
+    witness: WitnessRoute,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    advertisement: Option<Advertisement>,
+}
+
+struct CheckedCard {
+    account: Digest,
+    device: Digest,
+    fingerprint: Digest,
+    witness: PinnedTls,
+    pin: WitnessPin,
+    package: Vec<u8>,
+}
+
+impl CheckedCard {
+    fn summary(&self) -> Value {
+        json!({"account": hex::encode(self.account), "device": hex::encode(self.device), "fingerprint": hex::encode(self.fingerprint)})
+    }
+}
+
+impl ContactCard {
+    fn parse(source: &str) -> Result<Self> {
+        if source.len() > 100 * 1024 {
+            return Err(SdkError::InvalidRequest);
+        }
+        serde_json::from_str(source).map_err(|_| SdkError::InvalidRequest)
+    }
+
+    fn validate(&self) -> Result<CheckedCard> {
+        if self.version != 1 || self.package.len() > 32 * 1024 || self.ledger.conflicted() {
+            return Err(SdkError::Policy);
+        }
+        let package = STANDARD
+            .decode(&self.package)
+            .map_err(|_| SdkError::InvalidRequest)?;
+        let checkpoint = self
+            .ledger
+            .state()
+            .map_err(|_| SdkError::Policy)?
+            .checkpoint;
+        let leaf = self
+            .attestation
+            .verify(checkpoint, &package, &self.ledger)
+            .map_err(|_| SdkError::Policy)?;
+        let witness_key = self
+            .witness
+            .key
+            .fingerprint(b"iskra-x-group-contact-witness")
+            .map_err(|_| SdkError::Policy)?;
+        let (witness, tls_fingerprint) = self.witness.connector()?;
+        let binding = serde_json::to_vec(&(
+            "iskra-x/group-contact/v1",
+            checkpoint.account,
+            witness_key,
+            &self.witness.origin,
+            &self.witness.address,
+            tls_fingerprint,
+        ))
+        .map_err(|_| SdkError::Storage)?;
+        Ok(CheckedCard {
+            account: checkpoint.account,
+            device: leaf.device(),
+            fingerprint: digest(&binding),
+            witness,
+            pin: WitnessPin::new(checkpoint.account, self.witness.key.clone())
+                .map_err(|_| SdkError::Policy)?,
+            package,
+        })
+    }
+}
+
+fn load_routes(db: &Connection) -> Result<Vec<(u8, RouteInput)>> {
+    let mut statement = db.prepare("SELECT slot,route FROM native_group_network ORDER BY slot")?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, u8>(0)?, row.get::<_, Vec<u8>>(1)?))
+    })?;
+    rows.map(|row| {
+        let (slot, wire) = row?;
+        let route = serde_json::from_slice(&wire).map_err(|_| SdkError::Storage)?;
+        Ok((slot, route))
+    })
+    .collect()
+}
+
+fn load_relay(db: &Connection) -> Result<Option<PinnedRelayPool>> {
+    let routes = load_routes(db)?
+        .into_iter()
+        .map(|(_, input)| input.connector().map(|(route, _)| route))
+        .collect::<Result<Vec<_>>>()?;
+    if routes.is_empty() {
+        return Ok(None);
+    }
+    PinnedRelayPool::new(routes)
+        .map(Some)
+        .map_err(|_| SdkError::InvalidRequest)
+}
+
+fn load_card(db: &Connection, member: MemberIdentity) -> Result<Option<ContactCard>> {
+    let card = db
+        .query_row(
+            "SELECT card FROM native_group_contact_cards WHERE account=?1 AND device=?2",
+            params![&member.account[..], &member.device[..]],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    card.map(|card| ContactCard::parse(&card)).transpose()
+}
+
+fn contact_for_target(
+    db: &Connection,
+    account: Digest,
+    device: Option<Digest>,
+) -> Result<ContactCard> {
+    if let Some(device) = device {
+        return load_card(db, MemberIdentity { account, device })?.ok_or(SdkError::Policy);
+    }
+    let mut statement = db.prepare(
+        "SELECT card FROM native_group_contact_cards WHERE account=?1 ORDER BY device LIMIT 2",
+    )?;
+    let mut rows = statement.query([&account[..]])?;
+    let card = rows.next()?.ok_or(SdkError::Policy)?.get::<_, String>(0)?;
+    if rows.next()?.is_some() {
+        return Err(SdkError::InvalidRequest);
+    }
+    ContactCard::parse(&card)
+}
+
+fn lease<'a, C: Clock>(
+    store: &mut Store<C>,
+    card: &'a ContactCard,
+    elapsed: &dyn Fn() -> u64,
+    cancelled: &dyn Fn() -> bool,
+) -> std::result::Result<CurrentContact<'a>, WorkspaceError> {
+    let checked = card.validate()?;
+    let pending = store.start_native_contact(checked.account, elapsed())?;
+    let proof = checked
+        .witness
+        .fetch_live_head(pending.request(), cancelled)
+        .map_err(WorkspaceError::Relay)?;
+    if cancelled() {
+        return Err(SdkError::Cancelled.into());
+    }
+    store
+        .finish_native_contact(
+            pending,
+            &card.ledger,
+            &checked.package,
+            &card.attestation,
+            &proof,
+            elapsed(),
+        )
+        .map_err(WorkspaceError::Group)
+}
+
+fn public_invite(db: &Connection) -> Result<Option<Value>> {
+    let public = db
+        .query_row(
+            "SELECT handle,descriptor FROM native_group_public_invite WHERE slot=1 AND expires>?1",
+            [now()? / 1_000],
+            |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    public
+        .map(|(handle, descriptor)| {
+            let checked = ContactCard::parse(&descriptor)?.validate()?;
+            Ok(json!({
+                "id":hex::encode(handle),
+                "descriptor":descriptor,
+                "fingerprint":hex::encode(checked.fingerprint),
+            }))
+        })
+        .transpose()
+}
+
+fn wall_seconds() -> Result<u64> {
+    u64::try_from(now()? / 1_000).map_err(|_| SdkError::Storage)
+}
+
+pub(crate) fn prepare_invite<C: Clock>(
+    account: u64,
+    store: &mut Store<C>,
+    witness: &str,
+) -> std::result::Result<Value, WorkspaceError> {
+    let witness: WitnessRoute =
+        serde_json::from_str(witness).map_err(|_| SdkError::InvalidRequest)?;
+    witness.connector()?;
+    let unix = wall_seconds()?;
+    let expires = unix.checked_add(86_400).ok_or(SdkError::Storage)?;
+    let prepared = prepare_selected_group_invite(
+        account,
+        store,
+        GroupControlTime { monotonic: 0, unix },
+        expires,
+    )?;
+    with_selected_native(account, |identity| -> Result<Value> {
+        let ledger = identity.ledger.clone();
+        let workspace = Workspace::open(store.native_groups(), identity, false)?;
+        let card = ContactCard {
+            version: 1,
+            ledger,
+            package: STANDARD.encode(prepared.package),
+            attestation: prepared.attestation,
+            witness,
+            advertisement: Some(prepared.advertisement),
+        };
+        let checked = card.validate()?;
+        let descriptor = serde_json::to_string(&card).map_err(|_| SdkError::Storage)?;
+        if descriptor.len() > 100 * 1024 {
+            return Err(SdkError::InvalidRequest);
+        }
+        workspace.groups.db.execute(
+            "INSERT INTO native_group_public_invite VALUES(1,?1,?2,?3)
+             ON CONFLICT(slot) DO UPDATE SET handle=excluded.handle,descriptor=excluded.descriptor,expires=excluded.expires",
+            params![prepared.id.as_slice(), descriptor, i64::try_from(expires).map_err(|_| SdkError::Storage)?],
+        )?;
+        Ok(json!({"invite":{"id":hex::encode(prepared.id),"descriptor":descriptor,"fingerprint":hex::encode(checked.fingerprint)}}))
+    })?.map_err(WorkspaceError::Group)
+}
+
+pub(crate) fn describe_group<C: Clock>(
+    account: u64,
+    store: &mut Store<C>,
+    room: ConversationId,
+    witness: &str,
+) -> std::result::Result<Value, WorkspaceError> {
+    let witness: WitnessRoute =
+        serde_json::from_str(witness).map_err(|_| SdkError::InvalidRequest)?;
+    witness.connector()?;
+    let unix = wall_seconds()?;
+    let expires = unix.checked_add(86_400).ok_or(SdkError::Storage)?;
+    let data = describe_selected_group_room_delivery(account, store, room, unix, expires)?;
+    with_selected_native(account, |identity| -> Result<Value> {
+        let ledger = identity.ledger.clone();
+        Workspace::open(store.native_groups(), identity, false)?;
+        let card = ContactCard {
+            version: 1,
+            ledger,
+            package: STANDARD.encode(data.package),
+            attestation: data.attestation,
+            witness,
+            advertisement: Some(data.advertisement),
+        };
+        let checked = card.validate()?;
+        let descriptor = serde_json::to_string(&card).map_err(|_| SdkError::Storage)?;
+        if descriptor.len() > 100 * 1024 {
+            return Err(SdkError::InvalidRequest);
+        }
+        Ok(json!({"contact_card":{"descriptor":descriptor,"fingerprint":hex::encode(checked.fingerprint)}}))
+    })?.map_err(WorkspaceError::Group)
+}
+
+pub(crate) enum ControlRequest {
+    Invite {
+        account: Digest,
+        device: Option<Digest>,
+    },
+    Rekey,
+    Remove(MemberIdentity),
+}
+
+pub(crate) fn apply_control<C: Clock>(
+    account: u64,
+    store: &mut Store<C>,
+    room: ConversationId,
+    request: ControlRequest,
+    closed: &dyn Fn() -> bool,
+) -> std::result::Result<Value, WorkspaceError> {
+    let (relay, intent, cards, already_applied) =
+        with_selected_native(account, |identity| -> Result<_> {
+            let workspace = Workspace::open(store.native_groups(), identity, false)?;
+            let actor = workspace
+                .authority(&workspace.local_package(room)?)?
+                .trusted()
+                .identity();
+            let members = workspace.groups.members(room)?;
+            let mut cards = Vec::new();
+            let (intent, omitted, already_applied) = match request {
+                ControlRequest::Invite { account, device } => {
+                    let card = contact_for_target(workspace.groups.db, account, device)?;
+                    let checked = card.validate()?;
+                    let member = MemberIdentity {
+                        account: checked.account,
+                        device: checked.device,
+                    };
+                    if member == actor {
+                        return Err(SdkError::Policy);
+                    }
+                    cards.push(card);
+                    (
+                        TransitionIntent::Add {
+                            member,
+                            package_digest: digest(&checked.package),
+                        },
+                        Some(member),
+                        members.contains(&member),
+                    )
+                }
+                ControlRequest::Rekey => (TransitionIntent::Update, None, false),
+                ControlRequest::Remove(member) => {
+                    if member == actor
+                        || workspace.groups.active_anchor(room)?.0.owner != actor.account
+                    {
+                        return Err(SdkError::Policy);
+                    }
+                    (
+                        TransitionIntent::Remove { member },
+                        Some(member),
+                        !members.contains(&member),
+                    )
+                }
+            };
+            for member in members
+                .into_iter()
+                .filter(|member| *member != actor && Some(*member) != omitted)
+            {
+                cards.push(load_card(workspace.groups.db, member)?.ok_or(SdkError::Policy)?);
+            }
+            Ok((
+                load_relay(workspace.groups.db)?,
+                intent,
+                cards,
+                already_applied,
+            ))
+        })??;
+    if relay.is_none() && !cards.is_empty() {
+        return projection(account, store, room, 0, 0, "route_required");
+    }
+    let started = Instant::now();
+    let elapsed = || started.elapsed().as_secs();
+    let cancelled = || closed() || started.elapsed() >= SYNC_DEADLINE;
+    let leases = match cards
+        .iter()
+        .map(|card| lease(store, card, &elapsed, &cancelled))
+        .collect::<std::result::Result<Vec<_>, _>>()
+    {
+        Ok(leases) => leases,
+        Err(WorkspaceError::Group(SdkError::Policy) | WorkspaceError::Relay(_)) => {
+            return projection(account, store, room, 0, 0, "waiting_for_contact");
+        }
+        Err(error) => return Err(error),
+    };
+    let packages = cards
+        .iter()
+        .map(|card| {
+            STANDARD
+                .decode(&card.package)
+                .map_err(|_| SdkError::InvalidRequest)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let routes = cards
+        .iter()
+        .zip(&leases)
+        .zip(&packages)
+        .map(|((card, contact), package)| {
+            Ok(GroupControlRoute {
+                contact,
+                package,
+                advertisement: card.advertisement.as_ref().ok_or(SdkError::Policy)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let pending = selected_group_controls(account, store, room)?
+        .into_iter()
+        .find(|progress| match (progress.control.intent, intent) {
+            (
+                TransitionIntent::Add {
+                    member: existing, ..
+                },
+                TransitionIntent::Add { member, .. },
+            ) => existing == member,
+            (existing, next) => existing == next,
+        });
+    let action = || match intent {
+        TransitionIntent::Add { .. } => SelectedGroupAction::Add {
+            contact: &leases[0],
+            package: &packages[0],
+        },
+        TransitionIntent::Update => SelectedGroupAction::Update,
+        TransitionIntent::Remove { member } => SelectedGroupAction::Remove { member },
+    };
+    let at = || -> Result<GroupControlTime> {
+        Ok(GroupControlTime {
+            monotonic: elapsed(),
+            unix: wall_seconds()?,
+        })
+    };
+    let pending = match pending {
+        Some(pending) => pending,
+        None if already_applied => return projection(account, store, room, 0, 0, "synchronized"),
+        None => {
+            let control =
+                stage_selected_group_control(account, store, room, action(), &routes, at()?)?;
+            SelectedGroupControlProgress {
+                control,
+                confirmed: false,
+                pending: leases.iter().map(CurrentContact::identity).collect(),
+            }
+        }
+    };
+    if !pending.confirmed {
+        confirm_selected_group_control(
+            account,
+            store,
+            room,
+            pending.control.id,
+            action(),
+            elapsed(),
+        )?;
+    }
+    let mut acknowledged = 0;
+    for member in &pending.pending {
+        let destination = routes
+            .iter()
+            .find(|route| route.contact.identity() == *member)
+            .ok_or(SdkError::Policy)?;
+        let published = publish_selected_group_control(
+            account,
+            store,
+            room,
+            pending.control.id,
+            destination,
+            GroupControlRelay {
+                relay: relay.as_ref().ok_or(SdkError::Policy)?,
+                clock: &at,
+                cancelled: &cancelled,
+            },
+        )?;
+        if !published {
+            return projection(account, store, room, acknowledged, 0, "waiting_for_relay");
+        }
+        acknowledged += 1;
+    }
+    finish_selected_group_control(account, store, room, pending.control.id)?;
+    projection(account, store, room, acknowledged, 0, "synchronized")
+}
+
+pub(crate) fn receive_invites<C: Clock>(
+    account: u64,
+    store: &mut Store<C>,
+    id: Digest,
+    closed: &dyn Fn() -> bool,
+) -> std::result::Result<Value, WorkspaceError> {
+    let relay = with_selected_native(account, |identity| {
+        let workspace = Workspace::open(store.native_groups(), identity, false)?;
+        load_relay(workspace.groups.db)?.ok_or(SdkError::Policy)
+    })??;
+    let at = GroupControlTime {
+        monotonic: 0,
+        unix: wall_seconds()?,
+    };
+    let invites = receive_selected_group_invites(account, store, id, &relay, at, closed)?;
+    Ok(json!({"invites": invites.iter().map(|invite| json!({
+        "id":hex::encode(invite.id.0),
+        "account":hex::encode(invite.sender.account),
+        "device":hex::encode(invite.sender.device),
+        "room":hex::encode(invite.anchor.room.0),
+        "epoch":invite.epoch,
+    })).collect::<Vec<_>>()}))
+}
+
+pub(crate) fn accept_invite<C: Clock>(
+    account: u64,
+    store: &mut Store<C>,
+    id: Digest,
+    event: EventId,
+    name: &str,
+    members: Option<Vec<MemberIdentity>>,
+    closed: &dyn Fn() -> bool,
+) -> std::result::Result<Value, WorkspaceError> {
+    let started = Instant::now();
+    let elapsed = || started.elapsed().as_secs();
+    let cancelled = || closed() || started.elapsed() >= SYNC_DEADLINE;
+    let unix = wall_seconds()?;
+    let invite = list_selected_group_invites(account, store, id, unix)?
+        .into_iter()
+        .find(|invite| invite.id == event)
+        .ok_or(SdkError::InvalidRequest)?;
+    let members = members.unwrap_or_else(|| vec![invite.sender]);
+    if members.len() > 16 || !members.contains(&invite.sender) {
+        return Err(SdkError::Policy.into());
+    }
+    let cards = with_selected_native(account, |identity| -> Result<Vec<_>> {
+        let workspace = Workspace::open(store.native_groups(), identity, false)?;
+        members
+            .into_iter()
+            .map(|member| load_card(workspace.groups.db, member)?.ok_or(SdkError::Policy))
+            .collect()
+    })??;
+    let leases = cards
+        .iter()
+        .map(|card| lease(store, card, &elapsed, &cancelled))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if cancelled() {
+        return Err(SdkError::Cancelled.into());
+    }
+    let peers = leases.iter().collect::<Vec<_>>();
+    let at = GroupControlTime {
+        monotonic: elapsed(),
+        unix: wall_seconds()?,
+    };
+    let accepted = accept_selected_group_invite(account, store, id, event, name, &peers, at)?;
+    with_selected_native(account, |identity| -> Result<Value> {
+        let workspace = Workspace::open(store.native_groups(), identity, false)?;
+        workspace.groups.db.execute("DELETE FROM native_group_public_invite WHERE handle=?1", [id.as_slice()])?;
+        Ok(json!({"room":workspace.summary(accepted.room, checked_name(name)?.into())?, "rooms":workspace.rooms()?}))
+    })?.map_err(WorkspaceError::Group)
+}
+
+impl Workspace<'_, '_> {
+    pub(crate) fn group_members(&mut self, room: ConversationId) -> Result<Value> {
+        let local = self.authority(&self.local_package(room)?)?;
+        self.groups.application_route(room, local.trusted())?;
+        let (anchor, _) = self.groups.active_anchor(room)?;
+        let local = local.trusted().identity();
+        let members = self
+            .groups
+            .members(room)?
+            .into_iter()
+            .map(|member| {
+                json!({
+                    "account":hex::encode(member.account),
+                    "device":hex::encode(member.device),
+                    "local":member == local,
+                    "owner":member.account == anchor.owner,
+                })
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({"members":members,"can_remove":local.account == anchor.owner}))
+    }
+
+    pub(crate) fn delivery_settings(&self) -> Result<Value> {
+        let routes = load_routes(self.groups.db)?
+            .into_iter()
+            .map(|(slot, route)| route.summary(slot))
+            .collect::<Result<Vec<_>>>()?;
+        let mut statement = self
+            .groups
+            .db
+            .prepare("SELECT card FROM native_group_contact_cards ORDER BY account,device")?;
+        let cards = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut contacts = Vec::new();
+        for card in cards {
+            let checked = ContactCard::parse(&card?)?.validate()?;
+            contacts.push(checked.summary());
+        }
+        Ok(json!({
+            "route": routes.first(),
+            "routes": routes,
+            "contacts": contacts,
+            "invite": public_invite(self.groups.db)?,
+        }))
+    }
+
+    pub(crate) fn set_route(&mut self, slot: u8, route: RouteInput) -> Result<Value> {
+        if !(1..=4).contains(&slot) {
+            return Err(SdkError::InvalidRequest);
+        }
+        route.connector()?;
+        let wire = serde_json::to_vec(&route).map_err(|_| SdkError::Storage)?;
+        let tx = self
+            .groups
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("INSERT INTO native_group_network VALUES (?1,?2) ON CONFLICT(slot) DO UPDATE SET route=excluded.route", params![slot, wire])?;
+        load_relay(&tx)?;
+        tx.commit()?;
+        self.delivery_settings()
+    }
+
+    pub(crate) fn remove_route(&self, slot: u8) -> Result<Value> {
+        if !(1..=4).contains(&slot) {
+            return Err(SdkError::InvalidRequest);
+        }
+        self.groups
+            .db
+            .execute("DELETE FROM native_group_network WHERE slot=?1", [slot])?;
+        self.delivery_settings()
+    }
+
+    pub(crate) fn preview_contact(&self, source: &str) -> Result<Value> {
+        Ok(json!({"contact": ContactCard::parse(source)?.validate()?.summary()}))
+    }
+
+    fn sync_projection(
+        &self,
+        room: ConversationId,
+        published: usize,
+        received: usize,
+        status: &str,
+    ) -> Result<Value> {
+        let name: String = self.groups.db.query_row(
+            "SELECT name FROM native_group_workspace_rooms WHERE room=?1",
+            [&room.0[..]],
+            |row| row.get(0),
+        )?;
+        let messages = self.timeline(room)?;
+        let queued: i64 = self.groups.db.query_row(
+            "SELECT count(*) FROM native_group_app_outbox WHERE room=?1 AND status=0",
+            [&room.0[..]],
+            |row| row.get(0),
+        )?;
+        Ok(json!({
+            "room": self.summary(room, name)?,
+            "messages": messages,
+            "sync": {"published": published, "received": received, "queued": queued, "status": status},
+        }))
+    }
+}
+
+pub(crate) fn trust_contact<C: Clock>(
+    account: u64,
+    store: &mut Store<C>,
+    source: &str,
+    expected: Digest,
+) -> std::result::Result<Value, WorkspaceError> {
+    let card = ContactCard::parse(source)?;
+    let checked = card.validate()?;
+    if checked.fingerprint != expected {
+        return Err(SdkError::Policy.into());
+    }
+    with_selected_native(account, |identity| -> Result<Value> {
+        Workspace::open(store.native_groups(), identity, false)?;
+        store.pin_native_contact(checked.account, &card.ledger, &checked.pin)?;
+        let workspace = Workspace::open(store.native_groups(), identity, false)?;
+        workspace.groups.db.execute(
+            "INSERT INTO native_group_contact_cards VALUES (?1,?2,?3)
+             ON CONFLICT(account,device) DO UPDATE SET card=excluded.card",
+            params![&checked.account[..], &checked.device[..], source],
+        )?;
+        let mut result = workspace.delivery_settings()?;
+        result["contact"] = checked.summary();
+        Ok(result)
+    })?
+    .map_err(WorkspaceError::Group)
+}
+
+fn projection<C: Clock>(
+    account: u64,
+    store: &mut Store<C>,
+    room: ConversationId,
+    published: usize,
+    received: usize,
+    status: &str,
+) -> std::result::Result<Value, WorkspaceError> {
+    with_selected_native(account, |identity| {
+        Workspace::open(store.native_groups(), identity, false)?
+            .sync_projection(room, published, received, status)
+    })?
+    .map_err(WorkspaceError::Group)
+}
+
+pub(crate) fn sync<C: Clock>(
+    account: u64,
+    store: &mut Store<C>,
+    room: ConversationId,
+    closed: &dyn Fn() -> bool,
+) -> std::result::Result<Value, WorkspaceError> {
+    let (route, cards) = with_selected_native(account, |identity| -> Result<_> {
+        let workspace = Workspace::open(store.native_groups(), identity, false)?;
+        let local = workspace.authority(&workspace.local_package(room)?)?;
+        let mut cards = Vec::new();
+        for member in workspace.groups.members(room)? {
+            if member == local.trusted().identity() {
+                continue;
+            }
+            cards.push(load_card(workspace.groups.db, member)?);
+        }
+        Ok((load_relay(workspace.groups.db)?, cards))
+    })??;
+    let Some(relay) = route else {
+        return projection(account, store, room, 0, 0, "route_required");
+    };
+    let Some(cards) = cards.into_iter().collect::<Option<Vec<_>>>() else {
+        return projection(account, store, room, 0, 0, "waiting_for_contact");
+    };
+    let started = Instant::now();
+    let elapsed = || started.elapsed().as_secs();
+    let cancelled = || closed() || started.elapsed() >= SYNC_DEADLINE;
+    let mut peers = Vec::with_capacity(cards.len());
+    for card in &cards {
+        match lease(store, card, &elapsed, &cancelled) {
+            Ok(peer) => peers.push(peer),
+            Err(WorkspaceError::Group(SdkError::Policy) | WorkspaceError::Relay(_)) => {
+                return projection(account, store, room, 0, 0, "waiting_for_contact");
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    for peer in &peers {
+        store.authorize_native_contact(peer, elapsed())?;
+    }
+    if !peers.is_empty() {
+        let packages = cards
+            .iter()
+            .map(|card| {
+                STANDARD
+                    .decode(&card.package)
+                    .map_err(|_| SdkError::InvalidRequest)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let control_peers = peers
+            .iter()
+            .zip(&packages)
+            .map(|(contact, package)| GroupControlPeer { contact, package })
+            .collect::<Vec<_>>();
+        let clock = || {
+            Ok(GroupControlTime {
+                monotonic: elapsed(),
+                unix: wall_seconds()?,
+            })
+        };
+        let controls = receive_selected_group_controls(
+            account,
+            store,
+            room,
+            Timestamp::from(0u64),
+            &control_peers,
+            GroupControlRelay {
+                relay: &relay,
+                clock: &clock,
+                cancelled: &cancelled,
+            },
+        );
+        match controls {
+            Ok(outcomes)
+                if outcomes.iter().any(|outcome| {
+                    matches!(
+                        outcome,
+                        ControlOutcome::Removed { .. } | ControlOutcome::Conflict
+                    )
+                }) =>
+            {
+                return projection(account, store, room, 0, 0, "waiting_for_contact");
+            }
+            Ok(_) => {}
+            Err(WorkspaceError::Group(SdkError::Policy)) => {
+                return projection(account, store, room, 0, 0, "waiting_for_contact");
+            }
+            Err(WorkspaceError::Relay(_) | WorkspaceError::Group(SdkError::Cancelled)) => {
+                return projection(account, store, room, 0, 0, "waiting_for_relay");
+            }
+            Err(error) => return Err(error),
+        }
+        let current_roster = with_selected_native(account, |identity| -> Result<_> {
+            let workspace = Workspace::open(store.native_groups(), identity, false)?;
+            let local = workspace
+                .authority(&workspace.local_package(room)?)?
+                .trusted()
+                .identity();
+            Ok(workspace
+                .groups
+                .members(room)?
+                .into_iter()
+                .filter(|member| *member != local)
+                .all(|member| peers.iter().any(|peer| peer.identity() == member)))
+        })??;
+        if !current_roster {
+            return projection(account, store, room, 0, 0, "waiting_for_contact");
+        }
+        if selected_group_controls(account, store, room)?
+            .iter()
+            .any(|control| control.confirmed && !control.pending.is_empty())
+        {
+            return projection(account, store, room, 0, 0, "waiting_for_relay");
+        }
+    }
+    let published = match publish_selected_group(account, store, room, &relay, &cancelled) {
+        Ok(count) => count,
+        Err(WorkspaceError::Group(SdkError::Cancelled)) => {
+            return projection(account, store, room, 0, 0, "waiting_for_relay");
+        }
+        Err(error) => return Err(error),
+    };
+    let peers = peers.iter().collect::<Vec<_>>();
+    let history = GroupHistory {
+        relay: &relay,
+        since: Timestamp::from(0u64),
+        peers: &peers,
+    };
+    match receive_selected_group(account, store, room, history, &elapsed, &cancelled) {
+        Ok(received) => {
+            let mut receipt =
+                projection(account, store, room, published, received, "synchronized")?;
+            if receipt["sync"]["queued"].as_u64().unwrap_or(0) > 0 {
+                receipt["sync"]["status"] = json!("waiting_for_relay");
+            }
+            Ok(receipt)
+        }
+        Err(WorkspaceError::Relay(
+            RelayFailure::Cancelled | RelayFailure::Unavailable | RelayFailure::Rejected,
+        ))
+        | Err(WorkspaceError::Group(SdkError::Cancelled)) => {
+            projection(account, store, room, published, 0, "waiting_for_relay")
+        }
+        Err(error) => Err(error),
+    }
+}

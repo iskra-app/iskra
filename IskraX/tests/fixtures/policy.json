@@ -1,0 +1,8 @@
+[
+  {"selected":"native", "minimum":2, "offered":{"profile":"native","policy_version":2,"ciphersuite":32,"required":["profile_binding"]}, "error":null},
+  {"selected":"marmot", "minimum":1, "offered":{"profile":"marmot","policy_version":1,"ciphersuite":1,"required":[]}, "error":null},
+  {"selected":"native", "minimum":2, "offered":{"profile":"marmot","policy_version":1,"ciphersuite":1,"required":[]}, "error":"profile_mismatch"},
+  {"selected":"native", "minimum":2, "offered":{"profile":"native","policy_version":1,"ciphersuite":32,"required":["profile_binding"]}, "error":"policy_version"},
+  {"selected":"native", "minimum":2, "offered":{"profile":"native","policy_version":2,"ciphersuite":32,"required":["profile_binding","unknown"]}, "error":"capability"},
+  {"selected":"native", "minimum":2, "offered":{"profile":"native","policy_version":2,"ciphersuite":32,"required":[]}, "error":"missing_binding"}
+]

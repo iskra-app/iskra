@@ -1,0 +1,35 @@
+[package]
+name = "iskra-x-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+openmls.workspace = true
+openmls_basic_credential.workspace = true
+openmls_rust_crypto = { workspace = true, features = ["targeted-messages-draft"] }
+openmls_traits.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+tls_codec = "~0.5"
+argon2 = { version = "=0.5.3", default-features = false, features = ["alloc", "zeroize"] }
+bech32 = "=0.12.0"
+chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc", "stream"] }
+getrandom = "=0.3.4"
+hkdf = "=0.12.4"
+sha2 = "=0.10.9"
+subtle = "=2.6.1"
+unicode-segmentation = "=1.13.3"
+unicode-properties = { version = "=0.1.4", default-features = false, features = ["emoji"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+openmls = { workspace = true, features = ["js"] }
+getrandom = { version = "=0.3.4", features = ["wasm_js"] }
+js-sys = "=0.3.107"
+wasm-bindgen = "=0.2.130"
