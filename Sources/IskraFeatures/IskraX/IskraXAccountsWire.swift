@@ -196,13 +196,34 @@ extension IskraXAccountsWire {
             guard let id = active["selected"] as? String else { throw Failure.invalid }
 
             try await client.configureEmergencyPIN("419673")
+            let manager = FileManager.default
+            let storage = try await client.erasureProbeState(probeID)
+            guard let accounts = storage.locations.first, storage.hasKey, storage.hasPIN,
+                  manager.fileExists(atPath: accounts.appending(component: "accounts.sqlite3").path)
+            else { throw Failure.invalid }
+            let retained = manager.temporaryDirectory.appending(component: "Iskra-X-Retained-\(probeID)")
+            let link = accounts.appending(component: "attachment-link")
+            let marker = Data("Synthetic attachment and recovery cache".utf8)
+            try marker.write(to: retained)
+            defer { try? manager.removeItem(at: retained) }
+            try manager.createSymbolicLink(at: link, withDestinationURL: retained)
+            for location in storage.locations.dropFirst() {
+                try manager.createDirectory(at: location, withIntermediateDirectories: true)
+                try marker.write(to: location.appending(component: "sample"))
+            }
             guard try await client.hasEmergencyPIN(),
-                  try await !client.submitEmergencyPIN("000000") else { throw Failure.invalid }
+                  try await !client.submitEmergencyPIN("000000"),
+                  storage.locations.allSatisfy({ manager.fileExists(atPath: $0.path) })
+            else { throw Failure.invalid }
             let before = try await send("list", to: client)
             guard before["selected"] as? String == id,
                   !(await client.isEmergencyLocked()),
                   try await client.submitEmergencyPIN("419673"),
                   await client.isEmergencyLocked() else { throw Failure.invalid }
+            let erased = try await client.erasureProbeState(probeID)
+            guard !erased.hasKey, !erased.hasPIN,
+                  erased.locations.allSatisfy({ !manager.fileExists(atPath: $0.path) }),
+                  try Data(contentsOf: retained) == marker else { throw Failure.invalid }
 
             await client.close()
             try await client.open(probeID: probeID)

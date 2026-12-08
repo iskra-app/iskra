@@ -28,6 +28,25 @@ public actor IskraXAccountClient {
         var directory: String { probeID.map { "Iskra-X-Account-Probe-\($0)" } ?? "Iskra-X-Accounts" }
         var keyName: String { probeID?.uuidString ?? "storage-v1" }
         var pinKey: String { probeID.map { "emergency-pin-probe-\($0)" } ?? "emergency-pin-verifier-v1" }
+        var accountDirectory: URL {
+            URL.applicationSupportDirectory.appending(component: directory, directoryHint: .isDirectory)
+        }
+
+        // The account tree contains the native and classic databases, including
+        // their journals, search indexes, drafts and unsent messages. Include
+        // app-owned copies that can live in support, caches or temporary storage.
+        // Files shared or exported by the user have their own lifetime.
+        var erasureLocations: [URL] {
+            let roots = [URL.applicationSupportDirectory, .cachesDirectory, .temporaryDirectory]
+            let names = ["Iskra-X-Vault-Cache", "Iskra-X-Attachments", "Iskra-X-Recovery-Cache"]
+            return [accountDirectory] + roots.flatMap { root in
+                names.map { name in
+                    root.appending(component: name + (probeID.map { "-Probe-\($0)" } ?? ""),
+                                   directoryHint: .isDirectory)
+                }
+            }
+        }
+
         var marker: URL {
             URL.applicationSupportDirectory.appending(component: "Iskra-X-Emergency-Lock" + (probeID.map { "-\($0)" } ?? ""))
         }
@@ -144,8 +163,7 @@ public actor IskraXAccountClient {
             var options = ["relay": relay.absoluteString, "consent": "marmot_classic"]
             options["tls_certificate"] = fixtureCertificate
             let configuration = try JSONSerialization.data(withJSONObject: options)
-            let directory = URL.applicationSupportDirectory.appending(component: scope.directory, directoryHint: .isDirectory)
-                .appending(component: "classic", directoryHint: .isDirectory)
+            let directory = scope.accountDirectory.appending(component: "classic", directoryHint: .isDirectory)
             let bridge = unsafeBitCast(open, to: IskraXClassicLibrary.BridgeOpen.self)
             Self.classicSessions.close(classicSessionID)
             let handle = directory.path.withCString { path in
@@ -204,8 +222,7 @@ public actor IskraXAccountClient {
             }
             defer { master.resetBytes(in: 0..<master.count) }
             let identity = try groupWorkspaceIdentity()
-            let directory = URL.applicationSupportDirectory.appending(component: scope.directory, directoryHint: .isDirectory)
-                .appending(component: "native-groups", directoryHint: .isDirectory)
+            let directory = scope.accountDirectory.appending(component: "native-groups", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                      attributes: [.posixPermissions: 0o700])
             let database = directory.appending(component: "\(identity).sqlite3")
@@ -288,10 +305,21 @@ public actor IskraXAccountClient {
             guard id == 0, scope.probeID == probeID else { throw IskraXFixtureClient.Failure.storage }
             try AppEnvironment.iskraXAccountKeychain.removeItem(for: scope.keyName)
             try AppEnvironment.iskraXAccountKeychain.removeItem(for: scope.pinKey)
-            try removeIfPresent(URL.applicationSupportDirectory.appending(component: scope.directory, directoryHint: .isDirectory))
+            try removeErasureLocations()
             try removeIfPresent(scope.marker)
         }
     }
+
+    #if DEBUG
+    public func erasureProbeState(_ probeID: UUID) throws -> (locations: [URL], hasKey: Bool, hasPIN: Bool) {
+        try Self.lifecycle.withLock {
+            guard scope.probeID == probeID else { throw IskraXFixtureClient.Failure.storage }
+            let keychain = AppEnvironment.iskraXAccountKeychain
+            return (scope.erasureLocations, try keychain.data(for: scope.keyName) != nil,
+                    try keychain.data(for: scope.pinKey) != nil)
+        }
+    }
+    #endif
 
     /// Scope is every Iskra X account under the local storage key. The account
     /// marker is outside the database, so an interrupted erasure cannot open it.
@@ -377,20 +405,35 @@ public actor IskraXAccountClient {
             throw IskraXFixtureClient.Failure.storage
         }
         id = 0
-        try AppEnvironment.iskraXAccountKeychain.removeItem(for: scope.keyName)
-        try AppEnvironment.iskraXAccountKeychain.removeItem(for: scope.pinKey)
-        let directories = scope.probeID == nil
-            ? [scope.directory, "Iskra-X-Vault-Cache", "Iskra-X-Attachments"] : [scope.directory]
-        for directory in directories {
-            let location = URL.applicationSupportDirectory.appending(component: directory, directoryHint: .isDirectory)
-            try removeIfPresent(location)
-        }
+        let keychain = AppEnvironment.iskraXAccountKeychain
+        let keyRemoval = Result { try keychain.removeItem(for: scope.keyName) }
+        let pinRemoval = Result { try keychain.removeItem(for: scope.pinKey) }
+        // Attempt both erasures even if the Keychain is temporarily unavailable.
+        // Keep the marker in .erasing if any step failed so startup can resume.
+        try removeErasureLocations()
+        try keyRemoval.get()
+        try pinRemoval.get()
         try scope.write(.recoveryOnly)
     }
 
+    private func removeErasureLocations() throws {
+        var firstFailure: Error?
+        for location in scope.erasureLocations {
+            do {
+                try removeIfPresent(location)
+            } catch {
+                firstFailure = firstFailure ?? error
+            }
+        }
+        if let firstFailure { throw firstFailure }
+    }
+
     private func removeIfPresent(_ location: URL) throws {
-        if FileManager.default.fileExists(atPath: location.path) {
+        do {
             try FileManager.default.removeItem(at: location)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            // A completed removal is safe to repeat and this also removes dangling
+            // symlinks, which fileExists(atPath:) reports as absent.
         }
     }
 

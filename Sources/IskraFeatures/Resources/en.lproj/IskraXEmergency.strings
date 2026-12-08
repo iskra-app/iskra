@@ -1,7 +1,7 @@
 "Emergency lock" = "Emergency lock";
 "Iskra X is locked" = "Iskra X is locked";
 "Use a recovery kit or link this device again. You can also open a recovery archive for reading." = "Use a recovery kit or link this device again. You can also open a recovery archive for reading.";
-"Erase all local Iskra X accounts and data on this device. Other devices, cloud copies and Matrix accounts are kept." = "Erase all local Iskra X accounts and data on this device. Other devices, cloud copies and Matrix accounts are kept.";
+"Erase all local Iskra X accounts, chat history, drafts and downloaded attachments on this device. Other devices, cloud copies and Matrix accounts are kept." = "Erase all local Iskra X accounts, chat history, drafts and downloaded attachments on this device. Other devices, cloud copies and Matrix accounts are kept.";
 "Erase local Iskra X data?" = "Erase local Iskra X data?";
 "Erase local data" = "Erase local data";
 "Retry emergency lock" = "Retry emergency lock";

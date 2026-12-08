@@ -19,7 +19,7 @@ public enum IskraXGroupProbe {
                 let verifyRoster = CommandLine.arguments.contains("--verify-native-group-roster")
                 try await run(verifyDelivery: verifyDelivery, verifyActions: verifyActions, verifyDrafts: verifyDrafts,
                               verifyRoster: verifyRoster)
-                FileHandle.standardOutput.write(Data("Iskra X native groups: account-bound creation, queued text, reopen and emergency lock verified\n".utf8))
+                FileHandle.standardOutput.write(Data("Iskra X native groups: queued text, reopen and group database erasure verified\n".utf8))
                 if verifyDelivery {
                     FileHandle.standardOutput.write(Data("Iskra X native groups: missing relay kept queued text unchanged\n".utf8))
                 }
@@ -31,6 +31,10 @@ public enum IskraXGroupProbe {
                 }
                 if verifyRoster {
                     FileHandle.standardOutput.write(Data("Iskra X native groups: verified roster, local ownership and rekey verified\n".utf8))
+                }
+                if CommandLine.arguments.contains("--verify-emergency-pin") {
+                    try await IskraXAccountsWire.probeEmergency()
+                    FileHandle.standardOutput.write(Data("Iskra X emergency PIN: files and keys erased, recovery-only enforced\n".utf8))
                 }
                 exit(0)
             } catch {
@@ -98,7 +102,20 @@ public enum IskraXGroupProbe {
             }
             if verifyDrafts { try await checkDrafts(in: room, via: client, probeID: probeID) }
             if verifyRoster { try await checkRoster(via: client) }
+            let draft = "Synthetic draft to erase"
+            let saved = try await Wire.send(.init(command: "set_draft", room: room.id,
+                                                  nonce: IskraXNativeConversationClient.nonce(), text: draft), via: client)
+            guard saved.draft == draft else { throw Wire.Failure.invalid }
+            let before = try await client.erasureProbeState(probeID)
+            guard let accounts = before.locations.first, before.hasKey else { throw Wire.Failure.invalid }
+            let databases = accounts.appending(component: "native-groups")
+            let files = try FileManager.default.contentsOfDirectory(at: databases, includingPropertiesForKeys: nil)
+            guard files.contains(where: { $0.pathExtension == "sqlite3" }) else { throw Wire.Failure.invalid }
             try await client.emergencyLock()
+            let after = try await client.erasureProbeState(probeID)
+            guard !after.hasKey, !FileManager.default.fileExists(atPath: accounts.path) else {
+                throw Wire.Failure.invalid
+            }
             do {
                 _ = try await Wire.send(.init(command: "list"), via: client)
                 throw Wire.Failure.invalid

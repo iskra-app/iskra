@@ -11,9 +11,9 @@ final class IskraXEmergencyPresentation {
 
     static var erasureDescription: LocalizedStringKey {
         #if ISKRA_X_STANDALONE
-        "Erase all local Iskra X accounts and data on this device. Other devices and cloud copies are kept."
+        "Erase all local Iskra X accounts, chat history, drafts and downloaded attachments on this device. Other devices and cloud copies are kept."
         #else
-        "Erase all local Iskra X accounts and data on this device. Other devices, cloud copies and Matrix accounts are kept."
+        "Erase all local Iskra X accounts, chat history, drafts and downloaded attachments on this device. Other devices, cloud copies and Matrix accounts are kept."
         #endif
     }
 }

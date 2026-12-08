@@ -1,7 +1,7 @@
 "Emergency lock" = "Verrouillage d’urgence";
 "Iskra X is locked" = "Iskra X est verrouillée";
 "Use a recovery kit or link this device again. You can also open a recovery archive for reading." = "Utilisez un kit de récupération ou associez de nouveau cet appareil. Vous pouvez aussi ouvrir une archive de récupération en lecture seule.";
-"Erase all local Iskra X accounts and data on this device. Other devices, cloud copies and Matrix accounts are kept." = "Effacez tous les comptes et les données locales d’Iskra X sur cet appareil. Les autres appareils, les copies dans le cloud et les comptes Matrix sont conservés.";
+"Erase all local Iskra X accounts, chat history, drafts and downloaded attachments on this device. Other devices, cloud copies and Matrix accounts are kept." = "Effacer les comptes locaux Iskra X, l’historique des discussions, les brouillons et les pièces jointes téléchargées sur cet appareil. Les données des autres appareils, les copies dans le cloud et les comptes Matrix sont conservés.";
 "Erase local Iskra X data?" = "Effacer les données locales d’Iskra X ?";
 "Erase local data" = "Effacer les données locales";
 "Retry emergency lock" = "Réessayer le verrouillage d’urgence";

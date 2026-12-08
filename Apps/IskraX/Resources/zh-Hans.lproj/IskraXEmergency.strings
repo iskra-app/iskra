@@ -14,4 +14,4 @@
 "The emergency PINs don't match" = "两次输入的紧急 PIN 不一致";
 "Entering the emergency PIN here erases the local Iskra X data on this device." = "在此输入紧急 PIN 会擦除此设备上的 Iskra X 本地数据。";
 "Could not set the emergency PIN" = "无法设置紧急 PIN";
-"Erase all local Iskra X accounts and data on this device. Other devices and cloud copies are kept." = "清除此设备上的所有 Iskra X 本地账号和数据。其他设备和云端副本会保留。";
+"Erase all local Iskra X accounts, chat history, drafts and downloaded attachments on this device. Other devices and cloud copies are kept." = "清除此设备上的所有 Iskra X 本地账号、聊天记录、草稿和已下载的附件。 其他设备上的数据和云端副本会保留。";

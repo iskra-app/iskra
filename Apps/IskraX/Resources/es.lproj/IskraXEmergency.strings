@@ -14,4 +14,4 @@
 "The emergency PINs don't match" = "Los PIN de emergencia no coinciden";
 "Entering the emergency PIN here erases the local Iskra X data on this device." = "Introducir aquí el PIN de emergencia borra los datos locales de Iskra X en este dispositivo.";
 "Could not set the emergency PIN" = "No se pudo configurar el PIN de emergencia";
-"Erase all local Iskra X accounts and data on this device. Other devices and cloud copies are kept." = "Borrar todas las cuentas y los datos locales de Iskra X de este dispositivo. Se conservan los otros dispositivos y las copias en la nube.";
+"Erase all local Iskra X accounts, chat history, drafts and downloaded attachments on this device. Other devices and cloud copies are kept." = "Borrar las cuentas locales de Iskra X, el historial de chats, los borradores y los archivos adjuntos descargados en este dispositivo. Los datos de otros dispositivos y las copias en la nube se conservan.";
