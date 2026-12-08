@@ -1,0 +1,32 @@
+name: Iskra X foundation
+on:
+  push:
+    paths:
+      - 'IskraX/**'
+      - '.github/workflows/iskra-x-foundation.yml'
+  pull_request:
+    paths:
+      - 'IskraX/**'
+      - '.github/workflows/iskra-x-foundation.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.98.1 --profile minimal
+      - run: cargo +1.98.1 test --manifest-path IskraX/Cargo.toml --workspace --locked
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.98.1 --profile minimal --target wasm32-unknown-unknown
+      - run: cargo +1.98.1 install wasm-bindgen-cli --version 0.2.130 --locked
+      - run: cargo +1.98.1 build --manifest-path IskraX/Cargo.toml -p iskra-x-core --release --locked --target wasm32-unknown-unknown
+      - run: |
+          wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/iskra-x-node" IskraX/target/wasm32-unknown-unknown/release/iskra_x_core.wasm
+          node IskraX/bindings/wasm/verify.cjs "$RUNNER_TEMP/iskra-x-node/iskra_x_core.js"
