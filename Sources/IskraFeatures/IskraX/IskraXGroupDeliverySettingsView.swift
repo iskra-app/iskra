@@ -13,11 +13,11 @@ enum IskraXGroupDeliveryInput {
     static let maxCertificateBytes = 16 * 1024
     static let relaySlots = 1...4
 
-    static func relayRoutes(_ snapshot: IskraXGroupWire.Snapshot, supportsPool: Bool) throws -> [Int: IskraXGroupWire.Route] {
+    static func relayRoutes(_ snapshot: IskraXGroupWire.Snapshot, supportsPool: Bool, manual: Bool = false) throws -> [Int: IskraXGroupWire.Route] {
         guard supportsPool else { return snapshot.route.map { [1: $0] } ?? [:] }
         guard let routes = snapshot.routes, routes.first == snapshot.route else { throw IskraXGroupWire.Failure.invalid }
         var indexed: [Int: IskraXGroupWire.Route] = [:]
-        for route in routes {
+        for route in manual ? snapshot.manualRoutes ?? routes : routes {
             guard let slot = route.slot, relaySlots.contains(slot), indexed[slot] == nil else {
                 throw IskraXGroupWire.Failure.invalid
             }
@@ -79,6 +79,8 @@ struct IskraXGroupDeliverySettingsView: View {
     var embedded = false
 
     @State private var routes: [Int: Wire.Route] = [:]
+    @State private var activeRoutes: [Wire.Route] = []
+    @State private var usesDefaultRelays = false
     @State private var selectedSlot = 1
     @State private var contacts: [Wire.Contact] = []
     @State private var relay = ""
@@ -130,12 +132,42 @@ struct IskraXGroupDeliverySettingsView: View {
 
     private var form: some View {
         Form {
-            if supportsPrivateMedia { transportSection }
-            if capabilities.contains("group_delivery") { routeSection }
-            if capabilities.contains("group_shared_drafts") { draftSettingsSection }
-            if capabilities.contains("group_contacts") {
-                trustedContacts
-                addContact
+            if supportsDefaultRelays { relayOverview }
+            if supportsPrivateMedia || capabilities.contains("group_delivery") {
+                Section {
+                    NavigationLink {
+                        Form {
+                            if supportsPrivateMedia { transportSection }
+                            if capabilities.contains("group_delivery") { routeSection }
+                        }
+                        .formStyle(.groupedRows)
+                        .navigationTitle(IskraXGroupStrings.text("Advanced connection settings"))
+                    } label: {
+                        Label(IskraXGroupStrings.text("Advanced connection settings"), systemImage: "slider.horizontal.3")
+                    }
+                }
+            }
+            if capabilities.contains("group_contacts") || capabilities.contains("group_shared_drafts") {
+                Section {
+                    if capabilities.contains("group_contacts") {
+                        NavigationLink {
+                            Form { trustedContacts; addContact }
+                                .formStyle(.groupedRows)
+                                .navigationTitle(IskraXGroupStrings.text("Trusted contacts"))
+                        } label: {
+                            Label(IskraXGroupStrings.text("Trusted contacts"), systemImage: "person.badge.shield.checkmark")
+                        }
+                    }
+                    if capabilities.contains("group_shared_drafts") {
+                        NavigationLink {
+                            Form { draftSettingsSection }
+                                .formStyle(.groupedRows)
+                                .navigationTitle(IskraXGroupStrings.text("Draft sync"))
+                        } label: {
+                            Label(IskraXGroupStrings.text("Draft sync"), systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+                }
             }
             if capabilities.contains("group_invites") {
                 Section {
@@ -158,6 +190,46 @@ struct IskraXGroupDeliverySettingsView: View {
                 }
             }
         }
+    }
+
+    private var supportsDefaultRelays: Bool { capabilities.contains("group_default_relays") }
+
+    private var relayOverview: some View {
+        Section {
+            Toggle(IskraXGroupStrings.text("Use default relays"), isOn: Binding(
+                get: { usesDefaultRelays },
+                set: { enabled in Task { await setDefaultRelays(enabled) } }
+            ))
+            .accentControl()
+            if activeRoutes.isEmpty {
+                Text(IskraXGroupStrings.text("No relays configured")).foregroundStyle(.secondary)
+            } else {
+                ForEach(activeRoutes, id: \.relay) { route in
+                    Label(route.relay, systemImage: "point.3.connected.trianglepath.dotted")
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+        } header: {
+            Text(IskraXGroupStrings.text("Relays"))
+        } footer: {
+            Text(IskraXGroupStrings.text(usesDefaultRelays ? "The app uses its built-in list. Your custom relays are saved."
+                                          : "The app uses the relays you set in advanced connection settings."))
+        }
+    }
+
+    private func setDefaultRelays(_ enabled: Bool) async {
+        await run {
+            let state = try await Wire.send(.init(command: "configure_default_relays", enabled: enabled), via: account)
+            try showRoutes(state)
+        }
+    }
+
+    private func showRoutes(_ state: Wire.Snapshot) throws {
+        routes = try IskraXGroupDeliveryInput.relayRoutes(state, supportsPool: supportsRelayPool, manual: supportsDefaultRelays)
+        activeRoutes = state.routes ?? state.route.map { [$0] } ?? []
+        usesDefaultRelays = state.relayDefaults == true
     }
 
     private var routeInput: Wire.RouteInput? {
@@ -218,8 +290,10 @@ struct IskraXGroupDeliverySettingsView: View {
             if let route = routes[selectedSlot] {
                 LabeledContent(IskraXGroupStrings.text("Current relay"), value: route.relay)
                 if let address = route.address { LabeledContent(IskraXGroupStrings.text("Relay IP and port"), value: address) }
-                Text(route.tlsFingerprint).monospaced().textSelection(.enabled)
-                    .accessibilityLabel(IskraXGroupStrings.text("Certificate fingerprint") + ", " + route.tlsFingerprint)
+                if let fingerprint = route.tlsFingerprint {
+                    Text(fingerprint).monospaced().textSelection(.enabled)
+                        .accessibilityLabel(IskraXGroupStrings.text("Certificate fingerprint") + ", " + fingerprint)
+                }
             }
             TextField(IskraXGroupStrings.text("Relay WSS address"), text: $relay)
             TextField(IskraXGroupStrings.text(transport.mode == .direct ? "Relay IP and port" : "Optional direct relay IP and port"),
@@ -238,7 +312,7 @@ struct IskraXGroupDeliverySettingsView: View {
                 }
             }
         } header: {
-            Text(IskraXGroupStrings.text("Group relay"))
+            Text(IskraXGroupStrings.text(supportsDefaultRelays ? "Custom relays" : "Group relay"))
         } footer: {
             Text(IskraXGroupStrings.text("Use the relay address, certificate and fingerprint you verified independently."))
         }
@@ -333,7 +407,7 @@ struct IskraXGroupDeliverySettingsView: View {
     private func load() async {
         await run {
             let state = try await Wire.send(.init(command: "delivery_settings"), via: account)
-            routes = try IskraXGroupDeliveryInput.relayRoutes(state, supportsPool: supportsRelayPool)
+            try showRoutes(state)
             if supportsPrivateMedia { try showTransport(state.transport) }
             contacts = state.contacts ?? []
             if !loaded, let first = routes.keys.min() { selectedSlot = first }
@@ -359,7 +433,7 @@ struct IskraXGroupDeliverySettingsView: View {
         await run {
             let state = try await Wire.send(.init(command: "set_transport", transport: choice), via: account)
             guard state.transport == choice else { throw Wire.Failure.invalid }
-            routes = try IskraXGroupDeliveryInput.relayRoutes(state, supportsPool: supportsRelayPool)
+            try showRoutes(state)
             try showTransport(state.transport)
             showRouteEditor(for: selectedSlot)
         }
@@ -380,9 +454,9 @@ struct IskraXGroupDeliverySettingsView: View {
         let slot = selectedSlot
         await run {
             let state = try await Wire.send(.init(command: "set_route", route: routeInput, slot: supportsRelayPool ? slot : nil), via: account)
-            let updated = try IskraXGroupDeliveryInput.relayRoutes(state, supportsPool: supportsRelayPool)
+            let updated = try IskraXGroupDeliveryInput.relayRoutes(state, supportsPool: supportsRelayPool, manual: supportsDefaultRelays)
             guard updated[slot]?.tlsFingerprint == expected else { throw Wire.Failure.invalid }
-            routes = updated
+            try showRoutes(state)
             showRouteEditor(for: selectedSlot)
         }
     }
@@ -391,9 +465,9 @@ struct IskraXGroupDeliverySettingsView: View {
         let slot = selectedSlot
         await run {
             let state = try await Wire.send(.init(command: "remove_route", slot: supportsRelayPool ? slot : nil), via: account)
-            let updated = try IskraXGroupDeliveryInput.relayRoutes(state, supportsPool: supportsRelayPool)
+            let updated = try IskraXGroupDeliveryInput.relayRoutes(state, supportsPool: supportsRelayPool, manual: supportsDefaultRelays)
             guard updated[slot] == nil else { throw Wire.Failure.invalid }
-            routes = updated
+            try showRoutes(state)
             showRouteEditor(for: selectedSlot)
         }
     }

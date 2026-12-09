@@ -48,9 +48,17 @@ enum IskraXGroupWire {
         let replyTo: String?
         let reactions: [Reaction]
         let attachment: Attachment?
+        let threadRoot: String?
+        let forward: Forward?
+        let poll: PollInfo?
 
         var displayName: String { senderName ?? senderId }
-        var hasContent: Bool { !deleted && (text != nil || attachment != nil) }
+        var hasContent: Bool { !deleted && (text != nil || attachment != nil || poll != nil) }
+        var previewText: String? { text ?? poll?.question ?? attachment?.filename }
+
+        var canForward: Bool {
+            !deleted && (text != nil || attachment.map { $0.sticker != true && $0.filename != "voice.m4a" } == true)
+        }
 
         func hasOwnReaction(_ emoji: String) -> Bool {
             reactions.contains { $0.selected && $0.emoji.utf8.elementsEqual(emoji.utf8) }
@@ -71,17 +79,67 @@ enum IskraXGroupWire {
                 delivery = nil
             }
             let preview = replyTo.map { target in
-                if let quoted, quoted.id == target, !quoted.deleted, let text = quoted.text ?? quoted.attachment?.filename {
+                if let quoted, quoted.id == target, !quoted.deleted, let text = quoted.previewText {
                     return ReplyPreview(eventID: target, senderName: quoted.displayName, senderID: quoted.senderId, text: text)
                 }
                 return ReplyPreview(eventID: target, senderName: nil, text: String(localized: CoreStrings.Reply.unavailable))
             }
-            return Message(id: id, kind: deleted ? .deleted : (text ?? attachment?.filename).map(MessageKind.text) ?? .unreadable,
+            let kind: MessageKind = if deleted { .deleted }
+            else if let poll = poll?.model { .poll(poll) }
+            else { (text ?? attachment?.filename).map(MessageKind.text) ?? .unreadable }
+            var message = Message(id: id, kind: kind,
                            senderID: senderId, senderName: displayName, senderAvatarURL: nil, isOwn: outgoing,
                            timestamp: Date(timeIntervalSince1970: Double(timestampMs) / 1_000), delivery: delivery,
                            isEdited: edited && !deleted, replyTo: deleted ? nil : preview, reactions: deleted ? [] :
                             reactions.map { MessageReaction(key: $0.emoji, count: $0.count, isMine: $0.selected) },
                            carriesReadMark: carriesReadMark)
+            #if ISKRA_X_STANDALONE
+            message.isForwarded = forward != nil
+            #endif
+            return message
+        }
+    }
+
+    struct Forward: Decodable {
+        let timestampMs: Int64?
+    }
+
+    struct PollInfo: Decodable {
+        let question: String
+        let answers: [String]
+        let maxSelections: Int
+        let undisclosed: Bool
+        let ended: Bool
+        let chosen: [Int]
+        let voters: Int
+        let counts: [Int]
+
+        var model: Poll? {
+            guard (2...20).contains(answers.count), counts.count == answers.count,
+                  (1...answers.count).contains(maxSelections), voters >= 0,
+                  counts.allSatisfy({ (0...voters).contains($0) }),
+                  chosen.allSatisfy({ answers.indices.contains($0) }) else { return nil }
+            let winner = ended ? counts.max() ?? 0 : 0
+            return Poll(question: question, answers: answers.enumerated().map { index, text in
+                Poll.Answer(id: String(index), text: text, votes: counts[index],
+                            isChosen: chosen.contains(index), isWinner: winner > 0 && counts[index] == winner)
+            }, maxSelections: maxSelections, isDisclosed: !undisclosed, isEnded: ended, voters: voters)
+        }
+    }
+
+    struct PollInput: Encodable {
+        let question: String
+        let answers: [String]
+        let maxSelections: Int
+        let undisclosed: Bool
+
+        init(_ draft: PollDraft) throws {
+            question = draft.question.trimmingCharacters(in: .whitespacesAndNewlines)
+            answers = draft.trimmedAnswers
+            maxSelections = draft.isMultipleChoice ? answers.count : 1
+            undisclosed = draft.isAnonymous
+            guard draft.canSend, question.utf8.count <= 4096,
+                  answers.allSatisfy({ $0.utf8.count <= 1024 }) else { throw Failure.invalid }
         }
     }
 
@@ -102,6 +160,9 @@ enum IskraXGroupWire {
 
     struct Snapshot: Decodable {
         let published: Bool?
+        let queued: Int?
+        let relayDefaults: Bool?
+        let manualRoutes: [Route]?
         let publicRooms: [PublicRoom]?
         let preview: RoomPreview?
         let capabilities: [String]?
@@ -140,7 +201,8 @@ enum IskraXGroupWire {
         let slot: Int?
         let relay: String
         let address: String?
-        let tlsFingerprint: String
+        let tlsFingerprint: String?
+        let builtin: Bool?
     }
 
     struct RouteInput: Encodable, Equatable {
@@ -358,6 +420,10 @@ enum IskraXGroupWire {
         var allowed: Bool?
         var query: String?
         var listed: Bool?
+        var sourceRoom: String?
+        var threadRoot: String?
+        var poll: PollInput?
+        var choices: [Int]?
     }
 
     static func send(_ request: Request, via client: IskraXAccountClient, includesAttachment: Bool = false) async throws -> Snapshot {
@@ -402,6 +468,7 @@ struct IskraXGroupPresentation {
     let room: Wire.Room
     let lines: [Wire.Line]
     var capabilities: Set<String> = []
+    var pending: Int?
 
     var canCompose: Bool {
         room.status == .active && (room.direct.map { $0.hasPeer && !$0.blocked } ?? true)
@@ -436,7 +503,7 @@ struct IskraXGroupPresentation {
     }
 
     var queuedCount: Int {
-        lines.count { $0.outgoing && !$0.deleted && $0.status == .queued }
+        pending ?? lines.count { $0.outgoing && !$0.deleted && $0.status == .queued }
     }
 
     var deliveryNotice: String {
@@ -463,7 +530,7 @@ struct IskraXGroupPresentation {
         }
         let timeline = try await Wire.send(.init(command: "timeline", room: id), via: account)
         guard let lines = timeline.messages else { throw Wire.Failure.invalid }
-        return Self(room: room, lines: lines, capabilities: Set(list.capabilities ?? []))
+        return Self(room: room, lines: lines, capabilities: Set(list.capabilities ?? []), pending: timeline.queued)
     }
 }
 
@@ -1191,6 +1258,10 @@ struct IskraXGroupWorkspaceView: View {
             self.rooms = rooms
             capabilities = Set(reply.capabilities ?? [])
             #if ISKRA_X_STANDALONE
+            if !opened, capabilities.contains("group_default_relays") {
+                _ = try await Wire.send(.init(command: "configure_default_relays"), via: account)
+            }
+
             roomPreviews = roomPreviews.filter { key, _ in rooms.contains { $0.id == key } }
             previewGeneration += 1
             #endif
@@ -1288,6 +1359,7 @@ struct IskraXGroupConversation: View {
     let drafts: IskraXGroupDrafts
     let focus: String?
     let onPreview: (Wire.RoomPreview?) -> Void
+    let threadRoot: String?
     let onEnableSettings: () -> Void
     @State private var organization: IskraXGroupOrganization
     @State private var focusedFavorite = false
@@ -1306,6 +1378,26 @@ struct IskraXGroupConversation: View {
         let nonce: String
         let original: String?
     }
+
+    private struct ThreadDestination: Hashable, Identifiable {
+        let id: String
+        var focus: String?
+    }
+
+    private struct ForwardSelection: Identifiable {
+        let lines: [Wire.Line]
+        let id = UUID()
+    }
+
+    @State private var openThread: ThreadDestination?
+    @State private var forwarding: ForwardSelection?
+    @State private var selectedMessages: Set<String>?
+    @State private var confirmingSelectionDelete = false
+    @State private var showingPoll = false
+    @State private var endingPoll: String?
+    @State private var confirmingPollEnd = false
+    @AppStorage(ThreadSettings.shownKey) private var threadsShown = ThreadSettings.shown()
+    @AppStorage(ThreadSettings.hidesRepliesKey) private var hidesThreadReplies = ThreadSettings.hidesRepliesByDefault
 
     @State private var editing: EditDraft?
     @State private var pendingChange: PendingChange?
@@ -1339,18 +1431,39 @@ struct IskraXGroupConversation: View {
 
     init(account: IskraXAccountClient, room: Wire.Room, drafts: IskraXGroupDrafts,
          organization: IskraXGroupOrganization? = nil, focus: String? = nil,
-         onPreview: @escaping (Wire.RoomPreview?) -> Void = { _ in }, onEnableSettings: @escaping () -> Void) {
+         onPreview: @escaping (Wire.RoomPreview?) -> Void = { _ in }, threadRoot: String? = nil,
+         onEnableSettings: @escaping () -> Void) {
         self.account = account
         self.room = room
         self.drafts = drafts
         self.focus = focus
         self.onPreview = onPreview
+        self.threadRoot = threadRoot
         self.onEnableSettings = onEnableSettings
         _organization = State(initialValue: organization ?? IskraXGroupOrganization(account: account))
     }
 
     private var lines: [Wire.Line] { presentation?.lines ?? [] }
-    private var storesDraft: Bool { presentation?.capabilities.contains("group_shared_drafts") == true }
+    private var storesDraft: Bool { threadRoot == nil && presentation?.capabilities.contains("group_shared_drafts") == true }
+    #if ISKRA_X_STANDALONE
+    private var supportsRichMessages: Bool { presentation?.capabilities.contains("group_rich_messages") == true }
+    private var threadsEnabled: Bool {
+        supportsRichMessages && ThreadSettings.usesThreads(isDirect: room.direct != nil,
+            memberCount: presentation?.room.memberCount ?? room.memberCount, shown: threadsShown)
+    }
+    private var timelineLines: [Wire.Line] {
+        if let threadRoot {
+            return lines.filter { $0.id == threadRoot || $0.threadRoot == threadRoot }
+        }
+        if threadsEnabled && hidesThreadReplies {
+            let roots = Set(lines.lazy.filter { $0.threadRoot == nil }.map(\.id))
+            return lines.filter { $0.threadRoot.map { !roots.contains($0) } ?? true }
+        }
+        return lines
+    }
+    #else
+    private var timelineLines: [Wire.Line] { lines }
+    #endif
     private var currentDraft: String { storesDraft ? drafts.rooms[room.id]?.text ?? "" : draft }
     private var composing: Binding<String> { Binding(get: { currentDraft }, set: updateDraft) }
 
@@ -1362,16 +1475,47 @@ struct IskraXGroupConversation: View {
         let byID = Dictionary(lines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let lastRead = organization.settings?.readAnchor(in: room.id, messages: lines)
         let lastReceipt = presentation?.lastReadReceipt
+        #if ISKRA_X_STANDALONE
+        let repliesByRoot = threadsEnabled && threadRoot == nil
+            ? Dictionary(grouping: lines.filter { $0.threadRoot != nil && !$0.deleted }, by: \.threadRoot) : [:]
+        #endif
         ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(lines) { line in
+                    ForEach(timelineLines) { line in
                         if let message = line.message(quoted: line.replyTo.flatMap { byID[$0] },
                                                       disclosesRead: presentation?.disclosesRead == true,
                                                       carriesReadMark: lastReceipt == line.id) {
                             #if ISKRA_X_STANDALONE
-                            standaloneRow(message, line: line, scroll: scroll)
+                            if let selectedMessages {
+                                Button {
+                                    toggleSelection(line.id)
+                                } label: {
+                                    HStack {
+                                        SelectionMark(isOn: selectedMessages.contains(line.id))
+                                        IskraXTextMessageRow(message: message, isOneToOne: room.direct != nil)
+                                            .environment(\.messageMenu, nil)
+                                            .allowsHitTesting(false)
+                                    }
+                                    .contentShape(.rect)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(line.deleted)
+                                .accessibilityAddTraits(selectedMessages.contains(line.id) ? .isSelected : [])
                                 .id(line.id)
+                            } else {
+                                VStack(alignment: message.isOwn ? .trailing : .leading, spacing: 0) {
+                                    standaloneRow(message, line: line, scroll: scroll)
+                                    if let replies = repliesByRoot[line.id], let latest = replies.last {
+                                        ThreadLine(thread: ThreadSummaryPreview(replies: replies.count,
+                                            latestSender: latest.displayName, latestText: latest.previewText)) {
+                                            openThread = ThreadDestination(id: line.id)
+                                        }
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: message.isOwn ? .trailing : .leading)
+                                .id(line.id)
+                            }
                             #else
                             MessageRow(message: message, isOneToOne: room.direct != nil,
                                        handlers: MessageHandlers(onReply: { replyingTo = line.id }, favorite: favoriteAction(line), onOpenReply: { id in
@@ -1404,7 +1548,16 @@ struct IskraXGroupConversation: View {
         #endif
         .refreshable { await load() }
         .overlay {
-            if busy, presentation == nil { ProgressView() }
+            if presentation == nil {
+                if busy { ProgressView() }
+                else {
+                    ContentUnavailableView {
+                        Label(Strings.Room.loadFailedTitle, systemImage: "exclamationmark.bubble")
+                    } actions: {
+                        Button(String(app: Strings.Room.tryAgain)) { Task { await load() } }
+                    }
+                }
+            }
         }
         .safeAreaInset(edge: .bottom) {
             if let presentation {
@@ -1419,7 +1572,8 @@ struct IskraXGroupConversation: View {
                     }
                     if presentation.canCompose {
                         #if ISKRA_X_STANDALONE
-                        standaloneComposer.disabled(busy || pendingChange != nil)
+                        if selectedMessages != nil { selectionBar }
+                        else { standaloneComposer.disabled(busy || pendingChange != nil) }
                         #else
                         MessageComposer(draft: composing, context: replyContext, onCancelContext: { replyingTo = nil },
                                         onSend: { Task { await send() } }, onChoosePhoto: {}, onChooseFile: {}, textOnly: true)
@@ -1439,12 +1593,39 @@ struct IskraXGroupConversation: View {
                 }
             }
         }
-        .navigationTitle(presentation?.room.name ?? room.name)
+        .navigationTitle(threadRoot == nil ? (presentation?.room.name ?? room.name) : String(app: Strings.Thread.title))
         .chatWallpaper()
         .toolbarTitleDisplayMode(.inline)
         #if ISKRA_X_STANDALONE
+        .navigationDestination(item: $openThread) { thread in
+            IskraXGroupConversation(account: account, room: room, drafts: drafts, organization: organization,
+                                    focus: thread.focus, threadRoot: thread.id, onEnableSettings: onEnableSettings)
+                .id(thread.id)
+        }
+        .pageSheet(item: $forwarding) { selection in
+            IskraXForwardPicker(account: account, sourceRoom: room.id, lines: selection.lines) { destinations in
+                selectedMessages = nil
+                if destinations.contains(room.id) { Task { await load() } }
+            }
+        }
+        .pageSheet(isPresented: $showingPoll) {
+            PollComposer(onSend: { draft in
+                try await createPoll(draft)
+                showingPoll = false
+            }, onBack: { showingPoll = false })
+        }
+        .confirmationDialog(String(app: Strings.Poll.endConfirmTitle), isPresented: $confirmingPollEnd,
+                            titleVisibility: .visible) {
+            Button(String(app: Strings.Poll.end), role: .destructive) {
+                guard let id = endingPoll else { return }
+                Task { await changePoll(id, choices: nil) }
+            }
+            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        } message: {
+            Text(Strings.Poll.endConfirmMessage)
+        }
         .sheet(item: $attachmentTransfer) { transfer in
-            IskraXGroupAttachmentSheet(account: account, room: room.id, mode: transfer, didOpenSticker: { id, bytes in
+            IskraXGroupAttachmentSheet(account: account, room: room.id, mode: transfer, threadRoot: threadRoot, didOpenSticker: { id, bytes in
                 if stickerPreviews.count >= 16 { stickerPreviews.removeAll(keepingCapacity: true) }
                 stickerPreviews[id] = bytes
             }) { messages in
@@ -1478,23 +1659,23 @@ struct IskraXGroupConversation: View {
                 }
             }
             #if ISKRA_X_STANDALONE
-            IskraXRoomIdentityToolbar(name: presentation?.room.name ?? room.name,
-                                      subtitle: IskraXGroupStrings.text(room.direct == nil ? "Native Iskra X profile" : "Native direct chat")) {
+            IskraXRoomIdentityToolbar(name: threadRoot == nil ? (presentation?.room.name ?? room.name) : String(app: Strings.Thread.title),
+                                      subtitle: threadRoot == nil ? IskraXGroupStrings.text(room.direct == nil ? "Native Iskra X profile" : "Native direct chat") : room.name) {
                 if presentation != nil { showingInfo = true }
             }
             #else
             ToolbarItem(placement: .principal) {
                 RoomTitle(name: presentation?.room.name ?? room.name, privacy: .protected,
-                          subtitle: IskraXGroupStrings.text(room.direct == nil ? "Native Iskra X profile" : "Native direct chat")) {
+                          subtitle: threadRoot == nil ? IskraXGroupStrings.text(room.direct == nil ? "Native Iskra X profile" : "Native direct chat") : room.name) {
                     showingInfo = true
                 }
                     .disabled(presentation == nil)
             }
             #endif
         }
-        .task { await load() }
+        .onAppear { Task { await load() } }
         .onChange(of: projectedPreview, initial: true) { _, preview in
-            if presentation != nil { onPreview(preview) }
+            if presentation != nil, threadRoot == nil { onPreview(preview) }
         }
         .task(id: deliveryAttempt) {
             guard deliveryAttempt > 0, scenePhase == .active else { return }
@@ -1642,19 +1823,40 @@ struct IskraXGroupConversation: View {
     #if ISKRA_X_STANDALONE
     private func standaloneRow(_ message: Message, line: Wire.Line, scroll: ScrollViewProxy) -> some View {
         let canChange = !busy && pendingChange == nil
-        let canEdit = canChange && editing == nil && line.attachment == nil && presentation?.canEditOrDelete(line) == true
+        let canEdit = canChange && editing == nil && line.text != nil && presentation?.canEditOrDelete(line) == true
         let canDelete = canChange && presentation?.canEditOrDelete(line) == true
         let canReact = canChange && presentation?.canReact(to: line) == true
         return IskraXTextMessageRow(
             message: message, isOneToOne: room.direct != nil,
             onReply: presentation?.canCompose == true && editing == nil && !line.deleted ? { replyingTo = line.id } : nil,
-            onOpenReply: { id in withAnimation(.smooth) { scroll.scrollTo(id, anchor: .center) } },
+            onOpenReply: { id in
+                if threadRoot == nil, !timelineLines.contains(where: { $0.id == id }),
+                   let root = lines.first(where: { $0.id == id })?.threadRoot {
+                    openThread = ThreadDestination(id: root, focus: id)
+                } else {
+                    withAnimation(.smooth) { scroll.scrollTo(id, anchor: .center) }
+                }
+            },
             onEdit: canEdit ? { beginEdit(line.id) } : nil,
             onDelete: canDelete ? {
                 deleteTarget = line.id
                 showingDelete = true
             } : nil,
             onReaction: canReact ? { key in beginReaction(line.id, key: key) } : nil,
+            onForward: supportsRichMessages && line.canForward ? {
+                forwarding = ForwardSelection(lines: [line])
+            } : nil,
+            onThread: threadsEnabled && threadRoot == nil && !line.deleted ? {
+                openThread = ThreadDestination(id: line.threadRoot ?? line.id)
+            } : nil,
+            onSelect: supportsRichMessages && !line.deleted ? { selectedMessages = [line.id] } : nil,
+            onVote: canChange && presentation?.canCompose == true && line.poll?.ended == false ? { choices in
+                Task { await changePoll(line.id, choices: choices.compactMap(Int.init)) }
+            } : nil,
+            onEndPoll: canChange && presentation?.canCompose == true && line.outgoing && line.poll?.ended == false ? {
+                endingPoll = line.id
+                confirmingPollEnd = true
+            } : nil,
             favorite: favoriteAction(line), readHere: readHereAction(line), readReceipt: readReceiptAction(line),
             file: attachmentAction(line),
             stickerPreview: line.deleted ? nil : stickerPreviews[line.id],
@@ -1711,9 +1913,81 @@ struct IskraXGroupConversation: View {
             }
         }, onChooseAttachment: presentation?.capabilities.contains("native_attachments") == true ? { source in
             attachmentTransfer = .send(replyingTo, source: source)
+        } : nil, onChoosePoll: supportsRichMessages && room.direct == nil ? {
+            showingPoll = true
         } : nil, onChooseSticker: presentation?.capabilities.contains("native_stickers") == true ? {
             showingStickers = true
         } : nil)
+    }
+
+    private func toggleSelection(_ id: String) {
+        guard var selection = selectedMessages else { return }
+        if !selection.insert(id).inserted { selection.remove(id) }
+        selectedMessages = selection.isEmpty ? nil : selection
+    }
+
+    private var selectionBar: some View {
+        let lines = timelineLines.filter { selectedMessages?.contains($0.id) == true && !$0.deleted }
+        let words = lines.filter { $0.text != nil }
+        return MessageSelectionBar(count: lines.count,
+            canDelete: !busy && !lines.isEmpty && lines.allSatisfy { presentation?.canEditOrDelete($0) == true },
+            canForward: !lines.isEmpty && lines.allSatisfy(\.canForward), canCopy: !words.isEmpty,
+            onCancel: { selectedMessages = nil },
+            onDelete: { confirmingSelectionDelete = true },
+            onForward: { forwarding = ForwardSelection(lines: lines) },
+            onCopy: {
+                let text = words.map { line in
+                    let words = line.text ?? ""
+                    guard lines.count > 1, let timestamp = line.timestampMs else { return words }
+                    let date = Date(timeIntervalSince1970: Double(timestamp) / 1000)
+                    return "\(line.displayName), [\(date.formatted(date: .numeric, time: .shortened))]\n\(words)"
+                }.joined(separator: "\n\n")
+                Clipboard.copy(text)
+                selectedMessages = nil
+            })
+            .confirmationDialog(Text(Strings.Message.Selection.deleteTitle), isPresented: $confirmingSelectionDelete,
+                                titleVisibility: .visible) {
+                Button(String(app: Strings.Message.Menu.delete), role: .destructive) {
+                    Task { await deleteSelected(lines) }
+                }
+            } message: {
+                Text(Strings.Message.Selection.deleteMessage)
+            }
+    }
+
+    private func deleteSelected(_ selected: [Wire.Line]) async {
+        guard !busy else { return }
+        for line in selected {
+            await startChange(.delete, id: line.id)
+            if pendingChange != nil { return }
+        }
+        selectedMessages = nil
+    }
+
+    private func createPoll(_ draft: PollDraft) async throws {
+        let input = try Wire.PollInput(draft)
+        let nonce = try IskraXNativeConversationClient.nonce()
+        try await applyPoll(.init(command: "create_poll", room: room.id, nonce: nonce,
+                                  threadRoot: threadRoot, poll: input))
+    }
+
+    private func changePoll(_ id: String, choices: [Int]?) async {
+        do {
+            let nonce = try IskraXNativeConversationClient.nonce()
+            try await applyPoll(.init(command: choices == nil ? "end_poll" : "vote_poll",
+                                      room: room.id, nonce: nonce, eventId: id, choices: choices))
+        } catch is CancellationError {
+        } catch { failed = true }
+    }
+
+    private func applyPoll(_ command: Wire.Request) async throws {
+        guard !busy, let current = presentation, current.canCompose, supportsRichMessages else { throw Wire.Failure.rejected }
+        busy = true
+        defer { busy = false }
+        let changed = try await Wire.send(command, via: account)
+        guard let messages = changed.messages else { throw Wire.Failure.invalid }
+        presentation = IskraXGroupPresentation(room: current.room, lines: messages, capabilities: current.capabilities)
+        scheduleDelivery()
     }
 
     private func beginEdit(_ id: String) {
@@ -1854,7 +2128,8 @@ struct IskraXGroupConversation: View {
                 nonce = try IskraXNativeConversationClient.nonce()
                 attempt = (text, reply, nonce)
             }
-            let result = try await Wire.send(.init(command: "send", room: room.id, nonce: nonce, text: text, replyTo: reply),
+            let result = try await Wire.send(.init(command: "send", room: room.id, nonce: nonce, text: text,
+                                                  replyTo: reply, threadRoot: threadRoot),
                                              via: account)
             guard let messages = result.messages else { throw Wire.Failure.invalid }
             self.presentation = IskraXGroupPresentation(room: presentation.room, lines: messages,
@@ -1878,7 +2153,7 @@ struct IskraXGroupConversation: View {
 
     private var projectedPreview: Wire.RoomPreview? {
         lines.last.map {
-            Wire.RoomPreview(text: $0.text.map { String($0.prefix(240)) }, attachment: $0.attachment,
+            Wire.RoomPreview(text: ($0.text ?? $0.poll?.question).map { String($0.prefix(240)) }, attachment: $0.attachment,
                              deleted: $0.deleted, timestampMs: $0.timestampMs, status: $0.status, outgoing: $0.outgoing)
         }
     }
@@ -1905,7 +2180,8 @@ struct IskraXGroupConversation: View {
                   let report = snapshot.sync, report.published >= 0, report.received >= 0, report.queued >= 0 else {
                 throw Wire.Failure.invalid
             }
-            self.presentation = IskraXGroupPresentation(room: updated, lines: messages, capabilities: presentation.capabilities)
+            self.presentation = IskraXGroupPresentation(room: updated, lines: messages, capabilities: presentation.capabilities,
+                                                       pending: report.queued)
             syncReport = report
             if updated.status == .active, storesDraft { try? await drafts.restore(room.id) }
             await refreshOrganization()

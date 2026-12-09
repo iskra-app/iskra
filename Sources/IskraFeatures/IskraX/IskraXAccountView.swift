@@ -345,7 +345,9 @@ struct IskraXAccountView: View {
 
             if let selected {
                 #if ISKRA_X_STANDALONE
-                Section {
+                Section("iskraX.settings.section.app") {
+                    settingsRow(Strings.Settings.chats, .chats, icon: "bubble.left.and.bubble.right")
+                    settingsRow(Strings.Settings.notifications, .notifications, icon: "bell")
                     settingsRow(Strings.Settings.appearance, .appearance, icon: "paintbrush")
                     PushRow {
                         #if os(macOS)
@@ -356,13 +358,19 @@ struct IskraXAccountView: View {
                     } label: {
                         Label(Strings.Settings.language, systemImage: "globe")
                     }
-                    settingsRow(Strings.Settings.reactions, .reactions, icon: "face.smiling")
-                    settingsRow(Strings.Settings.chats, .chats, icon: "bubble.left.and.bubble.right")
-                    settingsRow(Strings.Folders.title, .folders, icon: "folder")
-                    settingsRow(Strings.Settings.notifications, .notifications, icon: "bell")
+                }
+                Section("iskraX.settings.section.protection") {
                     settingsRow(Strings.Settings.security, .security, icon: "lock.shield")
-                    settingsRow(Strings.Settings.media, .media, icon: "photo.on.rectangle")
                     settingsRow(Strings.Settings.storage, .storage, icon: "internaldrive")
+                }
+                Section("iskraX.settings.section.data") {
+                    if let groupSettings, !groupSettings.capabilities.isEmpty {
+                        settingsRow(Strings.Settings.connection, .connection,
+                                    icon: "point.3.connected.trianglepath.dotted")
+                    }
+                    settingsRow(Strings.Settings.media, .media, icon: "photo.on.rectangle")
+                }
+                Section {
                     settingsRow(Strings.Settings.about, .about, icon: "info.circle")
                 }
                 if accounts.count == 1, selected.active, !pending {
@@ -500,13 +508,8 @@ struct IskraXAccountView: View {
                 Section {
                     settingsLink("Devices", .devices, icon: "laptopcomputer.and.iphone")
                     if selected.active { settingsLink("Verify a contact", .trust, icon: "checkmark.shield") }
-                    if selected.canManage { settingsLink("Recovery checkpoint", .witness, icon: "key.horizontal") }
-                }
-                if let groupSettings, !groupSettings.capabilities.isEmpty {
-                    Section {
-                        settingsRow(Strings.Settings.connection, .connection,
-                                    icon: "point.3.connected.trianglepath.dotted")
-                    }
+                } header: {
+                    Text("iskraX.settings.section.devices")
                 }
             }
             if let appLock {
@@ -524,12 +527,16 @@ struct IskraXAccountView: View {
                             }
                         } label: { Text(Strings.Settings.lockTimeout) }
                     }
+                } header: {
+                    Text("iskraX.settings.section.appLock")
                 }
             }
             Section {
                 PushRow { path.append(.emergency) } label: {
                     Label { emergencyLabel("Emergency lock") } icon: { Image(systemName: "lock.fill") }
                 }
+            } footer: {
+                Text("iskraX.settings.emergencyHelp")
             }
         }
         .formStyle(.groupedRows)
@@ -658,8 +665,14 @@ struct IskraXAccountView: View {
         case .reactions: ReactionsView()
         case .chats:
             IskraXChatSettingsView {
+                Section {
+                    settingsRow(Strings.Folders.title, .folders, icon: "folder")
+                    settingsRow(Strings.Settings.reactions, .reactions, icon: "face.smiling")
+                }
                 if classicAvailable, selected?.active == true {
-                    settingsLink("Compatible Marmot chats", .classic, icon: "bubble.left.and.bubble.right")
+                    Section("iskraX.settings.section.compatibility") {
+                        settingsLink("Compatible Marmot chats", .classic, icon: "bubble.left.and.bubble.right")
+                    }
                 }
             }
         case .folders:
@@ -674,11 +687,13 @@ struct IskraXAccountView: View {
         case .media: IskraXMediaSettingsView()
         case .storage:
             Form {
-                Section {
-                    if selected?.canManage == true {
+                Section("iskraX.settings.section.recovery") {
+                    settingsLink("Restore from a recovery kit", .recover, icon: "externaldrive.badge.timemachine")
+                }
+                if selected?.canManage == true {
+                    Section("iskraX.settings.section.advanced") {
                         settingsLink("Recovery checkpoint", .witness, icon: "key.horizontal")
                     }
-                    settingsLink("Restore from a recovery kit", .recover, icon: "externaldrive.badge.timemachine")
                 }
                 Section {
                     Button(role: .destructive) { confirmingEmergency = true } label: {

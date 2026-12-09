@@ -160,3 +160,10 @@
 "Optional direct relay IP and port" = "Optional direct relay IP and port";
 
 "Could not synchronize. Try again" = "Could not synchronize. Try again";
+"Advanced connection settings" = "Advanced connection settings";
+"Use default relays" = "Use default relays";
+"No relays configured" = "No relays configured";
+"Relays" = "Relays";
+"Custom relays" = "Custom relays";
+"The app uses its built-in list. Your custom relays are saved." = "The app uses its built-in list. Your custom relays are saved.";
+"The app uses the relays you set in advanced connection settings." = "The app uses the relays you set in advanced connection settings.";

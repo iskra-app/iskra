@@ -69,6 +69,7 @@ struct IskraXGroupAttachmentSheet: View {
     let account: IskraXAccountClient
     let room: String
     let mode: Mode
+    var threadRoot: String?
     var didOpenSticker: (String, Data) -> Void = { _, _ in }
     let didStage: ([IskraXGroupWire.Line]) -> Void
 
@@ -886,10 +887,57 @@ struct IskraXGroupAttachmentSheet: View {
                                            "filename":filename, "sticker":publishAsSticker, "route":route])
         guard published.ready == true else { throw IskraXGroupWire.Failure.invalid }
         let response = try await IskraXGroupWire.send(.init(command: "send_attachment", room: room, nonce: nonce,
-                                                           replyTo: reply, operation: operation),
+                                                           replyTo: reply, operation: operation, threadRoot: threadRoot),
                                                     via: account, includesAttachment: true)
         guard let messages = response.messages else { throw IskraXGroupWire.Failure.invalid }
         return messages
+    }
+
+    static func forwardFile(_ file: IskraXGroupWire.Attachment, event: String, from source: String,
+                            to destination: String, nonce: String, operation: String,
+                            via account: IskraXAccountClient) async throws {
+        guard file.sticker != true, file.filename != "voice.m4a",
+              let data = UserDefaults.standard.data(forKey: "iskra-x.blossom-route.v1"),
+              let route = try? JSONDecoder().decode(Route.self, from: data) else {
+            throw IskraXGroupWire.Failure.rejected
+        }
+        let delivery = try await IskraXGroupWire.send(.init(command: "delivery_settings"), via: account)
+        guard let transport = delivery.transport, (transport.proxy != nil) == (transport.mode == .proxied),
+              route.configured(usingProxy: transport.mode == .proxied),
+              var endpoint = try JSONSerialization.jsonObject(with: JSONEncoder().encode(route)) as? [String: Any] else {
+            throw IskraXGroupWire.Failure.rejected
+        }
+        if transport.mode == .proxied { endpoint.removeValue(forKey: "address") }
+
+        try await account.openAttachmentWorkspace()
+        do {
+            let request = try JSONSerialization.data(withJSONObject: [
+                "command": "restore_mls", "room": source, "event_id": event,
+                "routes": [endpoint], "temporary": true
+            ])
+            let restored = try decodePayload(await account.restoreGroupAttachment(request))
+            guard let path = restored.path else { throw IskraXGroupWire.Failure.invalid }
+            defer { try? FileManager.default.removeItem(atPath: path) }
+            guard restored.bytes == file.bytes else { throw IskraXGroupWire.Failure.invalid }
+            let prepare = try JSONSerialization.data(withJSONObject: [
+                "command": "prepare", "room": destination, "operation": operation, "source": path
+            ])
+            _ = try decodePayload(await account.requestAttachmentWorkspace(prepare))
+            let publish = try JSONSerialization.data(withJSONObject: [
+                "command": "publish_mls", "room": destination, "operation": operation,
+                "filename": file.filename, "route": endpoint
+            ])
+            guard try decodePayload(await account.requestAttachmentWorkspace(publish)).ready == true else {
+                throw IskraXGroupWire.Failure.invalid
+            }
+            _ = try await IskraXGroupWire.send(.init(command: "send_attachment", room: destination,
+                                                    nonce: nonce, operation: operation),
+                                              via: account, includesAttachment: true)
+            await account.closeAttachmentWorkspace()
+        } catch {
+            await account.closeAttachmentWorkspace()
+            throw error
+        }
     }
 
     private func request(_ body: [String: Any], restoring: Bool = false) async throws -> Reply.Payload {
@@ -900,6 +948,10 @@ struct IskraXGroupAttachmentSheet: View {
     }
 
     private func payload(_ output: Data) throws -> Reply.Payload {
+        try Self.decodePayload(output)
+    }
+
+    private static func decodePayload(_ output: Data) throws -> Reply.Payload {
         let reply = try JSONDecoder().decode(Reply.self, from: output)
         guard reply.version == 1, reply.error == nil, let payload = reply.data else {
             throw IskraXGroupWire.Failure.invalid

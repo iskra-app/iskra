@@ -11,6 +11,8 @@ import AppKit
 struct IskraXChatSettingsView<Transports: View>: View {
     @AppStorage(ComposerReturnKey.sendsWithCommandReturnKey)
     private var sendsWithCommandReturn = ComposerReturnKey.sendsWithCommandReturnByDefault
+    @AppStorage(ThreadSettings.shownKey) private var threadsShown = ThreadSettings.shown()
+    @AppStorage(ThreadSettings.hidesRepliesKey) private var hidesThreadReplies = ThreadSettings.hidesRepliesByDefault
     @ViewBuilder let transports: Transports
 
     var body: some View {
@@ -26,6 +28,17 @@ struct IskraXChatSettingsView<Transports: View>: View {
                 } footer: {
                     Text(sendsWithCommandReturn ? Strings.Chats.commandReturnOnHelp : Strings.Chats.commandReturnOffHelp)
                 }
+            }
+            Section {
+                Picker(selection: $threadsShown) {
+                    Text(Strings.Chats.threadsAlways).tag(ThreadSettings.Shown.always)
+                    Text(Strings.Chats.threadsLargeRooms).tag(ThreadSettings.Shown.inLargeRooms)
+                    Text(Strings.Chats.threadsNever).tag(ThreadSettings.Shown.never)
+                } label: { Label(Strings.Chats.threads, systemImage: "bubble.left.and.text.bubble.right") }
+                Toggle(isOn: $hidesThreadReplies) { Text(Strings.Chats.threadsHideReplies) }
+                    .disabled(threadsShown == .never)
+            } footer: {
+                Text(Strings.Chats.threadsHelp)
             }
             transports
         }

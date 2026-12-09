@@ -160,3 +160,10 @@
 "Optional direct relay IP and port" = "Прямой IP и порт реле, если нужен";
 
 "Could not synchronize. Try again" = "Не удалось синхронизировать. Повторить";
+"Advanced connection settings" = "Дополнительные параметры";
+"Use default relays" = "Использовать реле по умолчанию";
+"No relays configured" = "Реле не настроены";
+"Relays" = "Реле";
+"Custom relays" = "Свои реле";
+"The app uses its built-in list. Your custom relays are saved." = "Сейчас используется встроенный список. Свои реле можно задать в дополнительных параметрах.";
+"The app uses the relays you set in advanced connection settings." = "Приложение использует реле, заданные в дополнительных параметрах.";

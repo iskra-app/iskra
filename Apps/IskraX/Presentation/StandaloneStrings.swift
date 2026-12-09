@@ -256,7 +256,31 @@ enum Strings {
     }
 
     enum Profile { static let share = LocalizedStringResource("profile.share") }
+    enum Thread {
+        static let title = LocalizedStringResource("thread.title")
+        static let replyInThread = LocalizedStringResource("thread.replyInThread")
+        static func replies(_ count: Int) -> LocalizedStringResource {
+            LocalizedStringResource("thread.replies", defaultValue: "\(count) replies")
+        }
+    }
+
     enum Message {
+        static let forwarded = LocalizedStringResource("message.forwarded")
+        enum Forward {
+            static let title = LocalizedStringResource("message.forward.title")
+            static let prompt = LocalizedStringResource("message.forward.prompt")
+            static let cancel = LocalizedStringResource("message.forward.cancel")
+            static let comment = LocalizedStringResource("message.forward.comment")
+            static let send = LocalizedStringResource("message.forward.send")
+        }
+        enum Selection {
+            static let cancel = LocalizedStringResource("message.selection.cancel")
+            static let deleteTitle = LocalizedStringResource("message.selection.deleteTitle")
+            static let deleteMessage = LocalizedStringResource("message.selection.deleteMessage")
+            static func count(_ count: Int) -> LocalizedStringResource {
+                LocalizedStringResource("message.selection.count", defaultValue: "\(count) selected")
+            }
+        }
         enum Spoken { static let you = LocalizedStringResource("message.spoken.you") }
         enum Menu {
             static let addReaction = MessageMenu.addReaction
@@ -264,6 +288,10 @@ enum Strings {
             static let moreReactions = LocalizedStringResource("message.menu.moreReactions")
             static let close = LocalizedStringResource("message.menu.close")
             static let select = LocalizedStringResource("message.menu.select")
+            static let selectText = LocalizedStringResource("message.menu.selectText")
+            static let copy = LocalizedStringResource("message.menu.copy")
+            static let forward = LocalizedStringResource("message.menu.forward")
+            static let delete = LocalizedStringResource("message.menu.delete")
             static func sentAt(_ date: String) -> LocalizedStringResource {
                 LocalizedStringResource("message.menu.sentAt", defaultValue: "Sent \(date)")
             }
@@ -277,6 +305,12 @@ enum Strings {
     }
 
     enum Chats {
+        static let threads = LocalizedStringResource("chats.threads")
+        static let threadsHelp = LocalizedStringResource("chats.threadsHelp")
+        static let threadsAlways = LocalizedStringResource("chats.threadsAlways")
+        static let threadsLargeRooms = LocalizedStringResource("chats.threadsLargeRooms")
+        static let threadsNever = LocalizedStringResource("chats.threadsNever")
+        static let threadsHideReplies = LocalizedStringResource("chats.threadsHideReplies")
         static let title = LocalizedStringResource("chats.title")
         static let keyboardSection = LocalizedStringResource("chats.keyboardSection")
         static let commandReturn = LocalizedStringResource("chats.commandReturn")
@@ -347,6 +381,7 @@ enum Strings {
     }
 
     enum Room {
+        static let attachBack = LocalizedStringResource("room.attachBack")
         enum Manage { static let namePlaceholder = LocalizedStringResource("room.manage.namePlaceholder") }
         static let detailsTitle = LocalizedStringResource("room.detailsTitle")
         static let tryAgain = LocalizedStringResource("room.tryAgain")
@@ -373,6 +408,36 @@ enum Strings {
         static let sending = LocalizedStringResource("message.delivery.sending")
         static let sent = LocalizedStringResource("message.delivery.sent")
         static let read = LocalizedStringResource("message.delivery.read")
+    }
+
+    enum Poll {
+        static let retract = LocalizedStringResource("poll.retract")
+        static let kind = LocalizedStringResource("poll.kind")
+        static let kindAnonymous = LocalizedStringResource("poll.kindAnonymous")
+        static let ended = LocalizedStringResource("poll.ended")
+        static let multiple = LocalizedStringResource("poll.multiple")
+        static let noVotes = LocalizedStringResource("poll.noVotes")
+        static let hiddenUntilEnd = LocalizedStringResource("poll.hiddenUntilEnd")
+        static let chosen = LocalizedStringResource("poll.chosen")
+        static let end = LocalizedStringResource("poll.end")
+        static let endConfirmTitle = LocalizedStringResource("poll.endConfirmTitle")
+        static let endConfirmMessage = LocalizedStringResource("poll.endConfirmMessage")
+        static let attach = LocalizedStringResource("poll.attach")
+        static let newTitle = LocalizedStringResource("poll.newTitle")
+        static let question = LocalizedStringResource("poll.question")
+        static let questionPlaceholder = LocalizedStringResource("poll.questionPlaceholder")
+        static let answers = LocalizedStringResource("poll.answers")
+        static let answerPlaceholder = LocalizedStringResource("poll.answerPlaceholder")
+        static let addAnswer = LocalizedStringResource("poll.addAnswer")
+        static let removeAnswer = LocalizedStringResource("poll.removeAnswer")
+        static let settings = LocalizedStringResource("poll.settings")
+        static let allowMultiple = LocalizedStringResource("poll.allowMultiple")
+        static let anonymous = LocalizedStringResource("poll.anonymous")
+        static let anonymousFooter = LocalizedStringResource("poll.anonymousFooter")
+        static let send = LocalizedStringResource("poll.send")
+        static func voters(_ count: Int) -> LocalizedStringResource {
+            LocalizedStringResource("poll.voters", defaultValue: "\(count) votes")
+        }
     }
 
     enum MessageMenu {

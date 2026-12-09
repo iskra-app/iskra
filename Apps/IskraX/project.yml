@@ -96,6 +96,13 @@ targets:
       - path: ../../Sources/IskraFeatures/Rooms/MessageReactions.swift
       - path: ../../Sources/IskraFeatures/Rooms/MenuCurtain.swift
       - path: ../../Sources/IskraFeatures/Rooms/SelectionMark.swift
+      - path: ../../Sources/IskraFeatures/Rooms/AttachPanelChrome.swift
+      - path: ../../Sources/IskraFeatures/Rooms/MessageSelectionBar.swift
+      - path: ../../Sources/IskraFeatures/Rooms/PollBubble.swift
+      - path: ../../Sources/IskraFeatures/Rooms/PollComposer.swift
+      - path: ../../Sources/IskraFeatures/Rooms/ThreadLine.swift
+      - path: ../../Core/Sources/IskraCore/Timeline/Poll.swift
+      - path: ../../Core/Sources/IskraCore/Timeline/ThreadSettings.swift
       - path: ../../Sources/IskraFeatures/Support/PageSheet.swift
       - path: ../../Sources/IskraFeatures/Support/InterfaceWash.swift
       - path: ../../Sources/IskraFeatures/Support/QRCode.swift

@@ -163,11 +163,12 @@ enum DeliveryStatus {
 }
 
 enum MessageKind {
-    case text(String), deleted, unreadable
+    case text(String), poll(Poll), deleted, unreadable
 
     var displayed: String {
         switch self {
         case let .text(text): text
+        case let .poll(poll): poll.question
         case .deleted: String(localized: CoreStrings.Preview.deleted)
         case .unreadable: String(localized: CoreStrings.Preview.unreadable)
         }
@@ -201,6 +202,7 @@ struct Message: Identifiable {
     var replyTo: ReplyPreview? = nil
     let reactions: [MessageReaction]
     var carriesReadMark = false
+    var isForwarded = false
 }
 
 enum ComposerContext {
@@ -227,6 +229,11 @@ struct IskraXTextMessageRow: View {
     var onEdit: (() -> Void)?
     var onDelete: (() -> Void)?
     var onReaction: ((String?) -> Void)?
+    var onForward: (() -> Void)?
+    var onThread: (() -> Void)?
+    var onSelect: (() -> Void)?
+    var onVote: (([String]) -> Void)?
+    var onEndPoll: (() -> Void)?
     var favorite: (title: LocalizedStringResource, isSaved: Bool, toggle: () -> Void)?
     var readHere: (title: LocalizedStringResource, mark: () -> Void)?
     var readReceipt: (title: LocalizedStringResource, send: () -> Void)?
@@ -258,7 +265,7 @@ struct IskraXTextMessageRow: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding()
                 }
-                .navigationTitle(String(app: Strings.Message.Menu.select))
+                .navigationTitle(String(app: Strings.Message.Menu.selectText))
                 .toolbarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
@@ -297,6 +304,11 @@ struct IskraXTextMessageRow: View {
 
     private var messageContent: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.close) {
+            if message.isForwarded {
+                Text(Strings.Message.forwarded)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
             if let quote = message.replyTo, let onOpenReply {
                 IskraXMessageTapButton(waitsForDoubleTap: false) {
                     onOpenReply(quote.eventID)
@@ -314,6 +326,10 @@ struct IskraXTextMessageRow: View {
                             Text(file.size).font(.caption).foregroundStyle(.secondary)
                         }
                     } icon: { Image(systemName: file.sticker ? "face.smiling" : "doc") }
+                }
+            } else if case let .poll(poll) = message.kind {
+                PollBubble(poll: poll, style: message.isOwn ? .own : .incoming, canVote: onVote != nil) { choices in
+                    onVote?(choices)
                 }
             } else {
                 Text(message.kind.displayed)
@@ -355,10 +371,17 @@ struct IskraXTextMessageRow: View {
         var main: [MessageMenuAction] = []
         if let onRetry { main.append(.init(title: Strings.Room.tryAgain, systemImage: "arrow.clockwise", perform: onRetry)) }
         if let onReply { main.append(.init(title: Strings.MessageMenu.reply, systemImage: "arrowshape.turn.up.left", perform: onReply)) }
+        if let onThread {
+            main.append(.init(title: Strings.Thread.replyInThread, systemImage: "bubble.left.and.text.bubble.right",
+                              perform: onThread))
+        }
+        if let onForward {
+            main.append(.init(title: Strings.Message.Menu.forward, systemImage: "arrowshape.turn.up.right", perform: onForward))
+        }
         if let onEdit { main.append(.init(title: Strings.MessageMenu.edit, systemImage: "pencil", perform: onEdit)) }
         if case let .text(text) = message.kind, file == nil {
             main.append(.init(title: Strings.MessageMenu.copy, systemImage: "doc.on.doc", perform: { Clipboard.copy(text) }))
-            main.append(.init(title: Strings.Message.Menu.select, systemImage: "text.cursor",
+            main.append(.init(title: Strings.Message.Menu.selectText, systemImage: "text.cursor",
                               perform: { selectingText = true }))
         }
         if let saveSticker {
@@ -370,12 +393,23 @@ struct IskraXTextMessageRow: View {
         if let readHere { main.append(.init(title: readHere.title, systemImage: "bookmark", perform: readHere.mark)) }
         if let readReceipt { main.append(.init(title: readReceipt.title, systemImage: "eye", perform: readReceipt.send)) }
 
-        var groups = main.isEmpty ? [] : [MessageMenuSection(actions: main)]
-        if let onDelete {
-            groups.append(.init(actions: [
-                .init(title: Strings.MessageMenu.delete, systemImage: "trash", manner: .destructive, perform: onDelete)
-            ]))
+        if let onSelect {
+            main.append(.init(title: Strings.Message.Menu.select, systemImage: "checkmark.circle", perform: onSelect))
         }
+        if case let .poll(poll) = message.kind, poll.hasVoted, let onVote {
+            main.append(.init(title: Strings.Poll.retract, systemImage: "arrow.uturn.backward.circle", perform: { onVote([]) }))
+        }
+        var groups = main.isEmpty ? [] : [MessageMenuSection(actions: main)]
+        var destructive: [MessageMenuAction] = []
+        if let onEndPoll {
+            destructive.append(.init(title: Strings.Poll.end, systemImage: "stop.circle",
+                                     manner: .destructive, perform: onEndPoll))
+        }
+        if let onDelete {
+            destructive.append(.init(title: Strings.MessageMenu.delete, systemImage: "trash",
+                                     manner: .destructive, perform: onDelete))
+        }
+        if !destructive.isEmpty { groups.append(.init(actions: destructive)) }
         let date = message.timestamp.formatted(date: .abbreviated, time: .standard)
         let timestamp: LocalizedStringResource = switch message.delivery {
         case .sending, .failed: "\(date)"
@@ -436,6 +470,7 @@ struct IskraXTextComposer: View {
     var onFocusChange: ((Bool) -> Void)?
     let onSend: () -> Void
     var onChooseAttachment: ((IskraXGroupAttachmentSheet.Source) -> Void)?
+    var onChoosePoll: (() -> Void)?
     var onChooseSticker: (() -> Void)?
     @FocusState private var draftFocused: Bool
     @State private var selection: TextSelection?
@@ -459,7 +494,7 @@ struct IskraXTextComposer: View {
             }
             NavigationGlassGroup(spacing: Theme.Spacing.close) {
                 HStack(alignment: .bottom, spacing: Theme.Spacing.close) {
-                    if onChooseAttachment != nil, context?.isEditing != true {
+                    if (onChooseAttachment != nil || onChoosePoll != nil), context?.isEditing != true {
                         Button {
                             withAnimation(attachmentMorph) { attachmentsOpen.toggle() }
                         } label: {
@@ -502,11 +537,16 @@ struct IskraXTextComposer: View {
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { controlsHeight = $0 }
                 .overlay(alignment: .bottomLeading) {
-                    if attachmentsOpen, let onChooseAttachment, context?.isEditing != true {
+                    if attachmentsOpen, context?.isEditing != true {
                         VStack(alignment: .leading, spacing: Theme.Spacing.close) {
-                            attachmentChoice(.photos, title: Strings.Room.attachPhoto, systemImage: "photo", choose: onChooseAttachment)
-                            attachmentChoice(.file, title: Strings.Room.attachFile, systemImage: "doc", choose: onChooseAttachment)
-                            attachmentChoice(.voice, title: Strings.Room.recordVoice, systemImage: "mic", choose: onChooseAttachment)
+                            if let onChooseAttachment {
+                                attachmentChoice("photos", title: Strings.Room.attachPhoto, systemImage: "photo") { onChooseAttachment(.photos) }
+                                attachmentChoice("file", title: Strings.Room.attachFile, systemImage: "doc") { onChooseAttachment(.file) }
+                                attachmentChoice("voice", title: Strings.Room.recordVoice, systemImage: "mic") { onChooseAttachment(.voice) }
+                            }
+                            if let onChoosePoll {
+                                attachmentChoice("poll", title: Strings.Poll.attach, systemImage: "chart.bar.xaxis", choose: onChoosePoll)
+                            }
                         }
                         .padding(.bottom, controlsHeight + Theme.Spacing.close)
                     }
@@ -520,17 +560,17 @@ struct IskraXTextComposer: View {
 
     private var attachmentMorph: Animation { .spring(duration: Theme.Timing.attachPanel, bounce: 0.3) }
 
-    private func attachmentChoice(_ source: IskraXGroupAttachmentSheet.Source, title: LocalizedStringResource,
-                                  systemImage: String, choose: @escaping (IskraXGroupAttachmentSheet.Source) -> Void) -> some View {
+    private func attachmentChoice(_ id: String, title: LocalizedStringResource,
+                                  systemImage: String, choose: @escaping () -> Void) -> some View {
         Button {
             draftFocused = false
             withAnimation(attachmentMorph) { attachmentsOpen = false }
-            choose(source)
+            choose()
         } label: {
             ComposerAttachmentLabel(title: title, systemImage: systemImage)
                 .frame(height: control, alignment: .leading)
                 .navigationGlass(in: .capsule)
-                .navigationGlassID(source, in: attachmentGlass)
+                .navigationGlassID(id, in: attachmentGlass)
                 .contentShape(.capsule)
         }
         .buttonStyle(.plain)
