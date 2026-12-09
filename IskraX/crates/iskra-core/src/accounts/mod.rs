@@ -2,10 +2,10 @@
 
 pub mod channel;
 mod crypto;
-#[cfg(test)]
-mod group_ownership_research;
 pub mod delivery;
 pub mod emergency;
+#[cfg(test)]
+mod group_ownership_research;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod live_head;
 #[cfg(target_arch = "wasm32")]
