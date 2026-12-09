@@ -231,6 +231,14 @@ enum IskraXGroupWire {
             }
         }
 
+        func isAuthorized(for line: Line) -> Bool {
+            switch self {
+            case .edit: line.outgoing && !line.deleted && line.text != nil && line.attachment == nil
+            case .delete: line.outgoing && (line.deleted || line.hasContent)
+            case .reaction: line.hasContent
+            }
+        }
+
         static func acceptsEmoji(_ emoji: String) -> Bool {
             guard emoji.utf8.count <= 128, emoji.count == 1, let first = emoji.unicodeScalars.first,
                   first.properties.isEmoji, !first.properties.isEmojiModifier,
@@ -365,7 +373,7 @@ struct IskraXGroupPresentation {
     }
 
     func canSendReadReceipt(for line: Wire.Line) -> Bool {
-        disclosesRead && !line.outgoing && line.hasContent && line.senderId == room.direct?.peer
+        disclosesRead && !line.outgoing && !line.deleted && line.text != nil && line.senderId == room.direct?.peer
     }
 
     var lastReadReceipt: String? {
@@ -381,6 +389,11 @@ struct IskraXGroupPresentation {
 
     func canEditOrDelete(_ line: Wire.Line) -> Bool {
         canReact(to: line) && line.outgoing
+    }
+
+    func visibleAttachment(for line: Wire.Line) -> Wire.Attachment? {
+        guard !line.deleted, capabilities.contains("native_attachments") else { return nil }
+        return line.attachment
     }
 
     var queuedCount: Int {
@@ -1191,8 +1204,7 @@ struct IskraXGroupConversation: View {
     }
 
     private func attachmentAction(_ line: Wire.Line) -> (name: String, size: String, open: () -> Void)? {
-        guard !line.deleted, let file = line.attachment,
-              presentation?.capabilities.contains("native_attachments") == true else { return nil }
+        guard let file = presentation?.visibleAttachment(for: line) else { return nil }
         let size = ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file)
         return (file.filename, size, { attachmentTransfer = .download(line.id, file) })
     }
@@ -1275,7 +1287,7 @@ struct IskraXGroupConversation: View {
             let latest = try await IskraXGroupPresentation.read(room: room.id, via: account)
             presentation = latest
             guard latest.canChangeMessages, let current = latest.lines.first(where: { $0.id == attempt.id }),
-                  authorized(attempt.change, line: current) else {
+                  attempt.change.isAuthorized(for: current) else {
                 pendingChange = nil
                 if editing?.id == attempt.id { editing = nil }
                 throw Wire.Failure.rejected
@@ -1302,13 +1314,6 @@ struct IskraXGroupConversation: View {
         } catch { failed = true }
     }
 
-    private func authorized(_ change: Wire.MessageChange, line: Wire.Line) -> Bool {
-        switch change {
-        case .edit: line.outgoing && !line.deleted && line.text != nil
-        case .delete: line.outgoing && (line.deleted || line.text != nil)
-        case .reaction: !line.deleted && line.text != nil
-        }
-    }
     #endif
 
     private func syncStatus(_ report: Wire.SyncReport) -> some View {

@@ -177,5 +177,40 @@ struct IskraXGroupWireTests {
         #expect(body == ["command": "send_read_receipt", "room": "room", "nonce": "stable", "event_id": "incoming"])
         #expect(policy == ["command": "set_direct_receipts", "room": "room", "enabled": false])
     }
+
+    @Test("Visible native attachments allow reactions and owner deletion without exposing text receipts or editing")
+    func attachmentPolicy() throws {
+        typealias Wire = IskraXGroupWire
+        let payload = Data("""
+        {"version":1,"data":{"room":
+          {"id":"a","name":"Direct","profile":"native","epoch":1,"status":"active","member_count":2,
+           "direct":{"peer":"peer","receipts":true,"blocked":false,"peer_member":true}},
+          "messages":[
+          {"id":"1","sender_id":"owner","outgoing":true,"edited":false,"deleted":false,"reactions":[],
+           "attachment":{"filename":"own.bin","bytes":100}},
+          {"id":"2","sender_id":"peer","outgoing":false,"edited":false,"deleted":false,"reactions":[],
+           "attachment":{"filename":"peer.bin","bytes":120}},
+          {"id":"3","sender_id":"owner","outgoing":true,"edited":false,"deleted":true,"reactions":[],
+           "attachment":{"filename":"stale.bin","bytes":140}}]}}
+        """.utf8)
+        let data = try Wire.decode(payload)
+        let room = try #require(data.room)
+        let lines = try #require(data.messages)
+        let details = IskraXGroupPresentation(room: room, lines: lines,
+                                               capabilities: ["native_attachments", "native_direct", "group_message_actions"])
+        let unavailable = IskraXGroupPresentation(room: room, lines: lines)
+        let delete = Wire.MessageChange.delete
+        let reaction = Wire.MessageChange.reaction(emoji: "👍", present: true)
+        let edit = Wire.MessageChange.edit("Replacement")
+        #expect(lines.map { details.visibleAttachment(for: $0)?.filename } == ["own.bin", "peer.bin", nil])
+        #expect(lines.allSatisfy { unavailable.visibleAttachment(for: $0) == nil })
+        #expect(lines.map(details.canEditOrDelete) == [true, false, false])
+        #expect(lines.map(details.canReact) == [true, true, false])
+        #expect(lines.map(delete.isAuthorized) == [true, false, true])
+        #expect(delete.isApplied(to: lines[2]))
+        #expect(lines.map(reaction.isAuthorized) == [true, true, false])
+        #expect(!lines.contains(where: edit.isAuthorized))
+        #expect(!lines.contains(where: details.canSendReadReceipt))
+    }
 }
 #endif
