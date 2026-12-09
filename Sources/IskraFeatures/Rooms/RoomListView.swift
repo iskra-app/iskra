@@ -450,19 +450,10 @@ public struct RoomListView: View {
     /// cut to the picture, because a shared background comes with the bar's own margins and
     /// leaves a sliver of glass down either side of anything round. See `RoomAvatarButton`.
     private var accountButton: some View {
-        Button {
-            isShowingSettings = true
-        } label: {
-            Avatar(name: session.displayName,
-                   url: session.avatarURL,
-                   size: Theme.Size.avatarToolbar,
-                   seed: session.userID)
-                .padding(Theme.Spacing.tight)
-                .navigationGlass(in: .circle)
-                .contentShape(.circle)
+        NavigationPortraitButton(title: Text(Strings.Account.settings), action: { isShowingSettings = true }) {
+            Avatar(name: session.displayName, url: session.avatarURL,
+                   size: Theme.Size.avatarToolbar, seed: session.userID)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(Strings.Account.settings))
         .accountMenu()
     }
 
@@ -702,46 +693,13 @@ public struct RoomListView: View {
             if session.roomList.isLoadingInitialRooms {
                 RoomListSkeleton()
             } else {
-                ContentUnavailableView(String(app: Strings.RoomList.emptyTitle),
-                                       systemImage: "bubble.left.and.bubble.right",
-                                       description: Text(Strings.RoomList.emptyMessage))
+                EmptyChatList()
             }
         }
     }
 }
 
 extension View {
-    /// The list's own look, or the Mac's.
-    ///
-    /// `.plain` is the app's: flat rows, hairlines drawn by hand between them, and a row that fills
-    /// its width. `.sidebar` is what every Mac app's source list is made of — inset rows, a rounded
-    /// selection that follows the accent, collapsible headings, and the sidebar material behind all
-    /// of it. Neither is reachable from the other by tweaking: they are two list styles, so this is
-    /// two branches rather than a value.
-    ///
-    /// Flipping the switch changes the identity of the view underneath, which rebuilds the list.
-    /// That is the right trade here — the switch is thrown once, in settings, by somebody who is
-    /// looking at the list precisely to see it change.
-    @ViewBuilder
-    func roomListStyle(nativeSidebar: Bool) -> some View {
-        if nativeSidebar {
-            listStyle(.sidebar)
-        } else {
-            listStyle(.plain)
-                #if os(macOS)
-                // The side columns stand on the grouped page and the conversation on the plain one
-                // (`Color.groupedPage`, `Color.page`), so the window reads as a chat between two
-                // columns rather than as one sheet. Not under the native sidebar, which is meant to
-                // stand on its own material.
-                .scrollContentBackground(.hidden)
-                .background(Color.groupedPage)
-                // A step in from the column's edges, so a chat — and the capsule that marks the open
-                // one — does not run into the window's frame and the divider.
-                .contentMargins(.horizontal, Theme.Spacing.close, for: .scrollContent)
-                #endif
-        }
-    }
-
     /// Where the search field goes.
     ///
     /// The app's own is a floating field at the *bottom*, which is where a thumb already is — see
@@ -1258,22 +1216,6 @@ struct InviteRow: View {
 // URL on the floor, so there was not a single face anywhere in the app. It is now its own
 // view in `Support/Avatar.swift`, and it fetches.
 
-extension View {
-    /// A separator between one row and the next, and nowhere else.
-    ///
-    /// A plain `List` also draws one *above* the first row and *below* the last, which is a
-    /// hairline hanging under the toolbar and another floating beneath the final chat — lines
-    /// that divide a conversation from nothing. Only the interior ones say anything, so the
-    /// two outer edges are switched off at the ends of the list.
-    ///
-    /// The edges are hidden only on the rows that own them, rather than hiding `.top`
-    /// everywhere and keeping `.bottom`: between two rows the two edges are the same line, and
-    /// asking for it to be hidden from either side is enough to lose it.
-    func separatorsBetweenRowsOnly(isFirst: Bool, isLast: Bool) -> some View {
-        listRowSeparator(isFirst ? .hidden : .automatic, edges: .top)
-            .listRowSeparator(isLast ? .hidden : .automatic, edges: .bottom)
-    }
-}
 
 private extension View {
     /// A row of the chat list part of the way in from another folder — see `folderArrival`.

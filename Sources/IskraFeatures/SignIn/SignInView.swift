@@ -35,35 +35,12 @@ public struct SignInView: View {
     }
 
     public var body: some View {
-        GeometryReader { proxy in
-            ScrollViewReader { scroll in
-                ScrollView {
-                    VStack(spacing: Theme.Spacing.generous) {
-                        switch model.step {
-                        case .enteringAddress, .found:
-                            door
-                        case let .ready(options):
-                            signInForm(options)
-                        }
-                        // The foot of the form — what is scrolled to when the keyboard comes up.
-                        Color.clear.frame(height: 0).id(Self.foot)
-                    }
-                    .padding(Theme.Spacing.generous)
-                    .frame(maxWidth: Theme.Size.signInColumn)
-                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                // The keyboard takes the bottom half of the screen, which is exactly where "Next" is:
-                // the column is centred in the whole height, and nothing moved it out from under the
-                // keys. So whenever a field is focused, or the keyboard changes size, the foot of the
-                // form — the button that answers the field — is brought into view above it.
-                .onChange(of: focus) { _, field in
-                    guard field != nil else { return }
-                    showFoot(scroll)
-                }
-                .onChange(of: proxy.size.height) { _, _ in
-                    if focus != nil { showFoot(scroll) }
-                }
+        SignInLayout(focus: focus) {
+            switch model.step {
+            case .enteringAddress, .found:
+                door
+            case let .ready(options):
+                signInForm(options)
             }
         }
         .animation(.smooth, value: model.step)
@@ -74,16 +51,6 @@ public struct SignInView: View {
         }
         .pageSheet(isPresented: $isReadingAboutMatrix) {
             AboutMatrixView()
-        }
-    }
-
-    private static let foot = "sign-in-foot"
-
-    private func showFoot(_ scroll: ScrollViewProxy) {
-        Task {
-            // After the keyboard's own animation has settled the new height.
-            try? await Task.sleep(for: Theme.Timing.timelineSettles)
-            withAnimation(.smooth(duration: Theme.Timing.chrome)) { scroll.scrollTo(Self.foot, anchor: .bottom) }
         }
     }
 
@@ -104,13 +71,7 @@ public struct SignInView: View {
     /// field is empty, and the help for people who have never heard the word "server" is a button
     /// right under it, not a paragraph above it.
     private var door: some View {
-        VStack(spacing: Theme.Spacing.generous) {
-            Spacer(minLength: Theme.Spacing.generous)
-
-            header
-
-            Spacer(minLength: Theme.Spacing.generous)
-
+        SignInDoor(title: Text(Strings.SignIn.title), tagline: Text(Strings.SignIn.tagline)) {
             if case .found = model.step {
                 choice
             } else {
@@ -214,32 +175,6 @@ public struct SignInView: View {
             server
         }
         .transition(.opacity.combined(with: .move(edge: .bottom)))
-    }
-
-    private var header: some View {
-        VStack(spacing: Theme.Spacing.normal) {
-            Group {
-                if let artwork = AppIcon.artwork {
-                    artwork
-                        .resizable()
-                        .scaledToFit()
-                } else {
-                    Image(systemName: "bubble.left.and.bubble.right.fill")
-                        .font(.system(size: Theme.Size.signInMark))
-                        .foregroundStyle(.tint)
-                }
-            }
-            .frame(width: Theme.Size.signInLogo, height: Theme.Size.signInLogo)
-            .accessibilityHidden(true)
-
-            Text(Strings.SignIn.title)
-                .font(.largeTitle.bold())
-
-            Text(Strings.SignIn.tagline)
-                .font(.body)
-                .foregroundStyle(.secondary)
-        }
-        .multilineTextAlignment(.center)
     }
 
     /// Where the account will be, in one line, and "Change" to go back to the field.

@@ -1447,33 +1447,10 @@ struct MessageComposer: View {
     /// `tint` overrides the accent for the one control that is not about the accent: the
     /// microphone, while it is live. Red is not a colour this app chooses — it is what a
     /// recording light has been for a hundred years.
-    @ViewBuilder
     private func icon(_ systemImage: String,
                       isPrimary: Bool,
                       tint: Color? = nil,
                       rotation: Angle = .zero) -> some View {
-        let glyph = Image(systemName: systemImage)
-            .font(.body.weight(.semibold))
-            // `foreground(in:)` and not `foreground`. The difference is the whole of why the send
-            // button came out blank on the colourless theme: mono's plain `foreground` is
-            // `.background`, a *contextual* style meaning "the background of whatever this is drawn
-            // into" — and what this is drawn into is a pill of glass, so the arrow was painted the
-            // colour of the pill it was written on. `AccentTheme` already spells the pair out for
-            // exactly this case; the composer was the one place still asking the other way.
-            .foregroundStyle(isPrimary ? (tint != nil ? AnyShapeStyle(.white) : accent.foreground(in: scheme))
-                                       : AnyShapeStyle(.primary))
-            // Turned *before* the frame, so the frame still centres it. Rotation does not
-            // change a view's layout size, so the glyph spins inside a square that never
-            // moves — and the glass, applied after the frame, never turns at all.
-            .rotationEffect(rotation)
-            .frame(width: control, height: control)
-
-        if isPrimary {
-            glyph.primaryActionGlass(tint: tint ?? accent.solid(in: scheme), in: .circle)
-                .contentShape(.circle)
-        } else {
-            glyph.navigationGlass(in: .circle)
-                .contentShape(.circle)
-        }
+        ComposerControlIcon(symbol: systemImage, size: control, isPrimary: isPrimary, tint: tint, rotation: rotation)
     }
 }

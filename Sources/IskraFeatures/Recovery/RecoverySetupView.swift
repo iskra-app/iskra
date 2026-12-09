@@ -431,16 +431,7 @@ struct RecoverySetupView: View {
 
     private func heading(_ title: LocalizedStringResource,
                          _ message: LocalizedStringResource) -> some View {
-        VStack(spacing: Theme.Spacing.close) {
-            Text(title)
-                .font(.title2.weight(.semibold))
-                .multilineTextAlignment(.center)
-
-            Text(message)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
+        RecoveryPageHeading(title: Text(title), message: Text(message))
     }
 
     /// A button's label while the request behind it is in flight. Everything on this screen talks to

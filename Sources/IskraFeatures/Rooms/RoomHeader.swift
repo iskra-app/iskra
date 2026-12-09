@@ -60,7 +60,7 @@ struct RoomHeader: View {
         Button(action: onOpenDetails) {
             HStack(spacing: Theme.Spacing.close) {
                 RoomAvatar(name: name, url: avatarURL, size: Theme.Size.avatarSmall, seed: avatarSeed, faces: faces)
-                RoomIdentity(name: name, privacy: privacy, subtitle: subtitle, alignment: .leading)
+                ChatHeaderIdentity(name: name, isProtected: privacy == .protected, subtitle: subtitle, alignment: .leading)
             }
             // A title bar is a crowded place and a long room name will happily eat the
             // buttons on either side of it. This keeps the header honest about how much
@@ -90,7 +90,7 @@ struct RoomTitle: View {
 
     var body: some View {
         Button(action: onOpenDetails) {
-            RoomIdentity(name: name, privacy: privacy, subtitle: subtitle, alignment: .center)
+            ChatHeaderIdentity(name: name, isProtected: privacy == .protected, subtitle: subtitle, alignment: .center)
                 .frame(maxWidth: Theme.Size.roomHeader)
                 .contentShape(.rect)
         }
@@ -127,49 +127,10 @@ struct RoomAvatarButton: View {
     var onOpenDetails: () -> Void
 
     var body: some View {
-        Button(action: onOpenDetails) {
+        NavigationPortraitButton(title: Text(Strings.Room.detailsTitle), action: onOpenDetails) {
             RoomAvatar(name: name, url: avatarURL, size: Theme.Size.avatarToolbar, seed: avatarSeed, faces: faces)
-                .padding(Theme.Spacing.tight)
-                .navigationGlass(in: .circle)
-                .contentShape(.circle)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(Strings.Room.detailsTitle))
         .accessibilityHint(Text(Strings.Room.openDetails))
-    }
-}
-
-/// The name, the lock and the line underneath — the part both layouts have in common, told
-/// only which way to align.
-private struct RoomIdentity: View {
-    let name: String
-    let privacy: PrivacyStatus
-    let subtitle: String?
-    let alignment: HorizontalAlignment
-
-    var body: some View {
-        VStack(alignment: alignment, spacing: 0) {
-            HStack(spacing: Theme.Spacing.tight) {
-                Text(name)
-                    .font(.headline)
-                    .lineLimit(1)
-
-                // The same closed lock as the room list, and the only encryption
-                // vocabulary on this screen.
-                if privacy == .protected {
-                    Image(systemName: "lock.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if let subtitle {
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        }
     }
 }
 
