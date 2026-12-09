@@ -84,3 +84,7 @@
 "Choose destination folder" = "保存先のフォルダを選択";
 "Anyone who can access the exported file can read its messages." = "書き出したファイルにアクセスできる人は、誰でもメッセージを読めます。";
 "An archive with this name already exists in that folder" = "選択したフォルダに同じ名前のアーカイブがあります";
+"The account or device name is too long" = "アカウント名またはデバイス名が長すぎます";
+"Use a longer recovery password" = "復旧用パスワードを長くしてください";
+"The recovery password is too long" = "復旧用パスワードが長すぎます";
+"Check the account name, device name and recovery password" = "アカウント名、デバイス名、復旧用パスワードを確認してください";

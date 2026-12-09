@@ -84,3 +84,7 @@
 "Choose destination folder" = "Выбрать папку назначения";
 "Anyone who can access the exported file can read its messages." = "Сообщения сможет прочитать любой, у кого есть доступ к этому файлу.";
 "An archive with this name already exists in that folder" = "В выбранной папке уже есть архив с таким именем";
+"The account or device name is too long" = "Имя аккаунта или устройства слишком длинное";
+"Use a longer recovery password" = "Придумайте пароль для восстановления подлиннее";
+"The recovery password is too long" = "Пароль для восстановления слишком длинный";
+"Check the account name, device name and recovery password" = "Проверьте имя аккаунта, имя устройства и пароль для восстановления";

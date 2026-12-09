@@ -84,3 +84,7 @@
 "Choose destination folder" = "Choose destination folder";
 "Anyone who can access the exported file can read its messages." = "Anyone who can access the exported file can read its messages.";
 "An archive with this name already exists in that folder" = "An archive with this name already exists in that folder";
+"The account or device name is too long" = "The account or device name is too long";
+"Use a longer recovery password" = "Use a longer recovery password";
+"The recovery password is too long" = "The recovery password is too long";
+"Check the account name, device name and recovery password" = "Check the account name, device name and recovery password";

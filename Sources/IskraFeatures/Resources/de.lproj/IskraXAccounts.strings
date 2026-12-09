@@ -84,3 +84,7 @@
 "Choose destination folder" = "Zielordner auswählen";
 "Anyone who can access the exported file can read its messages." = "Wer Zugriff auf die exportierte Datei hat, kann ihre Nachrichten lesen.";
 "An archive with this name already exists in that folder" = "In diesem Ordner gibt es bereits ein Archiv mit diesem Namen";
+"The account or device name is too long" = "Der Konto- oder Gerätename ist zu lang";
+"Use a longer recovery password" = "Verwenden Sie ein längeres Wiederherstellungspasswort";
+"The recovery password is too long" = "Das Wiederherstellungspasswort ist zu lang";
+"Check the account name, device name and recovery password" = "Überprüfen Sie Kontoname, Gerätename und Wiederherstellungspasswort";

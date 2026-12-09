@@ -84,3 +84,7 @@
 "Choose destination folder" = "选择目标文件夹";
 "Anyone who can access the exported file can read its messages." = "任何能够访问导出文件的人都可以阅读其中的消息。";
 "An archive with this name already exists in that folder" = "目标文件夹中已存在同名归档";
+"The account or device name is too long" = "账户或设备名称过长";
+"Use a longer recovery password" = "请使用更长的恢复密码";
+"The recovery password is too long" = "恢复密码过长";
+"Check the account name, device name and recovery password" = "请检查账户名称、设备名称和恢复密码";

@@ -177,6 +177,14 @@ extension IskraXAccountsWire {
         do {
             let empty = try await send("list", to: client)
             guard empty["selected"] is NSNull else { throw Failure.invalid }
+            do {
+                _ = try await send("register", to: client, fields: [
+                    "name": "Account probe", "device": "Probe device", "password": "short"
+                ])
+                throw Failure.invalid
+            } catch Failure.refused("invalid_request") {
+                // A password below the SDK limit must leave the store ready for a second attempt.
+            }
             let password = "Synthetic recovery fixture"
             let exported = try await send("register", to: client, fields: [
                 "name": "Account probe", "device": "Probe device", "password": password

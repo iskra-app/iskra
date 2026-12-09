@@ -84,3 +84,7 @@
 "Choose destination folder" = "Elegir carpeta de destino";
 "Anyone who can access the exported file can read its messages." = "Cualquiera que tenga acceso al archivo exportado puede leer sus mensajes.";
 "An archive with this name already exists in that folder" = "Ya existe un archivo con ese nombre en la carpeta";
+"The account or device name is too long" = "El nombre de la cuenta o del dispositivo es demasiado largo";
+"Use a longer recovery password" = "Usa una contraseña de recuperación más larga";
+"The recovery password is too long" = "La contraseña de recuperación es demasiado larga";
+"Check the account name, device name and recovery password" = "Comprueba el nombre de la cuenta, el del dispositivo y la contraseña de recuperación";

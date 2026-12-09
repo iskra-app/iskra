@@ -359,19 +359,32 @@ struct IskraXAccountView: View {
     }
 
     private var registration: some View {
-        VStack(spacing: Theme.Spacing.roomy) {
+        let accountName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let device = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let issue = registrationIssue(accountName: accountName, device: device)
+        return VStack(spacing: Theme.Spacing.roomy) {
             field("Account name", $name)
             field("Device name", $deviceName)
             Toggle(isOn: $importsNsec) { label("Import a Nostr account") }
             if importsNsec { secret("Nostr secret key", $nsec) }
             secret("Recovery password", $password)
+            if let issue {
+                label(issue).font(.callout).foregroundStyle(.secondary)
+            }
             action("Create recovery kit") {
-                var fields: [String: Any] = ["name": name, "device": deviceName, "password": password]
+                var fields: [String: Any] = ["name": accountName, "device": device, "password": password]
                 if importsNsec { fields["nsec"] = nsec }
                 startExport("register", fields)
             }
-            .disabled(name.isEmpty || deviceName.isEmpty || password.isEmpty || (importsNsec && nsec.isEmpty))
+            .disabled(accountName.isEmpty || device.isEmpty || password.isEmpty || issue != nil || (importsNsec && nsec.isEmpty))
         }
+    }
+
+    private func registrationIssue(accountName: String, device: String) -> LocalizedStringKey? {
+        if accountName.utf8.count > 128 || device.utf8.count > 128 { return "The account or device name is too long" }
+        if !password.isEmpty && password.utf8.count < 8 { return "Use a longer recovery password" }
+        if password.utf8.count > 1024 { return "The recovery password is too long" }
+        return nil
     }
 
     private var verification: some View {
@@ -1190,6 +1203,8 @@ struct IskraXAccountView: View {
             case "wrong_export": problem = "Choose the same recovery kit you saved"
             case "checkpoint", "expired": problem = "The checkpoint response is stale or doesn't match"
             case "file_exists": problem = "An archive with this name already exists in that folder"
+            case "invalid_request" where path.last == .register:
+                problem = "Check the account name, device name and recovery password"
             case "invalid_account", "wrong_identity": problem = "The file or credentials could not be verified"
             default: problem = "The account operation could not be completed"
             }
