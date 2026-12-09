@@ -16,24 +16,14 @@ use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
 use serde::Deserialize;
 use ureq::{
     Agent, Body, Error,
-    config::Config,
     http::{Response, Uri, header},
-    tls::{Certificate, RootCerts, TlsConfig},
-    unversioned::{
-        resolver::{ResolvedSocketAddrs, Resolver},
-        transport::{Connector, DefaultConnector, NextTimeout, RustlsConnector},
-    },
 };
 
 use crate::{
     PrivateProxy,
     attachment_store::{AttachmentStore, BlobUploads},
-    pinned::endpoint_port,
+    https_route::{HttpsDial as Dial, pinned_agent},
 };
-
-#[path = "blossom_route.rs"]
-mod private_route;
-use private_route::{ProxyConnector, ProxyResolver};
 
 const MAX_SEGMENT: usize = CHUNK_BYTES + 16;
 const MAX_DESCRIPTOR: u64 = 8192;
@@ -46,23 +36,6 @@ pub enum UploadEndpoint {
     Bud13,
 }
 
-#[derive(Debug)]
-struct SelectedAddress {
-    authority: String,
-    address: SocketAddr,
-}
-
-impl Resolver for SelectedAddress {
-    fn resolve(&self, uri: &Uri, _: &Config, _: NextTimeout) -> Result<ResolvedSocketAddrs, Error> {
-        if uri.authority().map(|value| value.as_str()) != Some(&self.authority) {
-            return Err(Error::HostNotFound);
-        }
-        let mut addresses = self.empty();
-        addresses.push(self.address);
-        Ok(addresses)
-    }
-}
-
 pub struct Blossom {
     agent: Agent,
     origin: String,
@@ -70,12 +43,6 @@ pub struct Blossom {
     keys: Keys,
     upload_endpoint: UploadEndpoint,
     is_proxied: bool,
-}
-
-#[derive(Clone, Copy)]
-enum Dial {
-    Direct(SocketAddr),
-    Proxy(PrivateProxy),
 }
 
 impl Blossom {
@@ -113,15 +80,6 @@ impl Blossom {
         let uri: Uri = origin.parse().map_err(|_| invalid_origin())?;
         let authority = uri.authority().ok_or_else(invalid_origin)?;
         let host = uri.host().ok_or_else(invalid_origin)?;
-        let port = endpoint_port(authority.as_str(), host).map_err(|_| invalid_origin())?;
-        let usable = match dial {
-            Dial::Direct(address) => {
-                address.port() == port
-                    && !address.ip().is_unspecified()
-                    && !address.ip().is_multicast()
-            }
-            Dial::Proxy(proxy) => proxy.usable(),
-        };
         if origin.len() > 1024
             || uri.scheme_str() != Some("https")
             || uri.path() != "/"
@@ -131,52 +89,11 @@ impl Blossom {
                 rustls::pki_types::ServerName::try_from(host),
                 Ok(rustls::pki_types::ServerName::DnsName(_))
             )
-            || !usable
-            || ca_der.is_empty()
-            || ca_der.len() > 16 * 1024
-            || rustls::RootCertStore::empty()
-                .add(ca_der.to_vec().into())
-                .is_err()
         {
             return Err(invalid_origin());
         }
-        let config = Config::builder()
-            .proxy(None)
-            .https_only(true)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .max_response_header_size(8192)
-            .timeout_connect(Some(Duration::from_secs(8)))
-            .timeout_global(Some(Duration::from_secs(90)))
-            .tls_config(
-                TlsConfig::builder()
-                    .root_certs(RootCerts::new_with_certs(&[
-                        Certificate::from_der(ca_der).to_owned()
-                    ]))
-                    .build(),
-            )
-            .build();
-        let agent = match dial {
-            Dial::Direct(address) => Agent::with_parts(
-                config,
-                DefaultConnector::default(),
-                SelectedAddress {
-                    authority: authority.as_str().to_owned(),
-                    address,
-                },
-            ),
-            Dial::Proxy(proxy) => {
-                let authority = authority.as_str().to_owned();
-                let connector = ProxyConnector {
-                    proxy,
-                    authority: authority.clone(),
-                    host: host.to_owned(),
-                    port,
-                }
-                .chain(RustlsConnector::default());
-                Agent::with_parts(config, connector, ProxyResolver(authority))
-            }
-        };
+        let agent = pinned_agent(&uri, dial, ca_der, Duration::from_secs(90))
+            .map_err(|_| invalid_origin())?;
         Ok(Self {
             agent,
             origin: format!("https://{authority}"),

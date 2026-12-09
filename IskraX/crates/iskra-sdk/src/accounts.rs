@@ -345,6 +345,16 @@ impl Opening {
         self.archive
             .restore_vault(file.advertised_head(), trusted, None, &sources)
     }
+
+    /// Read archive objects from explicitly selected mirrors using a separately
+    /// verified checkpoint. This does not activate the Recovery Kit.
+    pub fn restore_vault_mirrors(
+        &self,
+        trusted: Head,
+        mirrors: &[&dyn Mirror],
+    ) -> std::result::Result<Archive, VaultError> {
+        self.archive.restore_vault(trusted, trusted, None, mirrors)
+    }
 }
 
 pub struct AccountStore {

@@ -5,6 +5,7 @@ mod attachment_api;
 #[path = "native_group_workspace.rs"]
 pub mod group_workspace;
 mod group_workspace_api;
+mod https_route;
 mod native_api;
 mod native_fixture;
 mod pinned;

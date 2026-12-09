@@ -1,25 +1,120 @@
-//! Attach a selected shared proxy tunnel to ureq's streaming HTTP and TLS.
+//! Pinned HTTPS for ciphertext stores. Every connection has an explicit route.
 
 use std::{
     fmt,
     io::{self, Read, Write},
-    net::TcpStream,
+    net::{SocketAddr, TcpStream},
     time::Duration,
 };
 
 use ureq::{
-    Error,
+    Agent, Error,
     config::Config,
     http::Uri,
+    tls::{Certificate, RootCerts, TlsConfig},
     unversioned::{
         resolver::{ResolvedSocketAddrs, Resolver},
-        transport::{Buffers, ConnectionDetails, Connector, LazyBuffers, NextTimeout, Transport},
+        transport::{
+            Buffers, ConnectionDetails, Connector, DefaultConnector, LazyBuffers, NextTimeout,
+            RustlsConnector, Transport,
+        },
     },
 };
 
-use crate::{PrivateProxy, RelayFailure};
+use crate::{PrivateProxy, RelayFailure, pinned::endpoint_port};
 
 const CONNECT_LIMIT: Duration = Duration::from_secs(8);
+
+#[derive(Clone, Copy)]
+pub(crate) enum HttpsDial {
+    Direct(SocketAddr),
+    Proxy(PrivateProxy),
+}
+
+pub(crate) fn pinned_agent(
+    origin: &Uri,
+    dial: HttpsDial,
+    ca_der: &[u8],
+    timeout: Duration,
+) -> io::Result<Agent> {
+    let authority = origin.authority().ok_or_else(invalid_route)?;
+    let host = origin.host().ok_or_else(invalid_route)?;
+    let port = endpoint_port(authority.as_str(), host).map_err(|_| invalid_route())?;
+    let usable = match dial {
+        HttpsDial::Direct(address) => {
+            address.port() == port && !address.ip().is_unspecified() && !address.ip().is_multicast()
+        }
+        HttpsDial::Proxy(proxy) => proxy.usable(),
+    };
+    if origin.scheme_str() != Some("https")
+        || authority.as_str().contains('@')
+        || !usable
+        || ca_der.is_empty()
+        || ca_der.len() > 16 * 1024
+        || rustls::RootCertStore::empty()
+            .add(ca_der.to_vec().into())
+            .is_err()
+    {
+        return Err(invalid_route());
+    }
+    let config = Config::builder()
+        .proxy(None)
+        .https_only(true)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .max_response_header_size(8192)
+        .timeout_connect(Some(timeout.min(CONNECT_LIMIT)))
+        .timeout_global(Some(timeout))
+        .tls_config(
+            TlsConfig::builder()
+                .root_certs(RootCerts::new_with_certs(&[
+                    Certificate::from_der(ca_der).to_owned()
+                ]))
+                .build(),
+        )
+        .build();
+    let authority = authority.as_str().to_owned();
+    Ok(match dial {
+        HttpsDial::Direct(address) => Agent::with_parts(
+            config,
+            DefaultConnector::default(),
+            SelectedAddress { authority, address },
+        ),
+        HttpsDial::Proxy(proxy) => {
+            let connector = ProxyConnector {
+                proxy,
+                authority: authority.clone(),
+                host: host.to_owned(),
+                port,
+            }
+            .chain(RustlsConnector::default());
+            Agent::with_parts(config, connector, ProxyResolver(authority))
+        }
+    })
+}
+
+fn invalid_route() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "invalid pinned HTTPS route")
+}
+
+#[derive(Debug)]
+struct SelectedAddress {
+    authority: String,
+    address: SocketAddr,
+}
+
+impl Resolver for SelectedAddress {
+    fn resolve(&self, uri: &Uri, _: &Config, _: NextTimeout) -> Result<ResolvedSocketAddrs, Error> {
+        if uri.scheme_str() != Some("https")
+            || uri.authority().map(|value| value.as_str()) != Some(&self.authority)
+        {
+            return Err(Error::HostNotFound);
+        }
+        let mut addresses = self.empty();
+        addresses.push(self.address);
+        Ok(addresses)
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct ProxyConnector {
@@ -67,7 +162,7 @@ impl Connector for ProxyConnector {
                     RelayFailure::Unavailable => io::ErrorKind::NotConnected,
                     RelayFailure::Cancelled => io::ErrorKind::Interrupted,
                 };
-                Error::Io(io::Error::new(kind, "selected Blossom proxy unavailable"))
+                Error::Io(io::Error::new(kind, "selected HTTPS proxy unavailable"))
             })?;
         Ok(Some(Tunnel {
             socket,
@@ -86,7 +181,7 @@ pub(super) struct Tunnel {
 
 impl fmt::Debug for Tunnel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BlossomProxyTunnel").finish()
+        f.debug_struct("HttpsProxyTunnel").finish()
     }
 }
 

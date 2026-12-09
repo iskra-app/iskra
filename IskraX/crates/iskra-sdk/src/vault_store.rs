@@ -24,6 +24,9 @@ mod capture;
 pub use capture::{HistoryCapture, PendingHistoryCapture};
 #[path = "vault_capture_api.rs"]
 mod capture_api;
+#[path = "vault_webdav.rs"]
+mod webdav;
+pub use webdav::{VaultWebDav, WebDavCredentials};
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"IXVT");
 const PUBLISH_BATCH: usize = 16;
