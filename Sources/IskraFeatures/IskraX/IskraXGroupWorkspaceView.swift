@@ -1429,6 +1429,9 @@ private struct IskraXGroupDetails: View {
     @State private var confirmingSettings = false
     @State private var enablingSettings = false
     @State private var settingsFailed = false
+    #if ISKRA_X_STANDALONE
+    @State private var canArchive = false
+    #endif
 
     var body: some View {
         NavigationStack {
@@ -1479,6 +1482,19 @@ private struct IskraXGroupDetails: View {
                         }
                     }
                 }
+                #if ISKRA_X_STANDALONE
+                if canArchive {
+                    Section {
+                        NavigationLink {
+                            IskraXVaultCaptureView(account: account, room: presentation.room.id)
+                        } label: {
+                            Label {
+                                Text("Encrypted history archive", tableName: "IskraXVaultCapture", bundle: .main)
+                            } icon: { Image(systemName: "archivebox") }
+                        }
+                    }
+                }
+                #endif
                 if mayEnableSettings {
                     Section {
                         Button(IskraXGroupStrings.text("Use group for draft sync")) { confirmingSettings = true }
@@ -1495,6 +1511,9 @@ private struct IskraXGroupDetails: View {
             }
         }
         .task {
+            #if ISKRA_X_STANDALONE
+            canArchive = presentation.room.status == .active ? await account.supportsVaultCapture() : false
+            #endif
             guard presentation.canCompose, presentation.room.direct == nil, presentation.lines.isEmpty,
                   presentation.capabilities.contains("group_shared_drafts"),
                   let state = try? await IskraXGroupWire.send(.init(command: "settings_sync_status"), via: account) else { return }

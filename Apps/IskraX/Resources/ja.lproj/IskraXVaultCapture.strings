@@ -1,0 +1,16 @@
+"Encrypted history archive" = "暗号化された履歴アーカイブ";
+"Collect chat history" = "チャット履歴を保存";
+"Continue collecting history" = "履歴の保存を続ける";
+"An unfinished copy belongs to another chat." = "別のチャットのコピーが未完了です。";
+"Discard unfinished copy" = "未完了のコピーを破棄";
+"Save encrypted Vault file" = "暗号化した Vault ファイルを保存";
+"Save this checkpoint separately from the archive." = "このチェックポイントはアーカイブとは別に保存してください。";
+"Revision" = "バージョン";
+"Checkpoint hash" = "チェックポイントのハッシュ";
+"Copy checkpoint" = "チェックポイントをコピー";
+"Collect the verified text from this chat into your Vault. The encrypted file contains all chats already collected in this Vault. To open it, use your Recovery Kit and the separately saved checkpoint." = "このチャットの検証済みテキストメッセージを Vault に保存します。暗号化ファイルには、この Vault に保存済みのすべてのチャットが含まれます。開くには、復旧キットと別に保存したチェックポイントを使ってください。";
+"Discard unfinished copy?" = "未完了のコピーを破棄しますか？";
+"Your last completed archive will remain available." = "最後に完了したアーカイブは引き続き利用できます。";
+"Could not open the local Vault." = "ローカルの Vault を開けませんでした。";
+"This folder already contains a Vault file with that revision." = "このフォルダには同じバージョンの Vault ファイルがすでにあります。";
+"Could not save this archive. Check the Vault and try again." = "アーカイブを保存できませんでした。Vault を確認して、もう一度お試しください。";

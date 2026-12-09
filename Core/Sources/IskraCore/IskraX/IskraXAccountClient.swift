@@ -21,12 +21,13 @@ public actor IskraXAccountClient {
     }
 
     private enum WorkspaceKind {
-        case groups, attachments
+        case groups, attachments, vault
 
         var symbolPrefix: String {
             switch self {
             case .groups: "iskra_x_group_workspace"
             case .attachments: "iskra_x_attachment"
+            case .vault: "iskra_x_vault_capture"
             }
         }
 
@@ -34,6 +35,7 @@ public actor IskraXAccountClient {
             switch self {
             case .groups: "native-groups"
             case .attachments: "attachments"
+            case .vault: "native-vault"
             }
         }
 
@@ -41,14 +43,17 @@ public actor IskraXAccountClient {
             switch self {
             case .groups: "Iskra X native group storage v1"
             case .attachments: "Iskra X native attachment storage v1"
+            case .vault: "Iskra X native Vault storage v1"
             }
         }
     }
 
     private typealias OpenWorkspace = @convention(c) (UInt64, UnsafePointer<CChar>, UnsafePointer<UInt8>) -> UInt64
+    private typealias OpenVault = @convention(c) (UInt64, UInt64, UnsafePointer<CChar>, UnsafePointer<UInt8>) -> UInt64
     private static let classicSessions = IskraXScopedSessions<ClassicSession>()
     private static let groupSessions = IskraXScopedSessions<WorkspaceSession>()
     private static let attachmentSessions = IskraXScopedSessions<WorkspaceSession>()
+    private static let vaultSessions = IskraXScopedSessions<WorkspaceSession>()
     private struct StoreScope {
         var probeID: UUID?
         var directory: String { probeID.map { "Iskra-X-Account-Probe-\($0)" } ?? "Iskra-X-Accounts" }
@@ -105,6 +110,7 @@ public actor IskraXAccountClient {
     private let classicSessionID = UUID()
     private let groupSessionID = UUID()
     private let attachmentSessionID = UUID()
+    private let vaultSessionID = UUID()
 
     public init() throws {
         library = try IskraXLibrary(scope: "account")
@@ -207,6 +213,7 @@ public actor IskraXAccountClient {
 
     private func closeAccount() {
         Self.classicSessions.close(classicSessionID)
+        Self.vaultSessions.close(vaultSessionID)
         Self.groupSessions.close(groupSessionID)
         Self.attachmentSessions.close(attachmentSessionID)
         guard id != 0 else { return }
@@ -296,17 +303,40 @@ public actor IskraXAccountClient {
     }
 
     public func openGroupWorkspace() throws {
-        try openWorkspace(.groups, sessions: Self.groupSessions, sessionID: groupSessionID)
+        _ = try openWorkspace(.groups, sessions: Self.groupSessions, sessionID: groupSessionID)
     }
 
     public func openAttachmentWorkspace() throws {
-        try openWorkspace(.attachments, sessions: Self.attachmentSessions, sessionID: attachmentSessionID)
+        _ = try openWorkspace(.attachments, sessions: Self.attachmentSessions, sessionID: attachmentSessionID)
     }
 
+    #if ISKRA_X_STANDALONE
+    func supportsVaultCapture() -> Bool {
+        Self.lifecycle.withLock {
+            id != 0 && !recoveryOnly && scope.state == nil && library.symbol("iskra_x_vault_capture_open") != nil
+        }
+    }
+
+    func openVaultCapture() throws -> UInt64 {
+        try openWorkspace(.vault, sessions: Self.vaultSessions, sessionID: vaultSessionID)
+    }
+
+    func requestVaultCapture(_ body: Data, lease: UInt64, folder: URL? = nil) async throws -> Data {
+        try await requestWorkspace(body, sessions: Self.vaultSessions, sessionID: vaultSessionID,
+                                   closeOnCancellation: true, requiredHandle: lease, securityScopedURL: folder)
+    }
+
+    func closeVaultCapture(_ lease: UInt64) {
+        Self.lifecycle.withLock {
+            if Self.vaultSessions.get(vaultSessionID)?.handle == lease { Self.vaultSessions.close(vaultSessionID) }
+        }
+    }
+    #endif
+
     private func openWorkspace(_ kind: WorkspaceKind, sessions: IskraXScopedSessions<WorkspaceSession>,
-                               sessionID: UUID) throws {
+                               sessionID: UUID) throws -> UInt64 {
         try Task.checkCancellation()
-        try Self.lifecycle.withLock {
+        return try Self.lifecycle.withLock {
             let prefix = kind.symbolPrefix
             guard id != 0, !recoveryOnly, scope.state == nil,
                   let open = library.symbol("\(prefix)_open"),
@@ -322,16 +352,22 @@ public actor IskraXAccountClient {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                      attributes: [.posixPermissions: 0o700])
             let location = switch kind {
-            case .groups: directory.appending(component: "\(identity).sqlite3")
+            case .groups, .vault: directory.appending(component: "\(identity).sqlite3")
             case .attachments: directory.appending(component: identity, directoryHint: .isDirectory)
             }
             let storageKey = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: master),
                                                     salt: Data(kind.keySalt.utf8),
                                                     info: Data(identity.utf8), outputByteCount: 32)
-            let openWorkspace = unsafeBitCast(open, to: OpenWorkspace.self)
             sessions.close(sessionID)
             let handle = location.path.withCString { path in
-                storageKey.withUnsafeBytes { key in openWorkspace(id, path, key.bindMemory(to: UInt8.self).baseAddress!) }
+                storageKey.withUnsafeBytes { key -> UInt64 in
+                    let secret = key.bindMemory(to: UInt8.self).baseAddress!
+                    if kind == .vault {
+                        guard let group = Self.groupSessions.get(groupSessionID) else { return 0 }
+                        return unsafeBitCast(open, to: OpenVault.self)(id, group.handle, path, secret)
+                    }
+                    return unsafeBitCast(open, to: OpenWorkspace.self)(id, path, secret)
+                }
             }
             guard handle != 0 else { throw IskraXFixtureClient.Failure.storage }
             let session = WorkspaceSession(library: library, handle: handle,
@@ -339,6 +375,7 @@ public actor IskraXAccountClient {
                                            free: unsafeBitCast(free, to: IskraXLibrary.Free.self),
                                            close: unsafeBitCast(close, to: IskraXLibrary.Close.self))
             sessions.add(sessionID, scope: scope.directory, session: session) { $0.close($0.handle) }
+            return handle
         }
     }
 
@@ -458,15 +495,17 @@ public actor IskraXAccountClient {
 
     private func requestWorkspace(_ body: Data, sessions: IskraXScopedSessions<WorkspaceSession>,
                                   sessionID: UUID, companion: WorkspaceKind? = nil,
-                                  closeOnCancellation: Bool = false) async throws -> Data {
+                                  closeOnCancellation: Bool = false, requiredHandle: UInt64? = nil,
+                                  securityScopedURL: URL? = nil) async throws -> Data {
         try Task.checkCancellation()
         let binding: (sessions: IskraXScopedSessions<WorkspaceSession>, id: UUID, field: String)? = switch companion {
         case .groups: (Self.groupSessions, groupSessionID, "group_handle")
         case .attachments: (Self.attachmentSessions, attachmentSessionID, "attachment_handle")
-        case nil: nil
+        case .vault, nil: nil
         }
         let (session, requestBody, companionHandle) = try Self.lifecycle.withLock {
-            guard id != 0, !recoveryOnly, scope.state == nil, let session = sessions.get(sessionID) else {
+            guard id != 0, !recoveryOnly, scope.state == nil, let session = sessions.get(sessionID),
+                  requiredHandle == nil || requiredHandle == session.handle else {
                 throw IskraXFixtureClient.Failure.storage
             }
             guard let binding else { return (session, body, nil as UInt64?) }
@@ -481,6 +520,8 @@ public actor IskraXAccountClient {
         // cancels in-flight relay I/O without holding the app lifecycle lock.
         let pending = Task.detached {
             try Task.checkCancellation()
+            let secured = securityScopedURL?.startAccessingSecurityScopedResource() == true
+            defer { if secured { securityScopedURL?.stopAccessingSecurityScopedResource() } }
             return try withExtendedLifetime(session.library) {
                 let output = requestBody.withUnsafeBytes { bytes in
                     session.request(session.handle, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
@@ -514,7 +555,10 @@ public actor IskraXAccountClient {
     }
 
     public func closeGroupWorkspace() {
-        Self.lifecycle.withLock { Self.groupSessions.close(groupSessionID) }
+        Self.lifecycle.withLock {
+            Self.vaultSessions.close(vaultSessionID)
+            Self.groupSessions.close(groupSessionID)
+        }
     }
 
     public func closeAttachmentWorkspace() {
@@ -621,6 +665,7 @@ public actor IskraXAccountClient {
 
     private func completeErasure() throws {
         Self.classicSessions.close(scope: scope.directory)
+        Self.vaultSessions.close(scope: scope.directory)
         Self.groupSessions.close(scope: scope.directory)
         Self.attachmentSessions.close(scope: scope.directory)
         guard let invalidate = library.invalidate, invalidate() != 0 else {
@@ -663,6 +708,7 @@ public actor IskraXAccountClient {
         let account = id
         Self.lifecycle.withLock {
             Self.classicSessions.close(classicSessionID)
+            Self.vaultSessions.close(vaultSessionID)
             Self.groupSessions.close(groupSessionID)
             Self.attachmentSessions.close(attachmentSessionID)
             if account != 0 { library.close(account) }

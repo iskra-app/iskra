@@ -29,6 +29,9 @@ struct IskraXApp: App {
         if CommandLine.arguments.contains("--probe-iskra-x-attachments") {
             IskraXAttachmentProbe.runAndExit()
         }
+        if CommandLine.arguments.contains("--probe-iskra-x-vault-capture") {
+            IskraXVaultCaptureProbe.runAndExit()
+        }
         if IskraXSpeechProbe.wasRequested {
             IskraXSpeechProbe.runAndExit()
         }

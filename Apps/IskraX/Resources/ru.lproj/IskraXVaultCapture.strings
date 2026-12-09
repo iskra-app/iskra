@@ -1,0 +1,16 @@
+"Encrypted history archive" = "Зашифрованный архив переписки";
+"Collect chat history" = "Собрать историю чата";
+"Continue collecting history" = "Продолжить сбор истории";
+"An unfinished copy belongs to another chat." = "Незавершённая копия относится к другому чату.";
+"Discard unfinished copy" = "Удалить незавершённую копию";
+"Save encrypted Vault file" = "Сохранить зашифрованный файл Vault";
+"Save this checkpoint separately from the archive." = "Сохраните контрольную точку отдельно от архива.";
+"Revision" = "Версия";
+"Checkpoint hash" = "Хеш контрольной точки";
+"Copy checkpoint" = "Скопировать контрольную точку";
+"Collect the verified text from this chat into your Vault. The encrypted file contains all chats already collected in this Vault. To open it, use your Recovery Kit and the separately saved checkpoint." = "Добавьте проверенные текстовые сообщения этого чата в Vault. Файл включает все чаты, уже добавленные в этот Vault. Чтобы открыть его, используйте комплект восстановления и сохранённую отдельно контрольную точку.";
+"Discard unfinished copy?" = "Удалить незавершённую копию?";
+"Your last completed archive will remain available." = "Последний завершённый архив останется доступен.";
+"Could not open the local Vault." = "Не удалось открыть локальный Vault.";
+"This folder already contains a Vault file with that revision." = "В этой папке уже есть файл Vault с такой версией.";
+"Could not save this archive. Check the Vault and try again." = "Не удалось сохранить архив. Проверьте Vault и попробуйте ещё раз.";

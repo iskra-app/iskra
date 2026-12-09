@@ -1,0 +1,16 @@
+"Encrypted history archive" = "Archive chiffrée de l’historique";
+"Collect chat history" = "Archiver l’historique de la discussion";
+"Continue collecting history" = "Poursuivre l’archivage de l’historique";
+"An unfinished copy belongs to another chat." = "Une copie inachevée concerne une autre discussion.";
+"Discard unfinished copy" = "Abandonner la copie inachevée";
+"Save encrypted Vault file" = "Enregistrer le fichier Vault chiffré";
+"Save this checkpoint separately from the archive." = "Enregistrez ce point de contrôle séparément de l’archive.";
+"Revision" = "Version";
+"Checkpoint hash" = "Empreinte du point de contrôle";
+"Copy checkpoint" = "Copier le point de contrôle";
+"Collect the verified text from this chat into your Vault. The encrypted file contains all chats already collected in this Vault. To open it, use your Recovery Kit and the separately saved checkpoint." = "Archivez les messages texte vérifiés de cette discussion dans Vault. Le fichier chiffré contient toutes les discussions déjà archivées dans ce coffre. Pour l’ouvrir, utilisez votre kit de récupération et le point de contrôle conservé séparément.";
+"Discard unfinished copy?" = "Abandonner la copie inachevée ?";
+"Your last completed archive will remain available." = "Votre dernière archive complète restera disponible.";
+"Could not open the local Vault." = "Impossible d’ouvrir le coffre local.";
+"This folder already contains a Vault file with that revision." = "Ce dossier contient déjà un fichier Vault de cette version.";
+"Could not save this archive. Check the Vault and try again." = "Impossible d’enregistrer l’archive. Vérifiez le coffre, puis réessayez.";

@@ -1,0 +1,16 @@
+"Encrypted history archive" = "加密聊天记录归档";
+"Collect chat history" = "归档聊天记录";
+"Continue collecting history" = "继续归档聊天记录";
+"An unfinished copy belongs to another chat." = "有一份属于其他聊天的未完成副本。";
+"Discard unfinished copy" = "舍弃未完成的副本";
+"Save encrypted Vault file" = "保存加密的 Vault 文件";
+"Save this checkpoint separately from the archive." = "请将此检查点与归档文件分开保存。";
+"Revision" = "版本";
+"Checkpoint hash" = "检查点哈希值";
+"Copy checkpoint" = "复制检查点";
+"Collect the verified text from this chat into your Vault. The encrypted file contains all chats already collected in this Vault. To open it, use your Recovery Kit and the separately saved checkpoint." = "将此聊天中已验证的文本消息归档到 Vault。加密文件包含已归档到此 Vault 的所有聊天。打开时，请使用恢复套件和单独保存的检查点。";
+"Discard unfinished copy?" = "舍弃未完成的副本吗？";
+"Your last completed archive will remain available." = "你上次完成的归档仍可使用。";
+"Could not open the local Vault." = "无法打开本地 Vault。";
+"This folder already contains a Vault file with that revision." = "此文件夹已包含同一版本的 Vault 文件。";
+"Could not save this archive. Check the Vault and try again." = "无法保存归档。请检查 Vault 后重试。";

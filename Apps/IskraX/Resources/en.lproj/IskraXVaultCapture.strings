@@ -1,0 +1,16 @@
+"Encrypted history archive" = "Encrypted history archive";
+"Collect chat history" = "Collect chat history";
+"Continue collecting history" = "Continue collecting history";
+"An unfinished copy belongs to another chat." = "An unfinished copy belongs to another chat.";
+"Discard unfinished copy" = "Discard unfinished copy";
+"Save encrypted Vault file" = "Save encrypted Vault file";
+"Save this checkpoint separately from the archive." = "Save this checkpoint separately from the archive.";
+"Revision" = "Revision";
+"Checkpoint hash" = "Checkpoint hash";
+"Copy checkpoint" = "Copy checkpoint";
+"Collect the verified text from this chat into your Vault. The encrypted file contains all chats already collected in this Vault. To open it, use your Recovery Kit and the separately saved checkpoint." = "Collect the verified text from this chat into your Vault. The encrypted file contains all chats already collected in this Vault. To open it, use your Recovery Kit and the separately saved checkpoint.";
+"Discard unfinished copy?" = "Discard unfinished copy?";
+"Your last completed archive will remain available." = "Your last completed archive will remain available.";
+"Could not open the local Vault." = "Could not open the local Vault.";
+"This folder already contains a Vault file with that revision." = "This folder already contains a Vault file with that revision.";
+"Could not save this archive. Check the Vault and try again." = "Could not save this archive. Check the Vault and try again.";
