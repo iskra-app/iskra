@@ -7,39 +7,50 @@ import Synchronization
 /// The probe never constructs a capture session or invokes an attachment API.
 @MainActor
 enum IskraXVideoNoteWriterProbe {
+    static var wasRequested: Bool { CommandLine.arguments.contains("--probe-iskra-x-video-note-writer") }
+
     nonisolated static func runAndExit() -> Never {
-        Task { @MainActor in
-            do {
-                try await run()
-                print("Iskra X video note writer: synthetic format change, one duration cap, square crop, black corners, AAC and cleanup verified")
-                exit(0)
-            } catch let failure as CheckFailure {
-                print("Iskra X video note writer: failed at \(failure.check)")
-                exit(1)
-            } catch {
-                print("Iskra X video note writer: verification failed")
-                exit(1)
-            }
-        }
+        Task { @MainActor in await runInScene() }
+        while true { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1)) }
+    }
+
+    static func runInScene() async -> Never {
+        let progress = Progress()
         Task.detached {
             try? await Task.sleep(for: .seconds(45))
-            print("Iskra X video note writer: timed out")
+            let stage = progress.stage.withLock { $0 }
+            print("Iskra X video note writer: timed out at \(stage)")
             exit(2)
         }
-        while true { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1)) }
+        do {
+            try await run(progress: progress)
+            print("Iskra X video note writer: synthetic format change, one duration cap, square crop, black corners, AAC and cleanup verified")
+            exit(0)
+        } catch let failure as CheckFailure {
+            print("Iskra X video note writer: failed at \(failure.check)")
+            exit(1)
+        } catch {
+            let stage = progress.stage.withLock { $0 }
+            print("Iskra X video note writer: verification failed at \(stage)")
+            exit(1)
+        }
     }
 
     private struct CheckFailure: Error {
         let check: String
     }
 
-    private enum Take: Equatable, Sendable { case full, cancel, empty }
+    private enum Take: String, Sendable { case full, cancel, empty }
 
     private final class Caps: Sendable {
         let value = Mutex(0)
     }
 
-    private static func run() async throws {
+    private final class Progress: Sendable {
+        let stage = Mutex("startup")
+    }
+
+    private static func run(progress: Progress) async throws {
         let manager = FileManager.default
         let folder = manager.temporaryDirectory.appending(component: "Iskra-X-Video-Note-Probe-\(UUID())", directoryHint: .isDirectory)
         try manager.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -47,25 +58,29 @@ enum IskraXVideoNoteWriterProbe {
         let cancelled = folder.appending(component: "cancelled.mov")
         let empty = folder.appending(component: "empty.mov")
         let caps = Caps()
-        guard try await write(.cancel, to: cancelled, caps: caps) == nil,
-              try await write(.empty, to: empty, caps: caps) == nil,
+        guard try await write(.cancel, to: cancelled, caps: caps, progress: progress) == nil,
+              try await write(.empty, to: empty, caps: caps, progress: progress) == nil,
               !manager.fileExists(atPath: cancelled.path), !manager.fileExists(atPath: empty.path) else {
             throw CheckFailure(check: "cancelled and empty takes")
         }
         let source = folder.appending(component: "synthetic.mov")
-        guard try await write(.full, to: source, caps: caps) == source, caps.value.withLock({ $0 }) == 1 else {
+        guard try await write(.full, to: source, caps: caps, progress: progress) == source,
+              caps.value.withLock({ $0 }) == 1 else {
             throw CheckFailure(check: "write and duration cap")
         }
         let original = AVURLAsset(url: source)
+        progress.stage.withLock { $0 = "source tracks" }
         guard let sourceTrack = try await original.loadTracks(withMediaType: .video).first,
               try await sourceTrack.load(.naturalSize) == CGSize(width: 640, height: 480),
               try await original.load(.duration).seconds < 1.5,
               try await original.loadTracks(withMediaType: .audio).count == 1 else {
             throw CheckFailure(check: "source dimensions, cap and audio")
         }
+        progress.stage.withLock { $0 = "square export" }
         let square = try await SquareVideoExporter.square(source)
         defer { try? manager.removeItem(at: square) }
         let asset = AVURLAsset(url: square)
+        progress.stage.withLock { $0 = "exported tracks" }
         guard let track = try await asset.loadTracks(withMediaType: .video).first,
               try await track.load(.naturalSize) == CGSize(width: 480, height: 480),
               let soundtrack = try await asset.loadTracks(withMediaType: .audio).first,
@@ -76,6 +91,7 @@ enum IskraXVideoNoteWriterProbe {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = CMTime(value: 3, timescale: 30)
+        progress.stage.withLock { $0 = "pixel decode" }
         let first = try await generator.image(at: CMTime(value: 4, timescale: 30)).image
         let second = try await generator.image(at: CMTime(value: 23, timescale: 30)).image
         guard try brightness(of: first, x: 4, y: 4) < 16,
@@ -84,6 +100,7 @@ enum IskraXVideoNoteWriterProbe {
               try brightness(of: second, x: 240, y: 240) > 140 else {
             throw CheckFailure(check: "decoded round mask and second frame format")
         }
+        progress.stage.withLock { $0 = "cleanup" }
         try manager.removeItem(at: square)
         try manager.removeItem(at: folder)
         guard !manager.fileExists(atPath: square.path), !manager.fileExists(atPath: folder.path) else {
@@ -91,9 +108,10 @@ enum IskraXVideoNoteWriterProbe {
         }
     }
 
-    private nonisolated static func write(_ take: Take, to url: URL, caps: Caps) async throws -> URL? {
+    private nonisolated static func write(_ take: Take, to url: URL, caps: Caps, progress: Progress) async throws -> URL? {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL?, any Error>) in
             DispatchQueue(label: "wtf.iskra.x.video-note.probe.frames").async {
+                progress.stage.withLock { $0 = "\(take.rawValue) writer setup" }
                 let settings: [String: Any] = [
                     AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100,
                     AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64_000,
@@ -106,6 +124,7 @@ enum IskraXVideoNoteWriterProbe {
                 }
                 do {
                     if take != .empty {
+                        progress.stage.withLock { $0 = "\(take.rawValue) video frames" }
                         for index in 0..<(take == .cancel ? 5 : 30) {
                             let wide = index < 15
                             let stamp = CMTime(value: Int64(index), timescale: 30)
@@ -115,17 +134,20 @@ enum IskraXVideoNoteWriterProbe {
                         }
                     }
                     if take == .cancel {
+                        progress.stage.withLock { $0 = "cancel writing" }
                         writer.cancel()
                         continuation.resume(returning: nil)
                         return
                     }
                     if take == .full {
+                        progress.stage.withLock { $0 = "audio and duration cap" }
                         writer.append(audio: try silence())
                         for offset in 0...1 {
                             let time = CMTime(seconds: VideoNote.maximumDuration + Double(offset), preferredTimescale: 30)
                             writer.append(video: try frame(width: 640, height: 480, value: 255, at: time))
                         }
                     }
+                    progress.stage.withLock { $0 = "\(take.rawValue) finish writing" }
                     writer.finish { continuation.resume(returning: $0) }
                 } catch {
                     writer.cancel()

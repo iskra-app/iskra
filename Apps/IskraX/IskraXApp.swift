@@ -35,9 +35,11 @@ struct IskraXApp: App {
         if CommandLine.arguments.contains("--probe-iskra-x-view-once-image") {
             IskraXViewOnceProbe.runAndExit()
         }
-        if CommandLine.arguments.contains("--probe-iskra-x-video-note-writer") {
+        #if !targetEnvironment(simulator)
+        if IskraXVideoNoteWriterProbe.wasRequested {
             IskraXVideoNoteWriterProbe.runAndExit()
         }
+        #endif
         if IskraXSpeechProbe.wasRequested {
             IskraXSpeechProbe.runAndExit()
         }
@@ -47,7 +49,9 @@ struct IskraXApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG && targetEnvironment(simulator)
-            if IskraXInvitationVisualProbe.wasRequested { IskraXInvitationVisualProbe() }
+            if IskraXVideoNoteWriterProbe.wasRequested {
+                Color.clear.task { await IskraXVideoNoteWriterProbe.runInScene() }
+            } else if IskraXInvitationVisualProbe.wasRequested { IskraXInvitationVisualProbe() }
             else { initialView }
             #else
             initialView
