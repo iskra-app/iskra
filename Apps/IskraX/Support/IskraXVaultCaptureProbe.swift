@@ -38,7 +38,12 @@ enum IskraXVaultCaptureProbe {
         let folder = manager.temporaryDirectory.appending(component: "Iskra-X-Vault-Capture-Probe-\(probeID)",
                                                           directoryHint: .isDirectory)
         try manager.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        #if targetEnvironment(simulator)
+        var retainFixture = false
+        defer { if !retainFixture { try? manager.removeItem(at: folder) } }
+        #else
         defer { try? manager.removeItem(at: folder) }
+        #endif
         let output = folder.appending(component: "Export", directoryHint: .isDirectory)
         try manager.createDirectory(at: output, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
 
@@ -103,6 +108,19 @@ enum IskraXVaultCaptureProbe {
                   !manager.fileExists(atPath: journal.path) else { throw Failure(stage: "archive-only recovery boundary") }
             await client.close()
             try await client.removeProbeData(probeID)
+            #if targetEnvironment(simulator)
+            if CommandLine.arguments.contains("--retain-synthetic-vault-fixture") {
+                let fixture: [String: Any] = [
+                    "root": rootID, "kit": kit.lastPathComponent, "recovery_key": key, "password": password,
+                    "vault": "\(output.lastPathComponent)/\(exported.lastPathComponent)",
+                    "revision": head.revision, "hash": head.hash
+                ]
+                try JSONSerialization.data(withJSONObject: fixture, options: [.sortedKeys])
+                    .write(to: folder.appending(component: "fixture.json"), options: [.atomic])
+                retainFixture = true
+                print("Iskra X Vault capture: retained synthetic fixture \(folder.path)")
+            }
+            #endif
         } catch {
             await client.close()
             try? await client.removeProbeData(probeID)
