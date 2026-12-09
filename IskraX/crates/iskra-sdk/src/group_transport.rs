@@ -49,6 +49,13 @@ pub(super) enum TransportPurpose {
 }
 
 impl GroupTransport {
+    pub(crate) fn proxy(self) -> Option<PrivateProxy> {
+        match self {
+            Self::Direct {} => None,
+            Self::Private { proxy } => Some(proxy.into()),
+        }
+    }
+
     fn validate(self) -> Result<Self> {
         if matches!(self, Self::Private { proxy } if !PrivateProxy::from(proxy).usable()) {
             return Err(SdkError::InvalidRequest);

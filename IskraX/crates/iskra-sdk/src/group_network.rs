@@ -673,6 +673,22 @@ pub(crate) fn accept_invite<C: Clock>(
 }
 
 impl Workspace<'_, '_> {
+    pub(crate) fn media_transport(
+        &self,
+        room: ConversationId,
+        member: MemberIdentity,
+    ) -> Result<GroupTransport> {
+        if settings::settings_room(self.groups.db)? == Some(room) {
+            return Err(SdkError::Policy);
+        }
+        let local = self.authority(&self.local_package(room)?)?;
+        if local.trusted().identity() != member {
+            return Err(SdkError::Policy);
+        }
+        self.groups.application_route(room, local.trusted())?;
+        GroupTransport::load(self.groups.db)
+    }
+
     pub(crate) fn group_members(&mut self, room: ConversationId) -> Result<Value> {
         let local = self.authority(&self.local_package(room)?)?;
         self.groups.application_route(room, local.trusted())?;

@@ -36,6 +36,8 @@ use tempfile::tempdir;
 
 #[path = "group_workspace_cases/attachments.rs"]
 mod attachments;
+#[path = "group_workspace_cases/private_media.rs"]
+mod private_media;
 #[path = "group_workspace_cases/settings_bootstrap.rs"]
 mod settings_bootstrap;
 #[path = "group_workspace_cases/vault.rs"]
@@ -232,9 +234,15 @@ fn verified_native_history_opens_with_its_recovery_kit() {
     exercise_selected_group(GroupExercise::Vault);
 }
 
+#[test]
+fn selected_native_media_inherits_private_workspace_transport() {
+    exercise_selected_group(GroupExercise::PrivateMedia);
+}
+
 enum GroupExercise {
     Control,
     Vault,
+    PrivateMedia,
 }
 
 fn exercise_selected_group(exercise: GroupExercise) {
@@ -321,7 +329,7 @@ fn exercise_selected_group(exercise: GroupExercise) {
         GroupExercise::Control => &[
             WrongAck, Publish, History, Publish, History, Publish, History,
         ],
-        GroupExercise::Vault => &[WrongAck, Publish, History],
+        GroupExercise::Vault | GroupExercise::PrivateMedia => &[WrongAck, Publish, History],
     });
     let publish = |store: &mut Store<SystemClock>, id| {
         publish_selected_group_control(
@@ -466,6 +474,11 @@ fn exercise_selected_group(exercise: GroupExercise) {
     };
     match exercise {
         GroupExercise::Control => attachments::exchange(group_fixture),
+        GroupExercise::PrivateMedia => {
+            server.join().unwrap();
+            private_media::exchange(group_fixture);
+            return;
+        }
         GroupExercise::Vault => {
             server.join().unwrap();
             vault::verified_native_history_opens_with_its_recovery_kit(group_fixture, &guest_kit);

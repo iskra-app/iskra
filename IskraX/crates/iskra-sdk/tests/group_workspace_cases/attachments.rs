@@ -53,7 +53,7 @@ fn call(
     json
 }
 
-fn group(handle: u64, request: Value) -> Value {
+pub(super) fn group(handle: u64, request: Value) -> Value {
     call(
         handle,
         request,
@@ -62,7 +62,7 @@ fn group(handle: u64, request: Value) -> Value {
     )
 }
 
-fn attachment(handle: u64, request: Value) -> Value {
+pub(super) fn attachment(handle: u64, request: Value) -> Value {
     call(
         handle,
         request,
@@ -72,7 +72,11 @@ fn attachment(handle: u64, request: Value) -> Value {
 }
 
 fn blossom() -> (Value, JoinHandle<()>) {
-    let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    blossom_at("localhost")
+}
+
+pub(super) fn blossom_at(host: &'static str) -> (Value, JoinHandle<()>) {
+    let certificate = rcgen::generate_simple_self_signed(vec![host.to_owned()]).unwrap();
     let config =
         ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_safe_default_protocol_versions()
@@ -87,7 +91,7 @@ fn blossom() -> (Value, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let route = json!({
-        "origin":format!("https://localhost:{}", address.port()),
+        "origin":format!("https://{host}:{}", address.port()),
         "address":address.to_string(),
         "certificate": STANDARD.encode(certificate.cert.der()),
         "upload":"bud02",
@@ -106,6 +110,7 @@ fn blossom() -> (Value, JoinHandle<()>) {
             let mut reader = BufReader::new(tls);
             let mut first = String::new();
             reader.read_line(&mut first).unwrap();
+            assert_eq!(reader.get_ref().conn.server_name(), Some(host));
             let mut fields = first.split_ascii_whitespace();
             let method = fields.next().unwrap();
             let path = fields.next().unwrap();
@@ -184,7 +189,12 @@ pub(super) struct GroupFixture<'a> {
     pub monotonic: u64,
 }
 
-fn pending(database: &Path, room: ConversationId, event: EventId, owner: TrustedLeaf<'_>) -> Event {
+pub(super) fn pending(
+    database: &Path,
+    room: ConversationId,
+    event: EventId,
+    owner: TrustedLeaf<'_>,
+) -> Event {
     let mut store = Store::open(database, &[3; 32], SystemClock).unwrap();
     let carriers = store
         .native_groups()
@@ -198,7 +208,7 @@ fn pending(database: &Path, room: ConversationId, event: EventId, owner: Trusted
     serde_json::from_slice(bytes).unwrap()
 }
 
-fn event_id(id: &Value) -> EventId {
+pub(super) fn event_id(id: &Value) -> EventId {
     EventId(
         hex::decode(id.as_str().unwrap())
             .unwrap()

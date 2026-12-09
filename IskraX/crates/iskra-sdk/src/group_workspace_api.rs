@@ -5,7 +5,7 @@ use std::{
     ffi::{CStr, CString, c_char},
     path::Path,
     sync::{
-        Arc, LazyLock, Mutex, Weak,
+        Arc, LazyLock, Mutex, RwLock, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -37,8 +37,10 @@ struct Session {
 }
 
 struct ActiveSession {
+    account: u64,
     session: Mutex<Session>,
     closed: AtomicBool,
+    media_transport: RwLock<()>,
 }
 
 #[derive(Deserialize)]
@@ -261,7 +263,12 @@ impl Session {
         Ok(Self { account, groups })
     }
 
-    fn execute(&mut self, command: Request, closed: &dyn Fn() -> bool) -> Result<Value, Error> {
+    fn execute(
+        &mut self,
+        handle: u64,
+        command: Request,
+        closed: &dyn Fn() -> bool,
+    ) -> Result<Value, Error> {
         if closed() {
             return Err(Error::Storage(SdkError::Cancelled));
         }
@@ -287,6 +294,7 @@ impl Session {
                 let attachment = crate::attachment_api::published_group_attachment(
                     attachment_handle,
                     self.account,
+                    handle,
                     room,
                     operation,
                 )
@@ -426,7 +434,7 @@ impl Session {
             let mut workspace = Workspace::open(self.groups.native_groups(), identity, false)?;
             let response = match command {
                 Request::List => {
-                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_private_transport", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct", "native_attachments", "group_invitation_policy", "group_search"], "rooms":workspace.rooms()?})
+                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_private_transport", "group_private_media_transport", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct", "native_attachments", "group_invitation_policy", "group_search"], "rooms":workspace.rooms()?})
                 }
                 Request::Create { name } => {
                     let room = workspace.create(&name)?;
@@ -532,6 +540,56 @@ pub(crate) fn with_visible_attachment<R>(
     .map_err(|_| SdkError::Policy)?
 }
 
+pub(crate) struct MediaWorkspace(Arc<ActiveSession>);
+
+impl MediaWorkspace {
+    pub(crate) fn open(account: u64, handle: Option<u64>) -> Result<Self, SdkError> {
+        let sessions = SESSIONS.lock().map_err(|_| SdkError::Storage)?;
+        let session = if let Some(handle) = handle {
+            sessions.get(&handle).ok_or(SdkError::Cancelled)?
+        } else {
+            let mut candidates = sessions.values().filter(|group| group.account == account);
+            let matched = candidates.next().ok_or(SdkError::Policy)?;
+            if candidates.next().is_some() {
+                return Err(SdkError::Policy);
+            }
+            matched
+        };
+        if session.account != account || session.closed.load(Ordering::Acquire) {
+            return Err(SdkError::Policy);
+        }
+        Ok(Self(session.clone()))
+    }
+
+    pub(crate) fn with_transport<R>(
+        &self,
+        room: ConversationId,
+        member: MemberIdentity,
+        operation: impl FnOnce(network::GroupTransport, &dyn Fn() -> bool) -> Result<R, SdkError>,
+    ) -> Result<R, SdkError> {
+        // A policy transition cannot leave a previous direct operation
+        // active after the newly selected private mode has taken effect.
+        let _policy = self
+            .0
+            .media_transport
+            .try_read()
+            .map_err(|_| SdkError::Busy)?;
+        let closed = || self.0.closed.load(Ordering::Acquire);
+        let transport = {
+            let mut group = self.0.session.try_lock().map_err(|_| SdkError::Busy)?;
+            with_selected_native(group.account, |identity| {
+                if closed() {
+                    return Err(SdkError::Cancelled);
+                }
+                Workspace::open(group.groups.native_groups(), identity, false)?
+                    .media_transport(room, member)
+            })
+            .map_err(|_| SdkError::Policy)??
+        };
+        operation(transport, &closed)
+    }
+}
+
 pub(crate) struct VaultWorkspace(Weak<ActiveSession>);
 
 impl VaultWorkspace {
@@ -608,8 +666,10 @@ pub unsafe extern "C" fn iskra_x_group_workspace_open(
         sessions.insert(
             handle,
             Arc::new(ActiveSession {
+                account,
                 session: Mutex::new(session),
                 closed: AtomicBool::new(false),
+                media_transport: RwLock::new(()),
             }),
         );
         handle
@@ -632,7 +692,7 @@ pub unsafe extern "C" fn iskra_x_group_workspace_request(
                 return Err(Error::Storage(SdkError::InvalidRequest));
             }
             let input = unsafe { std::slice::from_raw_parts(request, length) };
-            let command = serde_json::from_slice(input)
+            let command: Request = serde_json::from_slice(input)
                 .map_err(|_| Error::Storage(SdkError::InvalidRequest))?;
             let session = SESSIONS
                 .lock()
@@ -640,11 +700,21 @@ pub unsafe extern "C" fn iskra_x_group_workspace_request(
                 .get(&handle)
                 .cloned()
                 .ok_or(Error::Storage(SdkError::InvalidRequest))?;
+            let _transport_change = if matches!(&command, Request::SetTransport { .. }) {
+                Some(
+                    session
+                        .media_transport
+                        .try_write()
+                        .map_err(|_| Error::Storage(SdkError::Busy))?,
+                )
+            } else {
+                None
+            };
             let result = session
                 .session
                 .lock()
                 .map_err(|_| Error::Storage(SdkError::Storage))?
-                .execute(command, &|| session.closed.load(Ordering::Acquire));
+                .execute(handle, command, &|| session.closed.load(Ordering::Acquire));
             if session.closed.load(Ordering::Acquire) {
                 Err(Error::Storage(SdkError::Cancelled))
             } else {
@@ -2021,6 +2091,7 @@ mod tests {
                 "group_message_actions",
                 "group_relay_pool",
                 "group_private_transport",
+                "group_private_media_transport",
                 "group_shared_drafts",
                 "group_membership_controls",
                 "group_organization",

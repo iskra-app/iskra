@@ -40,7 +40,7 @@ use crate::{
     attachment_store::{AttachmentJobs, AttachmentStore, BlobUploads, publish},
     attachment_transfer::{AttachmentTransfers, AttachmentUpload},
     blossom::{Blossom, UploadEndpoint, fetch_to_cache, uniform_routes},
-    group_workspace_api::with_visible_attachment,
+    group_workspace_api::{MediaWorkspace, VaultWorkspace, with_visible_attachment},
     storage::apply_key,
 };
 
@@ -69,6 +69,7 @@ enum Request {
         filename: String,
     },
     PublishMls {
+        group_handle: Option<u64>,
         operation: String,
         room: String,
         filename: String,
@@ -134,7 +135,13 @@ enum Upload {
 }
 
 impl Route {
-    fn connector(&self, keys: Keys) -> Result<Blossom> {
+    fn connector(&self, keys: Keys, inherited: Option<PrivateProxy>) -> Result<Blossom> {
+        let configured = self.proxy.map(PrivateProxy::from);
+        if inherited.is_some_and(|proxy| {
+            self.address.is_some() || configured.is_some_and(|candidate| candidate != proxy)
+        }) {
+            return Err(SdkError::Policy);
+        }
         if self.certificate.len() > 22_000 {
             return Err(SdkError::InvalidRequest);
         }
@@ -145,12 +152,12 @@ impl Route {
             Upload::Bud02 => UploadEndpoint::Bud02,
             Upload::Bud13 => UploadEndpoint::Bud13,
         };
-        match (self.address, self.proxy) {
+        match (self.address, inherited.or(configured)) {
             (Some(address), None) => {
                 Blossom::resolved(&self.origin, address, &certificate, keys, endpoint)
             }
             (None, Some(proxy)) => {
-                Blossom::proxied(&self.origin, proxy.into(), &certificate, keys, endpoint)
+                Blossom::proxied(&self.origin, proxy, &certificate, keys, endpoint)
             }
             _ => return Err(SdkError::InvalidRequest),
         }
@@ -171,6 +178,7 @@ struct Workspace {
 struct Session {
     account: u64,
     member: MemberIdentity,
+    group: Option<u64>,
     closed: AtomicBool,
     workspace: Mutex<Workspace>,
 }
@@ -212,6 +220,27 @@ impl Session {
 
     fn cancelled(&self) -> bool {
         self.check().is_err()
+    }
+
+    fn with_transport<R>(
+        &self,
+        requested: Option<u64>,
+        room: Digest,
+        require_group: bool,
+        operation: impl FnOnce(Option<PrivateProxy>, &dyn Fn() -> bool) -> Result<R>,
+    ) -> Result<R> {
+        if matches!((self.group, requested), (Some(bound), Some(handle)) if bound != handle) {
+            return Err(SdkError::Policy);
+        }
+        let handle = self.group.or(requested);
+        if !require_group && handle.is_none() {
+            return operation(None, &|| self.cancelled());
+        }
+        let workspace = MediaWorkspace::open(self.account, handle)?;
+        workspace.with_transport(ConversationId(room), self.member, |transport, closed| {
+            let cancelled = || closed() || self.cancelled();
+            operation(transport.proxy(), &cancelled)
+        })
     }
 }
 
@@ -366,21 +395,23 @@ impl Workspace {
                 route,
             } => {
                 let (operation, room) = ids(&operation, &room)?;
-                let manifest = self.load(operation, room)?;
-                let mut remote = CheckedUploads {
-                    connector: route.connector(self.keys.clone())?,
-                    cancelled: &cancelled,
-                };
-                if let Err(error) = publish(&manifest, &self.cache, &mut remote, &cancelled) {
-                    session.check()?;
-                    return Err(attachment(error));
-                }
-                session.check()?;
-                self.scope_db.execute(
-                    "INSERT OR IGNORE INTO attachment_published VALUES(?1,?2)",
-                    params![&operation[..], &room[..]],
-                )?;
-                self.summary(operation, room, &manifest)
+                session.with_transport(None, room, false, |proxy, cancelled| {
+                    let manifest = self.load(operation, room)?;
+                    let mut remote = CheckedUploads {
+                        connector: route.connector(self.keys.clone(), proxy)?,
+                        cancelled,
+                    };
+                    if let Err(error) = publish(&manifest, &self.cache, &mut remote, cancelled) {
+                        check_selected(session, cancelled)?;
+                        return Err(attachment(error));
+                    }
+                    check_selected(session, cancelled)?;
+                    self.scope_db.execute(
+                        "INSERT OR IGNORE INTO attachment_published VALUES(?1,?2)",
+                        params![&operation[..], &room[..]],
+                    )?;
+                    self.summary(operation, room, &manifest)
+                })
             }
             Request::Restore {
                 operation,
@@ -389,70 +420,76 @@ impl Workspace {
                 filename,
             } => {
                 let (operation, room) = ids(&operation, &room)?;
-                let manifest = self.load(operation, room)?;
-                let servers = self.connectors(&routes)?;
-                self.restore_verified(
-                    &manifest,
-                    ExportTarget {
-                        operation,
-                        room,
-                        filename: &filename,
-                        servers: &servers,
-                        mode: ExportMode::Create,
-                    },
-                    session,
-                    |temporary, destination| {
-                        with_selected_native(session.account, |identity| -> Result<()> {
-                            let checkpoint = identity
-                                .ledger
-                                .state()
-                                .map_err(|_| SdkError::Policy)?
-                                .checkpoint;
-                            let device = identity
-                                .device
-                                .public_key()
-                                .fingerprint(b"device-id")
-                                .map_err(|_| SdkError::Policy)?;
-                            if session.closed.load(Ordering::Acquire)
-                                || (checkpoint.account, device)
-                                    != (session.member.account, session.member.device)
-                            {
-                                return Err(SdkError::Cancelled);
-                            }
-                            commit_export(temporary, destination, ExportMode::Create)
-                        })
-                        .map_err(|_| SdkError::Policy)?
-                    },
-                )
+                session.with_transport(None, room, false, |proxy, cancelled| {
+                    let manifest = self.load(operation, room)?;
+                    let servers = self.connectors(&routes, proxy)?;
+                    self.restore_verified(
+                        &manifest,
+                        ExportTarget {
+                            operation,
+                            room,
+                            filename: &filename,
+                            servers: &servers,
+                            mode: ExportMode::Create,
+                        },
+                        session,
+                        cancelled,
+                        |temporary, destination| {
+                            with_selected_native(session.account, |identity| -> Result<()> {
+                                let checkpoint = identity
+                                    .ledger
+                                    .state()
+                                    .map_err(|_| SdkError::Policy)?
+                                    .checkpoint;
+                                let device = identity
+                                    .device
+                                    .public_key()
+                                    .fingerprint(b"device-id")
+                                    .map_err(|_| SdkError::Policy)?;
+                                if session.closed.load(Ordering::Acquire)
+                                    || (checkpoint.account, device)
+                                        != (session.member.account, session.member.device)
+                                {
+                                    return Err(SdkError::Cancelled);
+                                }
+                                commit_export(temporary, destination, ExportMode::Create)
+                            })
+                            .map_err(|_| SdkError::Policy)?
+                        },
+                    )
+                })
             }
             Request::PublishMls {
+                group_handle,
                 operation,
                 room,
                 filename,
                 route,
             } => {
                 let (operation, room) = ids(&operation, &room)?;
-                let mut connector = route.connector(self.keys.clone())?;
-                let published = self.transfers.publish(
-                    AttachmentUpload {
-                        room: ConversationId(room),
-                        operation,
-                        filename: &filename,
-                        jobs: &self.jobs,
-                        ciphertext: &self.cache,
-                    },
-                    &mut connector,
-                    &cancelled,
-                )?;
-                session.check()?;
-                self.scope_db.execute(
-                    "INSERT OR IGNORE INTO attachment_published VALUES(?1,?2)",
-                    params![&operation[..], &room[..]],
-                )?;
-                Ok(
-                    json!({"operation": hex::encode(operation), "room": hex::encode(room),
+                session.with_transport(group_handle, room, true, |proxy, cancelled| {
+                    let mut connector = route.connector(self.keys.clone(), proxy)?;
+                    let published = self.transfers.publish(
+                        AttachmentUpload {
+                            room: ConversationId(room),
+                            operation,
+                            filename: &filename,
+                            jobs: &self.jobs,
+                            ciphertext: &self.cache,
+                        },
+                        &mut connector,
+                        cancelled,
+                    )?;
+                    check_selected(session, cancelled)?;
+                    self.scope_db.execute(
+                        "INSERT OR IGNORE INTO attachment_published VALUES(?1,?2)",
+                        params![&operation[..], &room[..]],
+                    )?;
+                    Ok(
+                        json!({"operation": hex::encode(operation), "room": hex::encode(room),
                     "attachment": published.metadata(), "ready": true}),
-                )
+                    )
+                })
             }
             Request::RestoreMls {
                 group_handle,
@@ -463,46 +500,49 @@ impl Workspace {
                 let (event, room) = ids(&event_id, &room)?;
                 let room_id = ConversationId(room);
                 let event = EventId(event);
-                let proof =
-                    with_visible_attachment(group_handle, session.account, room_id, event, Ok)?;
-                let servers = self.connectors(&routes)?;
-                let installed = self.transfers.install_message(
-                    &proof,
-                    &mut self.mls_jobs,
-                    &servers,
-                    &cancelled,
-                )?;
-                let manifest = self
-                    .mls_jobs
-                    .load(installed.operation)?
-                    .ok_or(SdkError::Storage)?;
-                self.restore_verified(
-                    &manifest,
-                    ExportTarget {
-                        operation: installed.operation,
-                        room,
-                        filename: &installed.filename,
-                        servers: &servers,
-                        mode: ExportMode::Refresh,
-                    },
-                    session,
-                    |temporary, destination| {
-                        with_visible_attachment(
-                            group_handle,
-                            session.account,
-                            room_id,
-                            event,
-                            |latest| {
-                                if session.closed.load(Ordering::Acquire)
-                                    || latest.display() != proof.display()
-                                {
-                                    return Err(SdkError::Cancelled);
-                                }
-                                commit_export(temporary, destination, ExportMode::Refresh)
-                            },
-                        )
-                    },
-                )
+                session.with_transport(Some(group_handle), room, true, |proxy, cancelled| {
+                    let proof =
+                        with_visible_attachment(group_handle, session.account, room_id, event, Ok)?;
+                    let servers = self.connectors(&routes, proxy)?;
+                    let installed = self.transfers.install_message(
+                        &proof,
+                        &mut self.mls_jobs,
+                        &servers,
+                        cancelled,
+                    )?;
+                    let manifest = self
+                        .mls_jobs
+                        .load(installed.operation)?
+                        .ok_or(SdkError::Storage)?;
+                    self.restore_verified(
+                        &manifest,
+                        ExportTarget {
+                            operation: installed.operation,
+                            room,
+                            filename: &installed.filename,
+                            servers: &servers,
+                            mode: ExportMode::Refresh,
+                        },
+                        session,
+                        cancelled,
+                        |temporary, destination| {
+                            with_visible_attachment(
+                                group_handle,
+                                session.account,
+                                room_id,
+                                event,
+                                |latest| {
+                                    if session.closed.load(Ordering::Acquire)
+                                        || latest.display() != proof.display()
+                                    {
+                                        return Err(SdkError::Cancelled);
+                                    }
+                                    commit_export(temporary, destination, ExportMode::Refresh)
+                                },
+                            )
+                        },
+                    )
+                })
             }
             Request::Status { operation, room } => {
                 let (operation, room) = ids(&operation, &room)?;
@@ -511,13 +551,13 @@ impl Workspace {
         }
     }
 
-    fn connectors(&self, routes: &[Route]) -> Result<Vec<Blossom>> {
+    fn connectors(&self, routes: &[Route], proxy: Option<PrivateProxy>) -> Result<Vec<Blossom>> {
         if routes.len() > MAX_ROUTE_COUNT {
             return Err(SdkError::InvalidRequest);
         }
         let servers = routes
             .iter()
-            .map(|route| route.connector(self.keys.clone()))
+            .map(|route| route.connector(self.keys.clone(), proxy))
             .collect::<Result<Vec<_>>>()?;
         if !uniform_routes(&servers) {
             return Err(SdkError::InvalidRequest);
@@ -530,6 +570,7 @@ impl Workspace {
         manifest: &Manifest,
         target: ExportTarget<'_>,
         session: &Session,
+        cancelled: &dyn Fn() -> bool,
         authorize_link: impl FnOnce(&Path, &Path) -> Result<()>,
     ) -> Result<Value> {
         if !valid_filename(target.filename) {
@@ -546,9 +587,8 @@ impl Workspace {
         if target.mode == ExportMode::Create && destination.exists() {
             return Err(SdkError::OperationConflict);
         }
-        let cancelled = || session.cancelled();
-        if let Err(error) = fetch_to_cache(manifest, &mut self.cache, target.servers, &cancelled) {
-            session.check()?;
+        if let Err(error) = fetch_to_cache(manifest, &mut self.cache, target.servers, cancelled) {
+            check_selected(session, cancelled)?;
             return Err(attachment(error));
         }
         let temporary = self.exports.join(format!(
@@ -568,12 +608,12 @@ impl Workspace {
                 target.room,
                 &self.cache,
                 &mut file,
-                &cancelled,
+                cancelled,
             )
             .map_err(attachment)?;
         file.sync_all().map_err(storage)?;
         drop(file);
-        session.check()?;
+        check_selected(session, cancelled)?;
         authorize_link(&cleanup.0, &destination)?;
         Ok(json!({"path": destination, "bytes": manifest.plaintext_len()}))
     }
@@ -658,6 +698,7 @@ fn commit_export(temporary: &Path, destination: &Path, mode: ExportMode) -> Resu
 pub(crate) fn published_group_attachment(
     id: u64,
     account: u64,
+    group: u64,
     room: ConversationId,
     operation: Digest,
 ) -> Result<AttachmentMessage> {
@@ -667,7 +708,7 @@ pub(crate) fn published_group_attachment(
         .get(&id)
         .cloned()
         .ok_or(SdkError::Cancelled)?;
-    if session.account != account {
+    if session.account != account || session.group.is_some_and(|bound| bound != group) {
         return Err(SdkError::Policy);
     }
     session.check()?;
@@ -706,6 +747,14 @@ fn check_cancelled(cancelled: &dyn Fn() -> bool) -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+fn check_selected(session: &Session, cancelled: &dyn Fn() -> bool) -> Result<()> {
+    session.check()?;
+    if cancelled() {
+        return Err(SdkError::Cancelled);
+    }
+    Ok(())
 }
 
 fn descriptor_context(room: Digest) -> Digest {
@@ -833,6 +882,28 @@ pub unsafe extern "C" fn iskra_x_attachment_open(
     directory: *const c_char,
     storage_key: *const u8,
 ) -> u64 {
+    unsafe { open_attachment(account, None, directory, storage_key) }
+}
+
+/// # Safety
+/// The group must own the same selected account and local Device. The path
+/// and 32-byte storage key have the same lifetime as in the standalone open.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn iskra_x_attachment_open_for_group(
+    account: u64,
+    group_handle: u64,
+    directory: *const c_char,
+    storage_key: *const u8,
+) -> u64 {
+    unsafe { open_attachment(account, Some(group_handle), directory, storage_key) }
+}
+
+unsafe fn open_attachment(
+    account: u64,
+    group: Option<u64>,
+    directory: *const c_char,
+    storage_key: *const u8,
+) -> u64 {
     if directory.is_null() || storage_key.is_null() {
         return 0;
     }
@@ -844,14 +915,22 @@ pub unsafe extern "C" fn iskra_x_attachment_open(
         let mut key = Zeroizing::new([0; 32]);
         key.copy_from_slice(unsafe { std::slice::from_raw_parts(storage_key, 32) });
         let member = current(account).ok()?;
+        let group_scope = group
+            .map(|handle| VaultWorkspace::open(account, handle))
+            .transpose()
+            .ok()?;
         let workspace = Workspace::open(account, Path::new(path), &key, member).ok()?;
         let session = Arc::new(Session {
             workspace: Mutex::new(workspace),
             closed: AtomicBool::new(false),
             account,
             member,
+            group,
         });
         session.check().ok()?;
+        if group_scope.as_ref().is_some_and(VaultWorkspace::closed) {
+            return None;
+        }
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         SESSIONS.lock().ok()?.insert(id, session);
         Some(id)
