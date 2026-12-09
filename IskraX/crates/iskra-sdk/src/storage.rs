@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::{Envelope, RelayFailure, Transport};
 
-const VERSION: u32 = 13;
+const VERSION: u32 = 14;
 const MAX_TEXT: usize = 16_384;
 const MAX_ATTEMPTS: u32 = 5;
 
@@ -113,7 +113,7 @@ impl<C: Clock> Store<C> {
         let version =
             migration.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
         match version {
-            VERSION | 12 => {}
+            VERSION | 12..=13 => {}
             0..=11 => {
                 if version == 0 {
                     migration.execute_batch(include_str!("schema.sql"))?;
@@ -160,8 +160,11 @@ impl<C: Clock> Store<C> {
             }
             _ => return Err(SdkError::StorageVersion),
         }
-        if version < VERSION {
+        if version < 13 {
             native_groups::migrate_direct(&migration)?;
+        }
+        if version < VERSION {
+            native_groups::migrate_attachments(&migration)?;
             migration.pragma_update(None, "user_version", VERSION)?;
         }
         migration.commit()?;
@@ -552,7 +555,7 @@ pub(crate) fn remove_organization_and_group_tables_for_migration(
     native_groups::organization_sync_store::drop_schema(db)?;
     native_groups::drop_forks_for_migration_test(db)?;
     crate::group_workspace::drop_workspace_for_migration_test(db)?;
-    db.execute_batch("DROP TABLE native_direct_receipts; DROP TABLE native_direct_workspace;
+    db.execute_batch("DROP TABLE native_group_attachments; DROP TABLE native_direct_receipts; DROP TABLE native_direct_workspace;
         DROP TABLE native_contact_pins; DROP TABLE native_mail_outbox; DROP TABLE native_group_app_outbox;
         DROP TABLE native_group_app_seen; DROP TABLE native_group_projection;
         DROP TABLE native_group_outbox; DROP TABLE native_group_applied; DROP TABLE native_group_states;")?;
@@ -719,6 +722,35 @@ mod tests {
             .unwrap();
         assert_eq!(original, "fixture");
         assert!(snapshot.execute("DELETE FROM outbox", []).is_err());
+    }
+
+    #[test]
+    fn migrating_v13_adds_private_attachment_storage_and_preserves_a_queued_message() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("v13.sqlite3");
+        let (mut original, _, policy) = fixture(&path);
+        original
+            .stage(ROOM, "operation-1", MARKER, &policy)
+            .unwrap();
+        original
+            .db
+            .execute("DROP TABLE native_group_attachments", [])
+            .unwrap();
+        original.db.pragma_update(None, "user_version", 13).unwrap();
+        drop(original);
+
+        let upgraded = Store::open(&path, KEY, TestClock::default()).unwrap();
+        assert!(
+            upgraded
+                .db
+                .table_exists(None, "native_group_attachments")
+                .unwrap()
+        );
+        assert_eq!(upgraded.messages(ROOM).unwrap()[0].text, MARKER);
+        assert_eq!(
+            upgraded.messages(ROOM).unwrap()[0].delivery,
+            Delivery::Queued
+        );
     }
 
     #[test]

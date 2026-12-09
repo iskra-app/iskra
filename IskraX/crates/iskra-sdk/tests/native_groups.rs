@@ -119,6 +119,7 @@ fn install(db: &mut Connection) {
     store::organization_sync_store::migrate(&migration).unwrap();
     store::migrate_forks(&migration).unwrap();
     store::migrate_regular_group_carriers(&migration).unwrap();
+    store::migrate_attachments(&migration).unwrap();
     migration.commit().unwrap();
 }
 

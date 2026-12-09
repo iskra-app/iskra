@@ -14,6 +14,7 @@ use iskra_x_core::{
         pairing::PreparedLeaf,
         registry::{Checkpoint, Ledger},
     },
+    attachment_message::{AttachmentMessage, AttachmentMetadata},
     messages::{ActorId, ConversationId, EventId, MessageAction, MessageOperation, OutgoingStatus},
     native_mls::group::{GroupAnchor, Invitation, NativeGroup, TrustedLeaf, WelcomeEnvelope},
 };
@@ -77,6 +78,8 @@ pub(crate) struct WorkspaceRoom {
 pub(crate) struct WorkspaceMessage {
     id: String,
     text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attachment: Option<AttachmentMetadata>,
     timestamp_ms: Option<i64>,
     sender_id: String,
     sender_name: Option<String>,
@@ -322,6 +325,7 @@ impl<'db, 'account> Workspace<'db, 'account> {
                 WorkspaceMessage {
                     id: hex::encode(reference.event.0),
                     text: message.text.map(str::to_owned),
+                    attachment: message.attachment.cloned(),
                     timestamp_ms: times.get(reference.event.0.as_slice()).copied(),
                     sender_id: hex::encode(reference.author.0),
                     sender_name: outgoing.then(|| self.identity.name.to_owned()),
@@ -346,6 +350,45 @@ impl<'db, 'account> Workspace<'db, 'account> {
                 }
             })
             .collect())
+    }
+
+    pub(crate) fn visible_attachment(
+        &self,
+        room: ConversationId,
+        event: EventId,
+    ) -> Result<crate::attachment_transfer::GroupAttachment> {
+        let package = self.local_package(room)?;
+        let author = self.authority(&package)?;
+        let member = author.trusted().identity();
+        let message = self
+            .groups
+            .visible_attachment(room, event, author.trusted())?;
+        Ok(
+            crate::attachment_transfer::GroupAttachment::from_visible_group_message(
+                room, event, member, message,
+            ),
+        )
+    }
+
+    pub(crate) fn send_attachment(
+        &mut self,
+        room: ConversationId,
+        nonce: Digest,
+        attachment: AttachmentMessage,
+        reply_to: Option<EventId>,
+    ) -> Result<Vec<WorkspaceMessage>> {
+        let projection = self.groups.projection(room)?;
+        let reply_to = reply_to
+            .map(|id| projection.known_message(id).ok_or(SdkError::InvalidRequest))
+            .transpose()?;
+        self.stage_message(
+            room,
+            nonce,
+            MessageAction::Attachment {
+                attachment,
+                reply_to,
+            },
+        )
     }
 
     pub(crate) fn send(
@@ -440,7 +483,7 @@ impl<'db, 'account> Workspace<'db, 'account> {
                     "INSERT INTO native_group_workspace_nonce(room,nonce,logical_time) VALUES(?1,?2,?3)",
                     params![&room.0[..], &nonce[..], logical_time],
                 )?;
-                if operation.is_text() {
+                if operation.creates_message() {
                     observe(db, room, event, observed_at)?;
                 }
                 Ok(())

@@ -32,6 +32,7 @@ mod tests {
     }
 }
 pub mod accounts;
+pub mod attachment_message;
 pub mod media;
 pub mod vault;
 #[cfg(target_arch = "wasm32")]

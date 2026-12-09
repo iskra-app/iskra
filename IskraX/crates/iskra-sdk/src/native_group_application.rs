@@ -1,4 +1,5 @@
 use iskra_x_core::{
+    attachment_message::AttachmentMessage,
     messages::{
         ActorId, Applied, ConversationId, EventId, MessageOperation, MessageRef, Projection,
         ProjectionError, ReceiptPolicy, RelayEventId, VerifiedSender,
@@ -76,6 +77,67 @@ pub(super) fn persist_projection(
         params![state.as_slice(), &room.0[..]],
     )?;
     Ok(())
+}
+
+pub(crate) fn migrate_attachments(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS native_group_attachments (
+            room BLOB NOT NULL REFERENCES native_group_states(room),
+            event_id BLOB NOT NULL CHECK(length(event_id)=32),
+            author BLOB NOT NULL CHECK(length(author)=32),
+            capsule BLOB NOT NULL CHECK(length(capsule) BETWEEN 1 AND 1024),
+            PRIMARY KEY(room,event_id)
+        ) STRICT;",
+    )?;
+    Ok(())
+}
+
+struct AttachmentChanges {
+    created: Option<Zeroizing<Vec<u8>>>,
+    removed: Option<MessageRef>,
+}
+
+impl AttachmentChanges {
+    fn from(operation: &MessageOperation) -> Result<Self> {
+        let created = operation
+            .attachment()
+            .map(AttachmentMessage::encode_for_mls)
+            .transpose()
+            .map_err(|_| SdkError::InvalidRequest)?;
+        Ok(Self {
+            created,
+            removed: operation.deletion_target(),
+        })
+    }
+
+    fn persist(
+        self,
+        db: &Connection,
+        room: ConversationId,
+        reference: MessageRef,
+        projection: &Projection,
+    ) -> Result<()> {
+        if let Some(target) = self.removed {
+            db.execute(
+                "DELETE FROM native_group_attachments WHERE room=?1 AND event_id=?2 AND author=?3",
+                params![&room.0[..], &target.event.0[..], &target.author.0[..]],
+            )?;
+        }
+        if let Some(capsule) = self.created
+            && projection.visible_attachment(reference).is_some()
+        {
+            db.execute(
+                "INSERT INTO native_group_attachments VALUES(?1,?2,?3,?4)",
+                params![
+                    &room.0[..],
+                    &reference.event.0[..],
+                    &reference.author.0[..],
+                    capsule.as_slice()
+                ],
+            )?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn migrate_regular_group_carriers(db: &Connection) -> Result<()> {
@@ -179,6 +241,38 @@ impl GroupStore<'_> {
         Ok(load_projection(self.db, room)?.1)
     }
 
+    pub fn visible_attachment(
+        &self,
+        room: ConversationId,
+        event: EventId,
+        local: TrustedLeaf<'_>,
+    ) -> Result<AttachmentMessage> {
+        super::organization_sync_store::require_chat_room(self.db, room)?;
+        super::direct::require_contact(self.db, room)?;
+        row(self.db, room)?
+            .active()?
+            .validate_local(local)
+            .map_err(map_mls)?;
+        let projection = self.projection(room)?;
+        let target = projection
+            .known_message(event)
+            .ok_or(SdkError::InvalidRequest)?;
+        let expected = projection
+            .visible_attachment(target)
+            .ok_or(SdkError::Policy)?;
+        let data = self.db.query_row(
+            "SELECT capsule FROM native_group_attachments WHERE room=?1 AND event_id=?2 AND author=?3",
+            params![&room.0[..], &event.0[..], &target.author.0[..]],
+            |row| row.get::<_,Vec<u8>>(0),
+        ).optional()?.ok_or(SdkError::Storage)?;
+        let decoded =
+            AttachmentMessage::decode_mls(&Zeroizing::new(data)).map_err(|_| SdkError::Storage)?;
+        if decoded.metadata() != *expected {
+            return Err(SdkError::Storage);
+        }
+        Ok(decoded)
+    }
+
     pub fn application_route(
         &self,
         room: ConversationId,
@@ -265,7 +359,7 @@ impl GroupStore<'_> {
         if bytes.len() > MAX_CARRIER_BYTES {
             return Err(SdkError::InvalidRequest);
         }
-        if operation.is_text() {
+        if operation.creates_message() {
             projection
                 .queue_outgoing(operation.clone(), relay)
                 .map_err(project_error)?;
@@ -274,13 +368,22 @@ impl GroupStore<'_> {
                 .ingest(VerifiedSender::from_mls_member(room, local), &payload)
                 .map_err(project_error)?;
         }
+        AttachmentChanges::from(operation)?.persist(
+            &tx,
+            room,
+            MessageRef {
+                author: local,
+                event: message,
+            },
+            &projection,
+        )?;
         persist_ratchet(&tx, &group)?;
         persist_projection(&tx, room, &projection)?;
         tx.execute(
             "INSERT INTO native_group_app_outbox(room,epoch,nonce,message,relay_event,event,status,displays_status)
              VALUES(?1,?2,?3,?4,?5,?6,0,?7)",
             params![&room.0[..], epoch_value(group.epoch())?, &operation.nonce()[..], &message.0[..],
-                    &relay.0[..], &bytes, operation.is_text()],
+                    &relay.0[..], &bytes, operation.creates_message()],
         )?;
         if operation.is_read() {
             super::direct::record_receipt(&tx, room, operation.nonce())?;
@@ -362,7 +465,22 @@ impl GroupStore<'_> {
         let admitted = group.open_application(actor, envelope).map_err(map_mls)?;
         let (sender, bytes) = admitted.projection_input();
         let (_, mut projection) = load_projection(&tx, room)?;
-        let applied = projection.ingest(sender, bytes).map_err(project_error)?;
+        let operation = MessageOperation::decode(bytes).map_err(project_error)?;
+        let attachments = AttachmentChanges::from(&operation)?;
+        let applied = projection
+            .ingest_operation(sender, operation)
+            .map_err(project_error)?;
+        if let Applied::New(event) = applied {
+            attachments.persist(
+                &tx,
+                room,
+                MessageRef {
+                    author: ActorId(actor.leaf.account()),
+                    event,
+                },
+                &projection,
+            )?;
+        }
         persist_ratchet(&tx, &group)?;
         persist_projection(&tx, room, &projection)?;
         tx.execute(

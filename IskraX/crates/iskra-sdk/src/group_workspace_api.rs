@@ -74,6 +74,13 @@ enum Request {
         text: String,
         reply_to: Option<String>,
     },
+    SendAttachment {
+        room: String,
+        nonce: String,
+        attachment_handle: u64,
+        operation: String,
+        reply_to: Option<String>,
+    },
     ChangeMessage {
         room: String,
         nonce: String,
@@ -244,6 +251,41 @@ impl Session {
         // These entry points validate the selected account themselves at each
         // trust or I/O boundary, so they cannot hold a nested account lock.
         let command = match command {
+            Request::SendAttachment {
+                room,
+                nonce,
+                attachment_handle,
+                operation,
+                reply_to,
+            } => {
+                let room = ConversationId(id(&room).map_err(Error::Storage)?);
+                let nonce = id(&nonce).map_err(Error::Storage)?;
+                let operation = id(&operation).map_err(Error::Storage)?;
+                let reply = reply_to
+                    .as_deref()
+                    .map(id)
+                    .transpose()
+                    .map_err(Error::Storage)?
+                    .map(EventId);
+                let attachment = crate::attachment_api::published_group_attachment(
+                    attachment_handle,
+                    self.account,
+                    room,
+                    operation,
+                )
+                .map_err(Error::Storage)?;
+                return with_selected_native(self.account, |identity| {
+                    if closed() {
+                        return Err(SdkError::Cancelled);
+                    }
+                    let mut workspace =
+                        Workspace::open(self.groups.native_groups(), identity, false)?;
+                    let messages = workspace.send_attachment(room, nonce, attachment, reply)?;
+                    Ok(json!({"messages": messages}))
+                })
+                .map_err(Error::Account)?
+                .map_err(Error::Storage);
+            }
             Request::TrustContact {
                 descriptor,
                 expected_fingerprint,
@@ -362,7 +404,7 @@ impl Session {
             let mut workspace = Workspace::open(self.groups.native_groups(), identity, false)?;
             let response = match command {
                 Request::List => {
-                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct"], "rooms":workspace.rooms()?})
+                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct", "native_attachments"], "rooms":workspace.rooms()?})
                 }
                 Request::Create { name } => {
                     let room = workspace.create(&name)?;
@@ -418,7 +460,7 @@ impl Session {
                 Request::TrustContact { .. } | Request::Sync { .. } | Request::PrepareInvite { .. }
                 | Request::DescribeGroup { .. } | Request::ReceiveInvites { .. }
                 | Request::AcceptInvite { .. } | Request::InviteContact { .. } | Request::SyncSettings
-                | Request::RekeyGroup { .. } | Request::RemoveGroupMember { .. }
+                | Request::RekeyGroup { .. } | Request::RemoveGroupMember { .. } | Request::SendAttachment { .. }
                 => unreachable!("routed above"),
             };
             Ok(response)
@@ -426,6 +468,33 @@ impl Session {
         .map_err(Error::Account)?
         .map_err(Error::Storage)
     }
+}
+
+pub(crate) fn with_visible_attachment<R>(
+    group_handle: u64,
+    account: u64,
+    room: ConversationId,
+    event: EventId,
+    operation: impl FnOnce(crate::attachment_transfer::GroupAttachment) -> Result<R, SdkError>,
+) -> Result<R, SdkError> {
+    let active = SESSIONS
+        .lock()
+        .map_err(|_| SdkError::Storage)?
+        .get(&group_handle)
+        .cloned()
+        .ok_or(SdkError::Cancelled)?;
+    let mut group = active.session.try_lock().map_err(|_| SdkError::Busy)?;
+    if group.account != account || active.closed.load(Ordering::Acquire) {
+        return Err(SdkError::Policy);
+    }
+    with_selected_native(account, |identity| {
+        if active.closed.load(Ordering::Acquire) {
+            return Err(SdkError::Cancelled);
+        }
+        let workspace = Workspace::open(group.groups.native_groups(), identity, false)?;
+        operation(workspace.visible_attachment(room, event)?)
+    })
+    .map_err(|_| SdkError::Policy)?
 }
 
 /// # Safety
@@ -1545,7 +1614,8 @@ mod tests {
                 "group_shared_drafts",
                 "group_membership_controls",
                 "group_organization",
-                "native_direct"
+                "native_direct",
+                "native_attachments"
             ])
         );
         assert_eq!(initial["data"]["rooms"], json!([]));

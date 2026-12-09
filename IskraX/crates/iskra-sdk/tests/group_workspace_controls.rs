@@ -34,6 +34,9 @@ use rustls::{
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
+#[path = "group_workspace_cases/attachments.rs"]
+mod attachments;
+
 unsafe extern "C" {
     fn iskra_x_account_open(path: *const c_char, key: *const u8) -> u64;
     fn iskra_x_account_close(id: u64);
@@ -391,6 +394,31 @@ fn independent_selected_accounts_join_rotate_and_remove_with_exact_durable_contr
         load_selected_group_control_delivery(guest.0, &mut guest_store, room, AT.unix).unwrap();
     assert_eq!(anchor.room, room);
     assert_eq!(guest_store.native_groups().members(room).unwrap().len(), 2);
+
+    drop(owner_store);
+    drop(guest_store);
+    let head = owner_ledger.state().unwrap().checkpoint;
+    let authorized_owner = owner_leaf
+        .attestation
+        .verify(head, &owner_leaf.package, &owner_ledger)
+        .unwrap();
+    attachments::exchange(attachments::GroupFixture {
+        root,
+        owner: &owner,
+        guest: &guest,
+        owner_path: &owner_path,
+        guest_path: &guest_path,
+        room,
+        owner_leaf: iskra_x_core::native_mls::group::TrustedLeaf {
+            leaf: &authorized_owner,
+            ledger: &owner_ledger,
+            checkpoint: head,
+        },
+        sender: &owner_pin,
+        monotonic: AT.monotonic,
+    });
+    let mut owner_store = Store::open(&owner_path, &[3; 32], SystemClock).unwrap();
+    let mut guest_store = Store::open(&guest_path, &[4; 32], SystemClock).unwrap();
 
     let inbox = prepare_selected_group_activity_inbox(
         guest.0,

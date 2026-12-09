@@ -23,7 +23,9 @@ use crate::SdkError;
 #[path = "native_group_application.rs"]
 mod application;
 pub use application::QueuedApplication;
-pub(crate) use application::{load_projection, migrate_regular_group_carriers};
+pub(crate) use application::{
+    load_projection, migrate_attachments, migrate_regular_group_carriers,
+};
 #[path = "native_group_direct.rs"]
 mod direct;
 pub(crate) use direct::{DirectContact, migrate_direct};

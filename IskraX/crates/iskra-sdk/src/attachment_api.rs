@@ -23,7 +23,9 @@ use iskra_x_core::{
         delivery::{MAX_DELIVERY_BYTES, open_group_payload, seal_group_payload},
         digest, random,
     },
+    attachment_message::AttachmentMessage,
     media::{AttachmentError, Manifest},
+    messages::{ConversationId, EventId},
     native_mls::group::MemberIdentity,
 };
 use nostr::prelude::{Keys, SecretKey};
@@ -36,7 +38,9 @@ use crate::{
     SdkError,
     account_api::with_selected_native,
     attachment_store::{AttachmentJobs, AttachmentStore, BlobUploads, publish},
+    attachment_transfer::{AttachmentTransfers, AttachmentUpload},
     blossom::{Blossom, UploadEndpoint, fetch_to_cache},
+    group_workspace_api::with_visible_attachment,
     storage::apply_key,
 };
 
@@ -63,6 +67,18 @@ enum Request {
         room: String,
         routes: Vec<Route>,
         filename: String,
+    },
+    PublishMls {
+        operation: String,
+        room: String,
+        filename: String,
+        route: Route,
+    },
+    RestoreMls {
+        group_handle: u64,
+        room: String,
+        event_id: String,
+        routes: Vec<Route>,
     },
     Status {
         operation: String,
@@ -119,6 +135,8 @@ impl Route {
 
 struct Workspace {
     jobs: AttachmentJobs,
+    mls_jobs: AttachmentJobs,
+    transfers: AttachmentTransfers,
     scope_db: Connection,
     cache: AttachmentStore,
     exports: PathBuf,
@@ -173,7 +191,7 @@ impl Session {
 }
 
 impl Workspace {
-    fn open(root: &Path, key: &Digest, member: MemberIdentity) -> Result<Self> {
+    fn open(account: u64, root: &Path, key: &Digest, member: MemberIdentity) -> Result<Self> {
         if !root.is_absolute() || key == &[0; 32] {
             return Err(SdkError::InvalidRequest);
         }
@@ -187,6 +205,10 @@ impl Workspace {
         let jobs_path = root.join("jobs.sqlite3");
         private_db_file(&scope_path)?;
         private_db_file(&jobs_path)?;
+        let mls_jobs_path = root.join("mls-jobs.sqlite3");
+        let transfers_path = root.join("mls-transfer.sqlite3");
+        private_db_file(&mls_jobs_path)?;
+        private_db_file(&transfers_path)?;
         let mut scope_db = Connection::open(scope_path)?;
         scope_db.busy_timeout(std::time::Duration::from_millis(150))?;
         apply_key(&scope_db, key)?;
@@ -238,10 +260,14 @@ impl Workspace {
         let keys = Keys::new(SecretKey::from_slice(&key_bytes).map_err(|_| SdkError::Storage)?);
         tx.commit()?;
         let jobs = AttachmentJobs::open(&jobs_path, key)?;
+        let mls_jobs = AttachmentJobs::open(&mls_jobs_path, key)?;
+        let transfers = AttachmentTransfers::open(account, &transfers_path, key)?;
         let cache = AttachmentStore::open(&cache_dir).map_err(storage)?;
         purge_pending_exports(&exports)?;
         Ok(Self {
             jobs,
+            mls_jobs,
+            transfers,
             scope_db,
             cache,
             exports,
@@ -338,76 +364,189 @@ impl Workspace {
                 filename,
             } => {
                 let (operation, room) = ids(&operation, &room)?;
-                if routes.len() > MAX_ROUTE_COUNT || !valid_filename(&filename) {
-                    return Err(SdkError::InvalidRequest);
-                }
                 let manifest = self.load(operation, room)?;
-                let destination = self
-                    .exports
-                    .join(format!("{}-{filename}", hex::encode(operation)));
-                if destination.exists() {
-                    return Err(SdkError::OperationConflict);
-                }
-                let servers = routes
-                    .iter()
-                    .map(|route| route.connector(self.keys.clone()))
-                    .collect::<Result<Vec<_>>>()?;
-                if let Err(error) = fetch_to_cache(&manifest, &mut self.cache, &servers, &cancelled)
-                {
-                    session.check()?;
-                    return Err(attachment(error));
-                }
-                let temporary = self.exports.join(format!(
-                    ".pending-{}",
-                    hex::encode(random::<16>().map_err(|_| SdkError::Mls)?)
-                ));
-                let mut file = OpenOptions::new()
-                    .create_new(true)
-                    .write(true)
-                    .mode(0o600)
-                    .open(&temporary)
-                    .map_err(storage)?;
-                let cleanup = PendingExport(temporary);
-                manifest
-                    .restore(Profile::Native, room, &self.cache, &mut file, &cancelled)
-                    .map_err(attachment)?;
-                file.sync_all().map_err(storage)?;
-                drop(file);
-                // Only the final local link needs to be serialized with selection.
-                session.check()?;
-                with_selected_native(session.account, |identity| -> Result<()> {
-                    let checkpoint = identity
-                        .ledger
-                        .state()
+                let servers = self.connectors(&routes)?;
+                self.restore_verified(
+                    &manifest,
+                    ExportTarget {
+                        operation,
+                        room,
+                        filename: &filename,
+                        servers: &servers,
+                        mode: ExportMode::Create,
+                    },
+                    session,
+                    |temporary, destination| {
+                        with_selected_native(session.account, |identity| -> Result<()> {
+                            let checkpoint = identity
+                                .ledger
+                                .state()
+                                .map_err(|_| SdkError::Policy)?
+                                .checkpoint;
+                            let device = identity
+                                .device
+                                .public_key()
+                                .fingerprint(b"device-id")
+                                .map_err(|_| SdkError::Policy)?;
+                            if session.closed.load(Ordering::Acquire)
+                                || (checkpoint.account, device)
+                                    != (session.member.account, session.member.device)
+                            {
+                                return Err(SdkError::Cancelled);
+                            }
+                            commit_export(temporary, destination, ExportMode::Create)
+                        })
                         .map_err(|_| SdkError::Policy)?
-                        .checkpoint;
-                    let device = identity
-                        .device
-                        .public_key()
-                        .fingerprint(b"device-id")
-                        .map_err(|_| SdkError::Policy)?;
-                    if session.closed.load(Ordering::Acquire)
-                        || (checkpoint.account, device)
-                            != (session.member.account, session.member.device)
-                    {
-                        return Err(SdkError::Cancelled);
-                    }
-                    fs::hard_link(&cleanup.0, &destination).map_err(|error| {
-                        if error.kind() == io::ErrorKind::AlreadyExists {
-                            SdkError::OperationConflict
-                        } else {
-                            SdkError::Storage
-                        }
-                    })
-                })
-                .map_err(|_| SdkError::Policy)??;
-                Ok(json!({"path": destination, "bytes": manifest.plaintext_len()}))
+                    },
+                )
+            }
+            Request::PublishMls {
+                operation,
+                room,
+                filename,
+                route,
+            } => {
+                let (operation, room) = ids(&operation, &room)?;
+                let mut connector = route.connector(self.keys.clone())?;
+                let published = self.transfers.publish(
+                    AttachmentUpload {
+                        room: ConversationId(room),
+                        operation,
+                        filename: &filename,
+                        jobs: &self.jobs,
+                        ciphertext: &self.cache,
+                    },
+                    &mut connector,
+                    &cancelled,
+                )?;
+                session.check()?;
+                self.scope_db.execute(
+                    "INSERT OR IGNORE INTO attachment_published VALUES(?1,?2)",
+                    params![&operation[..], &room[..]],
+                )?;
+                Ok(
+                    json!({"operation": hex::encode(operation), "room": hex::encode(room),
+                    "attachment": published.metadata(), "ready": true}),
+                )
+            }
+            Request::RestoreMls {
+                group_handle,
+                room,
+                event_id,
+                routes,
+            } => {
+                let (event, room) = ids(&event_id, &room)?;
+                let room_id = ConversationId(room);
+                let event = EventId(event);
+                let proof =
+                    with_visible_attachment(group_handle, session.account, room_id, event, Ok)?;
+                let servers = self.connectors(&routes)?;
+                let installed = self.transfers.install_message(
+                    &proof,
+                    &mut self.mls_jobs,
+                    &servers,
+                    &cancelled,
+                )?;
+                let manifest = self
+                    .mls_jobs
+                    .load(installed.operation)?
+                    .ok_or(SdkError::Storage)?;
+                self.restore_verified(
+                    &manifest,
+                    ExportTarget {
+                        operation: installed.operation,
+                        room,
+                        filename: &installed.filename,
+                        servers: &servers,
+                        mode: ExportMode::Refresh,
+                    },
+                    session,
+                    |temporary, destination| {
+                        with_visible_attachment(
+                            group_handle,
+                            session.account,
+                            room_id,
+                            event,
+                            |latest| {
+                                if session.closed.load(Ordering::Acquire)
+                                    || latest.display() != proof.display()
+                                {
+                                    return Err(SdkError::Cancelled);
+                                }
+                                commit_export(temporary, destination, ExportMode::Refresh)
+                            },
+                        )
+                    },
+                )
             }
             Request::Status { operation, room } => {
                 let (operation, room) = ids(&operation, &room)?;
                 self.summary(operation, room, &self.load(operation, room)?)
             }
         }
+    }
+
+    fn connectors(&self, routes: &[Route]) -> Result<Vec<Blossom>> {
+        if routes.len() > MAX_ROUTE_COUNT {
+            return Err(SdkError::InvalidRequest);
+        }
+        routes
+            .iter()
+            .map(|route| route.connector(self.keys.clone()))
+            .collect()
+    }
+
+    fn restore_verified(
+        &mut self,
+        manifest: &Manifest,
+        target: ExportTarget<'_>,
+        session: &Session,
+        authorize_link: impl FnOnce(&Path, &Path) -> Result<()>,
+    ) -> Result<Value> {
+        if !valid_filename(target.filename) {
+            return Err(SdkError::InvalidRequest);
+        }
+        manifest
+            .validate_context(Profile::Native, target.room)
+            .map_err(attachment)?;
+        let destination = self.exports.join(format!(
+            "{}-{}",
+            hex::encode(target.operation),
+            target.filename
+        ));
+        if target.mode == ExportMode::Create && destination.exists() {
+            return Err(SdkError::OperationConflict);
+        }
+        let cancelled = || session.cancelled();
+        if let Err(error) = fetch_to_cache(manifest, &mut self.cache, target.servers, &cancelled) {
+            session.check()?;
+            return Err(attachment(error));
+        }
+        let temporary = self.exports.join(format!(
+            ".pending-{}",
+            hex::encode(random::<16>().map_err(|_| SdkError::Mls)?),
+        ));
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&temporary)
+            .map_err(storage)?;
+        let cleanup = PendingExport(temporary);
+        manifest
+            .restore(
+                Profile::Native,
+                target.room,
+                &self.cache,
+                &mut file,
+                &cancelled,
+            )
+            .map_err(attachment)?;
+        file.sync_all().map_err(storage)?;
+        drop(file);
+        session.check()?;
+        authorize_link(&cleanup.0, &destination)?;
+        Ok(json!({"path": destination, "bytes": manifest.plaintext_len()}))
     }
 
     fn descriptor(
@@ -455,6 +594,56 @@ impl Workspace {
             }
         }
     }
+}
+
+struct ExportTarget<'a> {
+    operation: Digest,
+    room: Digest,
+    filename: &'a str,
+    servers: &'a [Blossom],
+    mode: ExportMode,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ExportMode {
+    Create,
+    Refresh,
+}
+
+fn commit_export(temporary: &Path, destination: &Path, mode: ExportMode) -> Result<()> {
+    let result = match mode {
+        ExportMode::Create => fs::hard_link(temporary, destination),
+        // A caller can reopen a private export. Its filename never serves
+        // as proof of authenticity: replace it with freshly verified bytes.
+        ExportMode::Refresh => fs::rename(temporary, destination),
+    };
+    result.map_err(|error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            SdkError::OperationConflict
+        } else {
+            SdkError::Storage
+        }
+    })
+}
+
+pub(crate) fn published_group_attachment(
+    id: u64,
+    account: u64,
+    room: ConversationId,
+    operation: Digest,
+) -> Result<AttachmentMessage> {
+    let session = SESSIONS
+        .lock()
+        .map_err(|_| SdkError::Storage)?
+        .get(&id)
+        .cloned()
+        .ok_or(SdkError::Cancelled)?;
+    if session.account != account {
+        return Err(SdkError::Policy);
+    }
+    session.check()?;
+    let workspace = session.workspace.try_lock().map_err(|_| SdkError::Busy)?;
+    workspace.transfers.ready_message(operation, room)
 }
 
 struct PendingExport(PathBuf);
@@ -626,7 +815,7 @@ pub unsafe extern "C" fn iskra_x_attachment_open(
         let mut key = Zeroizing::new([0; 32]);
         key.copy_from_slice(unsafe { std::slice::from_raw_parts(storage_key, 32) });
         let member = current(account).ok()?;
-        let workspace = Workspace::open(Path::new(path), &key, member).ok()?;
+        let workspace = Workspace::open(account, Path::new(path), &key, member).ok()?;
         let session = Arc::new(Session {
             workspace: Mutex::new(workspace),
             closed: AtomicBool::new(false),

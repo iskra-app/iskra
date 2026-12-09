@@ -16,6 +16,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::{
     Profile,
     accounts::{Digest, digest},
+    attachment_message::{AttachmentMessage, AttachmentMetadata},
 };
 
 const WIRE_VERSION: u8 = 1;
@@ -82,6 +83,11 @@ pub enum MessageAction {
         text: String,
         reply_to: Option<MessageRef>,
     },
+    Attachment {
+        #[serde(with = "crate::attachment_message::mls_fields")]
+        attachment: AttachmentMessage,
+        reply_to: Option<MessageRef>,
+    },
     Edit {
         target: MessageRef,
         text: String,
@@ -121,13 +127,36 @@ impl MessageOperation {
         matches!(self.action, MessageAction::Text { .. })
     }
 
+    pub fn creates_message(&self) -> bool {
+        matches!(
+            self.action,
+            MessageAction::Text { .. } | MessageAction::Attachment { .. }
+        )
+    }
+
+    pub fn attachment(&self) -> Option<&AttachmentMessage> {
+        match &self.action {
+            MessageAction::Attachment { attachment, .. } => Some(attachment),
+            _ => None,
+        }
+    }
+
+    pub fn deletion_target(&self) -> Option<MessageRef> {
+        match self.action {
+            MessageAction::Delete { target } => Some(target),
+            _ => None,
+        }
+    }
+
     pub fn is_read(&self) -> bool {
         matches!(self.action, MessageAction::Read { .. })
     }
 
     fn text_change(&self, author: ActorId, event: EventId) -> Option<MessageRef> {
         match self.action {
-            MessageAction::Text { .. } => Some(MessageRef { author, event }),
+            MessageAction::Text { .. } | MessageAction::Attachment { .. } => {
+                Some(MessageRef { author, event })
+            }
             MessageAction::Edit { target, .. } | MessageAction::Delete { target } => Some(target),
             MessageAction::Reaction { .. } | MessageAction::Read { .. } => None,
         }
@@ -168,7 +197,7 @@ impl MessageOperation {
         author: ActorId,
     ) -> Result<MessageRef, ProjectionError> {
         self.validate()?;
-        if !matches!(self.action, MessageAction::Text { .. }) {
+        if !self.creates_message() {
             return Err(ProjectionError::Format);
         }
         let sender = VerifiedSender::from_mls_member(conversation, author);
@@ -178,7 +207,7 @@ impl MessageOperation {
         })
     }
 
-    fn decode(bytes: &[u8]) -> Result<Self, ProjectionError> {
+    pub fn decode(bytes: &[u8]) -> Result<Self, ProjectionError> {
         if bytes.len() > MAX_WIRE_BYTES {
             return Err(ProjectionError::Limit);
         }
@@ -206,16 +235,18 @@ impl MessageOperation {
                     return Err(ProjectionError::Format);
                 }
             }
-            MessageAction::Delete { .. } | MessageAction::Read { .. } => {}
+            MessageAction::Attachment { .. }
+            | MessageAction::Delete { .. }
+            | MessageAction::Read { .. } => {}
         }
         Ok(())
     }
 
     fn event_id(&self, sender: VerifiedSender) -> Result<EventId, ProjectionError> {
-        let mut bytes = b"Iskra X message id v1\0".to_vec();
+        let mut bytes = Zeroizing::new(b"Iskra X message id v1\0".to_vec());
         bytes.extend_from_slice(&sender.conversation.0);
         bytes.extend_from_slice(&sender.actor.0);
-        serde_json::to_writer(&mut bytes, self).map_err(|_| ProjectionError::Format)?;
+        serde_json::to_writer(&mut *bytes, self).map_err(|_| ProjectionError::Format)?;
         Ok(EventId(digest(&bytes)))
     }
 }
@@ -297,6 +328,8 @@ struct Created {
     order: Order,
     text: String,
     reply_to: Option<MessageRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attachment: Option<AttachmentMetadata>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -336,6 +369,7 @@ impl Row {
         if let Some(created) = &mut self.created {
             created.text.zeroize();
             created.reply_to = None;
+            created.attachment = None;
         }
         if let Some(mut edit) = self.edit.take() {
             edit.text.zeroize();
@@ -382,6 +416,7 @@ impl Row {
 pub struct ProjectedMessage<'a> {
     pub reference: MessageRef,
     pub text: Option<&'a str>,
+    pub attachment: Option<&'a AttachmentMetadata>,
     pub reply_to: Option<MessageRef>,
     pub edited: bool,
     pub deleted: bool,
@@ -474,8 +509,13 @@ impl Projection {
         operation: &MessageOperation,
     ) -> Result<(), ProjectionError> {
         let target = match operation.action {
-            MessageAction::Text { reply_to: None, .. } => return Ok(()),
+            MessageAction::Text { reply_to: None, .. }
+            | MessageAction::Attachment { reply_to: None, .. } => return Ok(()),
             MessageAction::Text {
+                reply_to: Some(target),
+                ..
+            }
+            | MessageAction::Attachment {
                 reply_to: Some(target),
                 ..
             }
@@ -500,11 +540,13 @@ impl Projection {
             }
             _ => {}
         }
-        if self
-            .rows
-            .get(&target)
-            .is_some_and(|row| row.created.is_some() && !row.tombstone && !row.hidden)
-        {
+        if self.rows.get(&target).is_some_and(|row| {
+            row.created.as_ref().is_some_and(|message| {
+                message.attachment.is_none()
+                    || !matches!(operation.action, MessageAction::Edit { .. })
+            }) && !row.tombstone
+                && !row.hidden
+        }) {
             Ok(())
         } else {
             Err(ProjectionError::Format)
@@ -530,6 +572,15 @@ impl Projection {
         self.apply(sender, MessageOperation::decode(payload)?)
     }
 
+    /// Apply a decoded operation from the same authenticated MLS input.
+    pub fn ingest_operation(
+        &mut self,
+        sender: VerifiedSender,
+        operation: MessageOperation,
+    ) -> Result<Applied, ProjectionError> {
+        self.apply(sender, operation).map(|(applied, _)| applied)
+    }
+
     fn apply(
         &mut self,
         sender: VerifiedSender,
@@ -547,37 +598,32 @@ impl Projection {
         let changed = operation.text_change(actor, id);
         let order = Order(operation.logical_time, id);
         match operation.action {
-            MessageAction::Text { mut text, reply_to } => {
-                let reference = MessageRef {
-                    author: actor,
-                    event: id,
-                };
-                if reply_to == Some(reference) {
-                    return Err(ProjectionError::Format);
-                }
-                if self
-                    .rows
-                    .get(&reference)
-                    .is_some_and(|row| row.created.is_none())
-                {
-                    self.orphans -= 1;
-                }
-                let row = self.rows.entry(reference).or_default();
-                row.reactions.retain(|reaction| reaction.order > order);
-                if row.edit.as_ref().is_some_and(|edit| edit.order <= order)
-                    && let Some(mut edit) = row.edit.take()
-                {
-                    edit.text.zeroize();
-                }
-                let removed = row.tombstone || row.hidden;
-                if removed || row.edit.is_some() {
-                    text.zeroize();
-                }
-                row.created = Some(Created {
-                    order,
-                    text,
-                    reply_to: if removed { None } else { reply_to },
-                });
+            MessageAction::Text { text, reply_to } => {
+                self.create_message(
+                    actor,
+                    id,
+                    Created {
+                        order,
+                        text,
+                        reply_to,
+                        attachment: None,
+                    },
+                )?;
+            }
+            MessageAction::Attachment {
+                attachment,
+                reply_to,
+            } => {
+                self.create_message(
+                    actor,
+                    id,
+                    Created {
+                        order,
+                        text: String::new(),
+                        reply_to,
+                        attachment: Some(attachment.metadata()),
+                    },
+                )?;
             }
             MessageAction::Edit { target, text } => {
                 if target.author != actor {
@@ -589,7 +635,7 @@ impl Projection {
                     && row
                         .created
                         .as_ref()
-                        .is_none_or(|created| created.order < order)
+                        .is_none_or(|created| created.attachment.is_none() && created.order < order)
                     && row.edit.as_ref().is_none_or(|edit| edit.order < order)
                 {
                     if let Some(created) = &mut row.created {
@@ -642,6 +688,46 @@ impl Projection {
         Ok((Applied::New(id), changed))
     }
 
+    fn create_message(
+        &mut self,
+        author: ActorId,
+        event: EventId,
+        mut created: Created,
+    ) -> Result<(), ProjectionError> {
+        let reference = MessageRef { author, event };
+        if created.reply_to == Some(reference) {
+            return Err(ProjectionError::Format);
+        }
+        if self
+            .rows
+            .get(&reference)
+            .is_some_and(|row| row.created.is_none())
+        {
+            self.orphans -= 1;
+        }
+        let row = self.rows.entry(reference).or_default();
+        row.reactions
+            .retain(|reaction| reaction.order > created.order);
+        if (created.attachment.is_some()
+            || row
+                .edit
+                .as_ref()
+                .is_some_and(|edit| edit.order <= created.order))
+            && let Some(mut edit) = row.edit.take()
+        {
+            edit.text.zeroize();
+        }
+        if row.tombstone || row.hidden {
+            created.reply_to = None;
+            created.attachment = None;
+        }
+        if row.tombstone || row.hidden || row.edit.is_some() {
+            created.text.zeroize();
+        }
+        row.created = Some(created);
+        Ok(())
+    }
+
     fn related_row(&mut self, target: MessageRef) -> Result<&mut Row, ProjectionError> {
         use std::collections::btree_map::Entry;
         match self.rows.entry(target) {
@@ -669,7 +755,7 @@ impl Projection {
         operation: MessageOperation,
         relay: RelayEventId,
     ) -> Result<MessageRef, ProjectionError> {
-        if !matches!(operation.action, MessageAction::Text { .. }) {
+        if !operation.creates_message() {
             return Err(ProjectionError::Format);
         }
         let sender = VerifiedSender::from_mls_member(self.conversation, self.local_actor);
@@ -770,10 +856,18 @@ impl Projection {
         true
     }
 
+    pub fn visible_attachment(&self, target: MessageRef) -> Option<&AttachmentMetadata> {
+        let row = self.rows.get(&target)?;
+        if row.hidden || row.tombstone {
+            return None;
+        }
+        row.created.as_ref()?.attachment.as_ref()
+    }
+
     pub fn visible_text(&self, target: MessageRef) -> Option<&str> {
         let row = self.rows.get(&target)?;
         let created = row.created.as_ref()?;
-        (!row.hidden && !row.tombstone).then(|| {
+        (!row.hidden && !row.tombstone && created.attachment.is_none()).then(|| {
             row.edit
                 .as_ref()
                 .map_or(&created.text, |edit| &edit.text)
@@ -797,12 +891,15 @@ impl Projection {
                     created.order,
                     ProjectedMessage {
                         reference: *reference,
-                        text: (!row.tombstone).then(|| {
+                        text: (!row.tombstone && created.attachment.is_none()).then(|| {
                             row.edit
                                 .as_ref()
                                 .map_or(&created.text, |edit| &edit.text)
                                 .as_str()
                         }),
+                        attachment: (!row.tombstone)
+                            .then_some(created.attachment.as_ref())
+                            .flatten(),
                         reply_to: created.reply_to,
                         edited: row.edit.is_some(),
                         deleted: row.tombstone,

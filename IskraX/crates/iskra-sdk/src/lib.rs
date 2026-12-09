@@ -25,6 +25,7 @@ pub use relay_pool::{AuthenticatedRelay, PinnedRelayPool};
 mod account_api;
 pub mod accounts;
 pub mod attachment_store;
+mod attachment_transfer;
 pub mod blossom;
 pub mod channel_store;
 pub mod names_store;
