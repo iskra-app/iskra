@@ -134,7 +134,19 @@ public actor IskraXAccountClient {
         }
     }
 
+    public enum VaultExportFormat: String, Sendable { case html, json }
+
     public func previewVaultFile(_ url: URL, revision: UInt64, hash: String) async throws -> Data {
+        try await requestVaultFile(url, revision: revision, hash: hash)
+    }
+
+    public func exportVaultFile(_ url: URL, revision: UInt64, hash: String,
+                                to folder: URL, format: VaultExportFormat) async throws -> Data {
+        try await requestVaultFile(url, revision: revision, hash: hash, export: (folder, format))
+    }
+
+    private func requestVaultFile(_ url: URL, revision: UInt64, hash: String,
+                                  export: (URL, VaultExportFormat)? = nil) async throws -> Data {
         let account = try Self.lifecycle.withLock {
             guard id != 0, scope.state == (recoveryOnly ? .recoveryOnly : nil) else {
                 throw IskraXFixtureClient.Failure.storage
@@ -146,9 +158,17 @@ public actor IskraXAccountClient {
             try Task.checkCancellation()
             let secured = url.startAccessingSecurityScopedResource()
             defer { if secured { url.stopAccessingSecurityScopedResource() } }
-            let body = try JSONSerialization.data(withJSONObject: [
+            let securedDestination = export?.0.startAccessingSecurityScopedResource() == true
+            defer { if securedDestination { export?.0.stopAccessingSecurityScopedResource() } }
+            var input: [String: Any] = [
                 "command": "preview_vault_file", "path": url.path, "revision": revision, "hash": hash
-            ])
+            ]
+            if let (folder, format) = export {
+                input["command"] = "export_vault_file"
+                input["destination"] = folder.path
+                input["format"] = format.rawValue
+            }
+            let body = try JSONSerialization.data(withJSONObject: input)
             let output = body.withUnsafeBytes { bytes in
                 library.request(account, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
             }

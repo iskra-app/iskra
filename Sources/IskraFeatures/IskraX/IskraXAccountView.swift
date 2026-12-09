@@ -13,7 +13,7 @@ struct IskraXAccountView: View {
     }
 
     private enum Input {
-        case recoveryKit, pin, proof, archive, vault, offer, approval, pairingImage, fingerprintImage, registry
+        case recoveryKit, pin, proof, archive, vault, vaultDestination, offer, approval, pairingImage, fingerprintImage, registry
     }
 
     private enum Purpose {
@@ -80,6 +80,10 @@ struct IskraXAccountView: View {
     @State private var vaultRevision = ""
     @State private var vaultHash = ""
     @State private var vaultPreview: IskraXAccountsWire.VaultPreview?
+    @State private var vaultFile: URL?
+    @State private var vaultExportFormat: IskraXAccountClient.VaultExportFormat = .html
+    @State private var confirmingVaultExport = false
+    @State private var exportedVaultFile: String?
     @State private var fingerprint = ""
     @State private var ledger: [String: Any]?
     @State private var pairOffer: [String: Any]?
@@ -131,7 +135,9 @@ struct IskraXAccountView: View {
                 }
             }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.data, .image, .json], onCompletion: receive)
+        .fileImporter(isPresented: $importing,
+                      allowedContentTypes: input == .vaultDestination ? [.folder] : [.data, .image, .json],
+                      onCompletion: receive)
         .fileExporter(isPresented: $exporting, document: saveItem?.document,
                       contentType: saveItem?.type ?? .data, defaultFilename: saveItem?.name) { result in
             if case let .failure(error) = result, !Self.cancelled(error) { problem = "Couldn't save the file" }
@@ -458,10 +464,37 @@ struct IskraXAccountView: View {
                             .privacySensitive()
                     }
                 }
+                Menu {
+                    Button("HTML") { requestVaultExport(.html) }
+                    Button("JSON") { requestVaultExport(.json) }
+                } label: {
+                    label("Export archive")
+                }
+                .disabled(!ready || vaultFile == nil)
+                if let exportedVaultFile {
+                    LabeledContent { Text(verbatim: exportedVaultFile) } label: { label("Saved archive") }
+                }
             }
         }
-        .onChange(of: vaultHash) { vaultPreview = nil }
-        .onChange(of: vaultRevision) { vaultPreview = nil }
+        .onChange(of: vaultHash) { clearVaultPreview() }
+        .onChange(of: vaultRevision) { clearVaultPreview() }
+        .confirmationDialog(label("Export an unencrypted archive?"), isPresented: $confirmingVaultExport) {
+            Button { choose(.vaultDestination) } label: { label("Choose destination folder") }
+            Button(role: .cancel) {} label: { Text(Strings.Folders.cancel) }
+        } message: {
+            label("Anyone who can access the exported file can read its messages.")
+        }
+    }
+
+    private func requestVaultExport(_ format: IskraXAccountClient.VaultExportFormat) {
+        vaultExportFormat = format
+        confirmingVaultExport = true
+    }
+
+    private func clearVaultPreview() {
+        vaultPreview = nil
+        vaultFile = nil
+        exportedVaultFile = nil
     }
 
     private var devices: some View {
@@ -981,7 +1014,7 @@ struct IskraXAccountView: View {
             let url = try result.get()
             if input == .vault {
                 guard let client, let checkpoint = vaultCheckpoint else { throw IskraXAccountsWire.Failure.invalid }
-                vaultPreview = nil
+                clearVaultPreview()
                 var response = try await client.previewVaultFile(url, revision: checkpoint.revision, hash: checkpoint.hash)
                 guard openedArchive, vaultCheckpoint?.revision == checkpoint.revision,
                       vaultCheckpoint?.hash == checkpoint.hash else {
@@ -989,6 +1022,17 @@ struct IskraXAccountView: View {
                     return
                 }
                 vaultPreview = try IskraXAccountsWire.decodeVaultPreview(&response)
+                vaultFile = url
+                return
+            }
+            if input == .vaultDestination {
+                guard openedArchive, let client, let vaultFile, let checkpoint = vaultCheckpoint else {
+                    throw IskraXAccountsWire.Failure.invalid
+                }
+                let response = try await client.exportVaultFile(vaultFile, revision: checkpoint.revision,
+                                                               hash: checkpoint.hash, to: url, format: vaultExportFormat)
+                guard openedArchive, self.vaultFile == vaultFile else { return }
+                exportedVaultFile = try IskraXAccountsWire.decodeVaultExport(response)
                 return
             }
             let data = try IskraXAccountsWire.read(url)
@@ -1014,7 +1058,7 @@ struct IskraXAccountView: View {
                     throw IskraXAccountsWire.Failure.invalid
                 }
                 archiveText = text
-            case .vault: break
+            case .vault, .vaultDestination: break
             }
         }
     }
@@ -1065,7 +1109,7 @@ struct IskraXAccountView: View {
         archiveText = ""
         vaultRevision = ""
         vaultHash = ""
-        vaultPreview = nil
+        clearVaultPreview()
         inputKit = nil
         generatedKit = nil
         pin = nil
@@ -1085,6 +1129,7 @@ struct IskraXAccountView: View {
             case "pending": problem = "A recovery kit must be verified before continuing"
             case "wrong_export": problem = "Choose the same recovery kit you saved"
             case "checkpoint", "expired": problem = "The checkpoint response is stale or doesn't match"
+            case "file_exists": problem = "An archive with this name already exists in that folder"
             case "invalid_account", "wrong_identity": problem = "The file or credentials could not be verified"
             default: problem = "The account operation could not be completed"
             }

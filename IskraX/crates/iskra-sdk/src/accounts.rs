@@ -37,6 +37,8 @@ pub enum AccountStoreError {
     Pending,
     #[error("the recovery file does not match the exported copy")]
     WrongExport,
+    #[error("a file with this name already exists")]
+    FileExists,
     #[error("the transport identity does not match the registry")]
     WrongIdentity,
     #[error("the device is not authorized")]
@@ -1658,7 +1660,14 @@ mod tests {
             json!({"command":"preview_vault_file","path":path,"revision":checkpoint.revision,
                    "hash":hex::encode(checkpoint.hash)})
         };
+        let output = dir.path().join("chosen");
+        std::fs::create_dir(&output).unwrap();
+        let export = |format| {
+            json!({"command":"export_vault_file","path":path,"revision":second.revision,
+                   "hash":hex::encode(second.hash),"destination":output,"format":format})
+        };
         assert_eq!(request(preview(second))["error"], "no_account");
+        assert_eq!(request(export("html"))["error"], "no_account");
         assert_eq!(
             request(
                 json!({"command":"open_recovery","file":STANDARD.encode(&kit.file),
@@ -1673,6 +1682,19 @@ mod tests {
             json!({"total":1,"missing":0,"messages":[{"id":hex::encode([41;32]),
                    "text":"<script>safe export</script>","truncated":false}]})
         );
+        let html_export = request(export("html"));
+        let html_path = output.join(html_export["data"]["filename"].as_str().unwrap());
+        assert_eq!(std::fs::read_to_string(&html_path).unwrap(), html);
+        std::fs::write(&html_path, "User-owned copy").unwrap();
+        assert_eq!(request(export("html"))["error"], "file_exists");
+        assert_eq!(
+            std::fs::read_to_string(&html_path).unwrap(),
+            "User-owned copy"
+        );
+        let json_export = request(export("json"));
+        let json_path = output.join(json_export["data"]["filename"].as_str().unwrap());
+        assert_eq!(std::fs::read_to_string(&json_path).unwrap(), json);
+        assert_eq!(std::fs::read_dir(&output).unwrap().count(), 2);
         assert!(request(json!({"command":"list"}))["data"]["selected"].is_null());
         assert!(request(json!({"command":"close_recovery"}))["error"].is_null());
         assert_eq!(request(preview(second))["error"], "no_account");

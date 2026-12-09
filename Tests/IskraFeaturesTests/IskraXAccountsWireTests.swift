@@ -29,5 +29,15 @@ struct IskraXAccountsWireTests {
         }
         #expect(wire.allSatisfy { $0 == 0 })
     }
+
+    @Test("Vault export reports the new file or a no-overwrite refusal")
+    func vaultExport() throws {
+        let success = Data(#"{"version":1,"data":{"filename":"iskra-vault-2-example.html"}}"#.utf8)
+        let refused = Data(#"{"version":1,"error":"file_exists"}"#.utf8)
+        #expect(try IskraXAccountsWire.decodeVaultExport(success) == "iskra-vault-2-example.html")
+        #expect(throws: IskraXAccountsWire.Failure.refused("file_exists")) {
+            try IskraXAccountsWire.decodeVaultExport(refused)
+        }
+    }
 }
 #endif

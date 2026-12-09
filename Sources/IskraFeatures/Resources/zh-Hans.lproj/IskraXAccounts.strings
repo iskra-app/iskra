@@ -78,3 +78,9 @@
 "Verified archive messages" = "已验证的归档消息";
 "Missing archive objects" = "缺失的归档对象";
 "Showing the first 50 verified messages" = "仅显示前 50 条已验证的消息";
+"Export archive" = "导出归档";
+"Saved archive" = "已保存的归档";
+"Export an unencrypted archive?" = "导出未加密的归档？";
+"Choose destination folder" = "选择目标文件夹";
+"Anyone who can access the exported file can read its messages." = "任何能够访问导出文件的人都可以阅读其中的消息。";
+"An archive with this name already exists in that folder" = "目标文件夹中已存在同名归档";

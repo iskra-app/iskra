@@ -45,6 +45,16 @@ enum IskraXAccountsWire {
         return data
     }
 
+    static func decodeVaultExport(_ raw: Data) throws -> String {
+        let reply = try object(in: raw)
+        guard reply["version"] as? Int == 1 else { throw Failure.invalid }
+        if let error = reply["error"] as? String { throw Failure.refused(error) }
+        guard let fields = reply["data"] as? [String: Any], let filename = fields["filename"] as? String else {
+            throw Failure.invalid
+        }
+        return filename
+    }
+
     /// Only serializable bytes cross to the SDK actor. Keep JSON dictionaries on the caller's actor.
     @MainActor
     static func send(_ command: String, to client: IskraXAccountClient,

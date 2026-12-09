@@ -78,3 +78,9 @@
 "Verified archive messages" = "Проверенные сообщения архива";
 "Missing archive objects" = "Недостающие объекты архива";
 "Showing the first 50 verified messages" = "Показаны первые 50 проверенных сообщений";
+"Export archive" = "Экспортировать архив";
+"Saved archive" = "Сохранённый архив";
+"Export an unencrypted archive?" = "Экспортировать архив без шифрования?";
+"Choose destination folder" = "Выбрать папку назначения";
+"Anyone who can access the exported file can read its messages." = "Сообщения сможет прочитать любой, у кого есть доступ к этому файлу.";
+"An archive with this name already exists in that folder" = "В выбранной папке уже есть архив с таким именем";

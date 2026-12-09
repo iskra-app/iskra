@@ -4,7 +4,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::Write,
+    fmt, io,
 };
 
 use serde::{Deserialize, Serialize};
@@ -323,52 +323,74 @@ impl Archive {
     }
 
     pub fn export_json(&self) -> Result<Vec<u8>, VaultError> {
+        let mut output = Vec::new();
+        self.write_json(&mut output)?;
+        Ok(output)
+    }
+
+    pub fn write_json(&self, output: impl io::Write) -> Result<(), VaultError> {
         #[derive(Serialize)]
         struct Export<'a> {
             format: u8,
             missing: &'a BTreeSet<Digest>,
             messages: Vec<&'a MessageSnapshot>,
         }
-        serde_json::to_vec(&Export {
-            format: FORMAT,
-            missing: &self.missing,
-            messages: self.records().collect(),
-        })
+        serde_json::to_writer(
+            output,
+            &Export {
+                format: FORMAT,
+                missing: &self.missing,
+                messages: self.records().collect(),
+            },
+        )
         .map_err(|_| VaultError::Format)
     }
 
     pub fn export_html(&self) -> String {
-        let mut html = String::from(
+        VaultHtml(self).to_string()
+    }
+
+    pub fn write_html(&self, mut output: impl io::Write) -> io::Result<()> {
+        write!(output, "{}", VaultHtml(self))
+    }
+}
+
+struct VaultHtml<'a>(&'a Archive);
+
+impl fmt::Display for VaultHtml<'_> {
+    fn fmt(&self, html: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use fmt::Write;
+
+        html.write_str(
             "<!doctype html><meta charset=\"utf-8\">\
              <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; base-uri 'none'\">\
              <title>Iskra Vault</title>",
-        );
-        if !self.missing.is_empty() {
-            let _ = write!(
+        )?;
+        if !self.0.missing.is_empty() {
+            write!(
                 html,
                 "<p>Archive incomplete. Missing encrypted objects: {}.</p>",
-                self.missing.len()
-            );
+                self.0.missing.len()
+            )?;
         }
-        html.push_str("<ul>");
-        for message in self.records() {
+        html.write_str("<ul>")?;
+        for message in self.0.records() {
             if let SnapshotValue::Text(text) = &message.value {
-                html.push_str("<li>");
+                html.write_str("<li>")?;
                 for character in text.chars() {
                     match character {
-                        '&' => html.push_str("&amp;"),
-                        '<' => html.push_str("&lt;"),
-                        '>' => html.push_str("&gt;"),
-                        '"' => html.push_str("&quot;"),
-                        '\'' => html.push_str("&#39;"),
-                        other => html.push(other),
-                    }
+                        '&' => html.write_str("&amp;"),
+                        '<' => html.write_str("&lt;"),
+                        '>' => html.write_str("&gt;"),
+                        '"' => html.write_str("&quot;"),
+                        '\'' => html.write_str("&#39;"),
+                        other => html.write_char(other),
+                    }?;
                 }
-                html.push_str("</li>");
+                html.write_str("</li>")?;
             }
         }
-        html.push_str("</ul>");
-        html
+        html.write_str("</ul>")
     }
 }
 

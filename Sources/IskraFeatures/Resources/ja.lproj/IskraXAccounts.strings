@@ -78,3 +78,9 @@
 "Verified archive messages" = "検証済みのアーカイブメッセージ";
 "Missing archive objects" = "不足しているアーカイブオブジェクト";
 "Showing the first 50 verified messages" = "最初の検証済みメッセージ 50 件を表示";
+"Export archive" = "アーカイブを書き出す";
+"Saved archive" = "保存済みアーカイブ";
+"Export an unencrypted archive?" = "暗号化せずにアーカイブを書き出しますか？";
+"Choose destination folder" = "保存先のフォルダを選択";
+"Anyone who can access the exported file can read its messages." = "書き出したファイルにアクセスできる人は、誰でもメッセージを読めます。";
+"An archive with this name already exists in that folder" = "選択したフォルダに同じ名前のアーカイブがあります";

@@ -78,3 +78,9 @@
 "Verified archive messages" = "Messages vérifiés de l’archive";
 "Missing archive objects" = "Objets manquants de l’archive";
 "Showing the first 50 verified messages" = "Affichage des 50 premiers messages vérifiés";
+"Export archive" = "Exporter l’archive";
+"Saved archive" = "Archive enregistrée";
+"Export an unencrypted archive?" = "Exporter une archive non chiffrée ?";
+"Choose destination folder" = "Choisir le dossier de destination";
+"Anyone who can access the exported file can read its messages." = "Toute personne ayant accès au fichier exporté peut lire ses messages.";
+"An archive with this name already exists in that folder" = "Une archive de ce nom existe déjà dans ce dossier";

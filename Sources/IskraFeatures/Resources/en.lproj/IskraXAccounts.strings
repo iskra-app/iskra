@@ -78,3 +78,9 @@
 "Verified archive messages" = "Verified archive messages";
 "Missing archive objects" = "Missing archive objects";
 "Showing the first 50 verified messages" = "Showing the first 50 verified messages";
+"Export archive" = "Export archive";
+"Saved archive" = "Saved archive";
+"Export an unencrypted archive?" = "Export an unencrypted archive?";
+"Choose destination folder" = "Choose destination folder";
+"Anyone who can access the exported file can read its messages." = "Anyone who can access the exported file can read its messages.";
+"An archive with this name already exists in that folder" = "An archive with this name already exists in that folder";
