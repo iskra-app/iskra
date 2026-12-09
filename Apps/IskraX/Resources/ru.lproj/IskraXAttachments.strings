@@ -10,3 +10,8 @@
 "Download attachment" = "Скачать вложение";
 "Encrypt and queue file" = "Зашифровать и поставить файл в очередь";
 "Verify and open file" = "Проверить и открыть файл";
+"Transcribe on this device" = "Расшифровать на устройстве";
+"Transcribing" = "Распознаём речь";
+"Speech recognition permission is off." = "Доступ к распознаванию речи отключён.";
+"No speech was recognized." = "Распознать речь не удалось.";
+"On-device transcription is unavailable for this file." = "Этот файл не удалось расшифровать на устройстве.";

@@ -10,3 +10,8 @@
 "Download attachment" = "Anhang herunterladen";
 "Encrypt and queue file" = "Datei verschlüsseln und einreihen";
 "Verify and open file" = "Datei prüfen und öffnen";
+"Transcribe on this device" = "Auf diesem Gerät transkribieren";
+"Transcribing" = "Transkription läuft";
+"Speech recognition permission is off." = "Die Berechtigung zur Spracherkennung ist deaktiviert.";
+"No speech was recognized." = "Es wurde keine Sprache erkannt.";
+"On-device transcription is unavailable for this file." = "Die Transkription auf dem Gerät ist für diese Datei nicht verfügbar.";

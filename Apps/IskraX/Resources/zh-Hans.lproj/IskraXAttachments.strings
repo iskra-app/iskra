@@ -10,3 +10,8 @@
 "Download attachment" = "下载附件";
 "Encrypt and queue file" = "加密文件并加入队列";
 "Verify and open file" = "验证并打开文件";
+"Transcribe on this device" = "在此设备上转写";
+"Transcribing" = "正在转写";
+"Speech recognition permission is off." = "语音识别权限已关闭。";
+"No speech was recognized." = "未识别到语音。";
+"On-device transcription is unavailable for this file." = "此文件无法在设备上转写。";

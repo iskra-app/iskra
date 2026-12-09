@@ -10,3 +10,8 @@
 "Download attachment" = "Télécharger la pièce jointe";
 "Encrypt and queue file" = "Chiffrer et mettre le fichier en file d’attente";
 "Verify and open file" = "Vérifier et ouvrir le fichier";
+"Transcribe on this device" = "Transcrire sur cet appareil";
+"Transcribing" = "Transcription en cours";
+"Speech recognition permission is off." = "L’autorisation de reconnaissance vocale est désactivée.";
+"No speech was recognized." = "Aucune parole n’a été reconnue.";
+"On-device transcription is unavailable for this file." = "La transcription sur cet appareil est indisponible pour ce fichier.";

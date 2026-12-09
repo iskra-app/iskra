@@ -10,3 +10,8 @@
 "Download attachment" = "添付ファイルをダウンロード";
 "Encrypt and queue file" = "ファイルを暗号化して送信待ちにする";
 "Verify and open file" = "ファイルを検証して開く";
+"Transcribe on this device" = "この端末で文字起こし";
+"Transcribing" = "文字起こし中";
+"Speech recognition permission is off." = "音声認識の許可が無効です。";
+"No speech was recognized." = "音声を認識できませんでした。";
+"On-device transcription is unavailable for this file." = "このファイルは端末上で文字起こしできません。";

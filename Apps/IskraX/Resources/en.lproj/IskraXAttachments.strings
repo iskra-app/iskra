@@ -10,3 +10,8 @@
 "Download attachment" = "Download attachment";
 "Encrypt and queue file" = "Encrypt and queue file";
 "Verify and open file" = "Verify and open file";
+"Transcribe on this device" = "Transcribe on this device";
+"Transcribing" = "Transcribing";
+"Speech recognition permission is off." = "Speech recognition permission is off.";
+"No speech was recognized." = "No speech was recognized.";
+"On-device transcription is unavailable for this file." = "On-device transcription is unavailable for this file.";

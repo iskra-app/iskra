@@ -56,6 +56,8 @@ struct IskraXGroupAttachmentSheet: View {
     let didStage: ([IskraXGroupWire.Line]) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.appLock) private var appLock
     @AppStorage("iskra-x.blossom-route.v1") private var savedRoute = Data()
     @State private var route = Route()
     @State private var source: URL?
@@ -67,6 +69,9 @@ struct IskraXGroupAttachmentSheet: View {
     @State private var task: Task<Void, Never>?
     @State private var savedFile: URL?
     @State private var showRoute = false
+    @State private var speechTask: Task<Void, Never>?
+    @State private var transcript: String?
+    @State private var speechProblem: String.LocalizationValue?
 
     var body: some View {
         NavigationStack {
@@ -104,6 +109,7 @@ struct IskraXGroupAttachmentSheet: View {
 
                 if let savedFile {
                     ShareLink(item: savedFile) { Text(IskraXGroupAttachmentStrings.label("Share verified file")) }
+                    if mayTranscribe(savedFile) { transcription }
                 } else {
                     Button { start() } label: {
                         Text(IskraXGroupAttachmentStrings.label(primary))
@@ -130,7 +136,100 @@ struct IskraXGroupAttachmentSheet: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: input == .file ? [.item] : [.data]) { result in
             loadInput(result)
         }
-        .onDisappear { task?.cancel() }
+        .onChange(of: phase) { _, next in
+            if next == .background { clearSpeech() }
+        }
+        .onChange(of: speechLocked) { _, locked in
+            if locked { clearSpeech() }
+        }
+        .onDisappear {
+            task?.cancel()
+            clearSpeech()
+        }
+    }
+
+    private var speechLocked: Bool {
+        appLock?.isLocked == true || IskraXEmergencyPresentation.shared.recoveryOnly
+    }
+
+    private func mayTranscribe(_ file: URL) -> Bool {
+        guard case .download = mode, !speechLocked,
+              let type = UTType(filenameExtension: file.pathExtension) else { return false }
+        return type.conforms(to: .audio)
+    }
+
+    private var transcription: some View {
+        Section {
+            Button { transcribe() } label: {
+                Label { Text(IskraXGroupAttachmentStrings.label("Transcribe on this device")) } icon: {
+                    Image(systemName: "text.bubble")
+                }
+            }
+            .disabled(task != nil || speechTask != nil)
+            if speechTask != nil {
+                ProgressView { Text(IskraXGroupAttachmentStrings.label("Transcribing")) }
+                Button(role: .cancel) { clearSpeech() } label: { Text(Strings.Folders.cancel) }
+            }
+            if let transcript {
+                Text(verbatim: transcript).privacySensitive()
+            }
+            if let speechProblem {
+                Text(IskraXGroupAttachmentStrings.label(speechProblem)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func clearSpeech() {
+        speechTask?.cancel()
+        transcript = nil
+        speechProblem = nil
+    }
+
+    private func transcribe() {
+        guard speechTask == nil, task == nil, let savedFile, mayTranscribe(savedFile),
+              case .download(let event, let file) = mode else { return }
+        clearSpeech()
+        speechTask = Task {
+            defer { speechTask = nil }
+            do {
+                let url = try await restoreForTranscription(event: event, expectedBytes: file.bytes)
+                try Task.checkCancellation()
+                guard !speechLocked else { return }
+                let words = try await OnDeviceSpeech.transcribeLocalAudio(at: url, authorization: .userRequested)
+                try Task.checkCancellation()
+                let current = try await IskraXGroupWire.send(.init(command: "timeline", room: room), via: account)
+                try Task.checkCancellation()
+                guard !speechLocked, current.messages?.contains(where: {
+                    $0.id == event && !$0.deleted && $0.attachment == file
+                }) == true else { return }
+                transcript = words
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled, !speechLocked else { return }
+                speechProblem = switch error as? OnDeviceSpeech.Failure {
+                case .notAllowed: "Speech recognition permission is off."
+                case .nothingHeard: "No speech was recognized."
+                default: "On-device transcription is unavailable for this file."
+                }
+            }
+        }
+    }
+
+    private func restoreForTranscription(event: String, expectedBytes: Int64) async throws -> URL {
+        try await account.openAttachmentWorkspace()
+        let response: Reply.Payload
+        do {
+            response = try await request(["command":"restore_mls", "room":room, "event_id":event,
+                                          "routes":[] as [String]], restoring: true)
+        } catch {
+            await account.closeAttachmentWorkspace()
+            throw error
+        }
+        await account.closeAttachmentWorkspace()
+        guard let path = response.path, response.bytes == expectedBytes else {
+            throw IskraXGroupWire.Failure.invalid
+        }
+        return URL(filePath: path)
     }
 
     private var title: String.LocalizationValue {
