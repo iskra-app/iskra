@@ -71,11 +71,11 @@ pub(super) fn attachment(handle: u64, request: Value) -> Value {
     )
 }
 
-fn blossom() -> (Value, JoinHandle<()>) {
-    blossom_at("localhost")
+pub(super) fn blossom_at(host: &'static str) -> (Value, JoinHandle<()>) {
+    blossom_server(host, false)
 }
 
-pub(super) fn blossom_at(host: &'static str) -> (Value, JoinHandle<()>) {
+fn blossom_server(host: &'static str, with_forward: bool) -> (Value, JoinHandle<()>) {
     let certificate = rcgen::generate_simple_self_signed(vec![host.to_owned()]).unwrap();
     let config =
         ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -98,7 +98,7 @@ pub(super) fn blossom_at(host: &'static str) -> (Value, JoinHandle<()>) {
     });
     let server = std::thread::spawn(move || {
         let mut blobs = HashMap::<String, Vec<u8>>::new();
-        for index in 0..8 {
+        for index in 0..if with_forward { 12 } else { 8 } {
             let (socket, _) = listener.accept().unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(8)))
@@ -171,7 +171,7 @@ pub(super) fn blossom_at(host: &'static str) -> (Value, JoinHandle<()>) {
             reader.get_mut().write_all(&bytes).unwrap();
             reader.get_mut().flush().unwrap();
         }
-        assert_eq!(blobs.len(), 2);
+        assert_eq!(blobs.len(), if with_forward { 4 } else { 2 });
     });
     (route, server)
 }
@@ -244,7 +244,7 @@ pub(super) fn exchange(fixture: GroupFixture<'_>) {
         assert_ne!(handle, 0);
         handle
     };
-    let (route, http) = blossom();
+    let (route, http) = blossom_server("localhost", true);
     let clear = b"Attachment admitted through native MLS and fetched by HTTPS";
     let source = root.join("original.bin");
     std::fs::write(&source, clear).unwrap();
@@ -320,7 +320,45 @@ pub(super) fn exchange(fixture: GroupFixture<'_>) {
     std::fs::write(path, b"untrusted edit of the private export").unwrap();
     let mut offline = foreign;
     offline["routes"] = json!([]);
-    assert_eq!(attachment(guest_media, offline), restored);
+    assert_eq!(attachment(guest_media, offline.clone()), restored);
+    assert_eq!(std::fs::read(path).unwrap(), clear);
+
+    // Forwarding downloads to a separate private export, then prepares a new
+    // room-scoped descriptor and ciphertext even though the bytes are the same.
+    offline["temporary"] = json!(true);
+    let forward_source = attachment(guest_media, offline);
+    let forward_path = forward_source["data"]["path"].as_str().unwrap();
+    assert_ne!(forward_path, path);
+    assert_eq!(std::fs::read(forward_path).unwrap(), clear);
+    let destination = group(
+        guest_group,
+        json!({"command":"create","name":"Forward recipient"}),
+    );
+    let destination = destination["data"]["room"]["id"].as_str().unwrap();
+    let forward_operation = "ce".repeat(32);
+    let prepared = attachment(
+        guest_media,
+        json!({"command":"prepare","room":destination,
+        "operation":forward_operation,"source":forward_path}),
+    );
+    assert_eq!(prepared["data"]["bytes"], clear.len(), "{prepared}");
+    std::fs::remove_file(forward_path).unwrap();
+    let published = attachment(
+        guest_media,
+        json!({"command":"publish_mls","room":destination,
+        "operation":forward_operation,"filename":filename,"route":route}),
+    );
+    assert_eq!(published["data"]["ready"], true, "{published}");
+    let sent = group(
+        guest_group,
+        json!({"command":"send_attachment","room":destination,
+        "nonce":hex::encode([61u8;32]),"attachment_handle":guest_media,"operation":forward_operation}),
+    );
+    assert_eq!(
+        sent["data"]["messages"][0]["attachment"]["filename"], filename,
+        "{sent}"
+    );
+    assert_eq!(sent["data"]["messages"][0]["status"], "queued");
     assert_eq!(std::fs::read(path).unwrap(), clear);
     unsafe { iskra_x_group_workspace_close(guest_group) };
 

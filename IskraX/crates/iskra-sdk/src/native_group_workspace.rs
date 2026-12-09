@@ -15,7 +15,10 @@ use iskra_x_core::{
         registry::{Checkpoint, Ledger},
     },
     attachment_message::{AttachmentMessage, AttachmentMetadata},
-    messages::{ActorId, ConversationId, EventId, MessageAction, MessageOperation, OutgoingStatus},
+    messages::{
+        ActorId, ConversationId, EventId, ForwardOrigin, MessageAction, MessageOperation,
+        MessageRef, OutgoingStatus, PollDefinition, PollTally,
+    },
     native_mls::group::{GroupAnchor, Invitation, NativeGroup, TrustedLeaf, WelcomeEnvelope},
 };
 use nostr::prelude::{Event, Timestamp};
@@ -89,7 +92,21 @@ pub(crate) struct WorkspaceMessage {
     edited: bool,
     deleted: bool,
     reply_to: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thread_root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    forward: Option<ForwardOrigin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    poll: Option<WorkspacePoll>,
     reactions: Vec<crate::native::NativeReaction>,
+}
+
+#[derive(Serialize)]
+struct WorkspacePoll {
+    #[serde(flatten)]
+    definition: PollDefinition,
+    #[serde(flatten)]
+    tally: PollTally,
 }
 
 pub(crate) enum MessageChange {
@@ -343,6 +360,12 @@ impl<'db, 'account> Workspace<'db, 'account> {
                     edited: message.edited,
                     deleted: message.deleted,
                     reply_to: message.reply_to.map(|reply| hex::encode(reply.event.0)),
+                    thread_root: message.thread_root.map(|root| hex::encode(root.event.0)),
+                    forward: message.forward.cloned(),
+                    poll: message.poll.map(|(definition, tally)| WorkspacePoll {
+                        definition: definition.clone(),
+                        tally,
+                    }),
                     reactions: reactions
                         .into_iter()
                         .map(|(emoji, (count, selected))| crate::native::NativeReaction {
@@ -378,7 +401,15 @@ impl<'db, 'account> Workspace<'db, 'account> {
             OutgoingStatus::Read => "read",
             OutgoingStatus::Failed => "failed",
         });
-        let text: Option<String> = message.text.map(|text| text.chars().take(240).collect());
+        let text: Option<String> = message
+            .text
+            .or_else(|| {
+                message
+                    .poll
+                    .as_ref()
+                    .map(|(poll, _)| poll.question.as_str())
+            })
+            .map(|text| text.chars().take(240).collect());
         Ok(Some(serde_json::json!({
             "text": text,
             "attachment": message.attachment,
@@ -417,19 +448,21 @@ impl<'db, 'account> Workspace<'db, 'account> {
         nonce: Digest,
         attachment: AttachmentMessage,
         reply_to: Option<EventId>,
+        thread_root: Option<EventId>,
     ) -> Result<Vec<WorkspaceMessage>> {
-        let projection = self.groups.projection(room)?;
-        let reply_to = reply_to
-            .map(|id| projection.known_message(id).ok_or(SdkError::InvalidRequest))
-            .transpose()?;
-        self.stage_message(
-            room,
-            nonce,
-            MessageAction::Attachment {
+        let (reply_to, root) = self.message_context(room, reply_to, thread_root)?;
+        let action = match root {
+            Some(root) => MessageAction::ThreadAttachment {
+                root,
                 attachment,
                 reply_to,
             },
-        )
+            None => MessageAction::Attachment {
+                attachment,
+                reply_to,
+            },
+        };
+        self.stage_message(room, nonce, action)
     }
 
     pub(crate) fn send(
@@ -438,23 +471,104 @@ impl<'db, 'account> Workspace<'db, 'account> {
         nonce: Digest,
         text: String,
         reply_to: Option<EventId>,
+        thread_root: Option<EventId>,
     ) -> Result<Vec<WorkspaceMessage>> {
-        let target = reply_to
-            .map(|id| {
-                self.groups
-                    .projection(room)?
-                    .known_message(id)
-                    .ok_or(SdkError::InvalidRequest)
-            })
-            .transpose()?;
-        self.stage_message(
-            room,
-            nonce,
-            MessageAction::Text {
+        let (reply_to, root) = self.message_context(room, reply_to, thread_root)?;
+        let action = match root {
+            Some(root) => MessageAction::ThreadText {
+                root,
                 text,
-                reply_to: target,
+                reply_to,
             },
-        )
+            None => MessageAction::Text { text, reply_to },
+        };
+        self.stage_message(room, nonce, action)
+    }
+
+    fn message_context(
+        &self,
+        room: ConversationId,
+        reply_to: Option<EventId>,
+        root: Option<EventId>,
+    ) -> Result<(Option<MessageRef>, Option<MessageRef>)> {
+        if reply_to.is_none() && root.is_none() {
+            return Ok((None, None));
+        }
+        if root.is_some() && self.groups.direct_contact(room)?.is_some() {
+            return Err(SdkError::Policy);
+        }
+        let projection = self.groups.projection(room)?;
+        let resolve = |event| {
+            projection
+                .known_message(event)
+                .ok_or(SdkError::InvalidRequest)
+        };
+        Ok((
+            reply_to.map(resolve).transpose()?,
+            root.map(resolve).transpose()?,
+        ))
+    }
+
+    pub(crate) fn forward_text(
+        &mut self,
+        room: ConversationId,
+        nonce: Digest,
+        source_room: ConversationId,
+        source_event: EventId,
+    ) -> Result<Vec<WorkspaceMessage>> {
+        self.local_package(source_room)?;
+        let projection = self.groups.projection(source_room)?;
+        let source = projection
+            .known_message(source_event)
+            .and_then(|reference| projection.message(reference))
+            .ok_or(SdkError::InvalidRequest)?;
+        let text = source.text.ok_or(SdkError::Policy)?.to_owned();
+        let origin = if let Some(origin) = source.forward {
+            origin.clone()
+        } else {
+            let timestamp_ms = self.groups.db.query_row(
+                "SELECT timestamp_ms FROM native_group_workspace_observed WHERE room=?1 AND id=?2",
+                params![&source_room.0[..], &source_event.0[..]],
+                |row| row.get(0),
+            ).optional()?;
+            ForwardOrigin { timestamp_ms }
+        };
+        self.stage_message(room, nonce, MessageAction::ForwardText { text, origin })
+    }
+
+    pub(crate) fn create_poll(
+        &mut self,
+        room: ConversationId,
+        nonce: Digest,
+        poll: PollDefinition,
+        thread_root: Option<EventId>,
+    ) -> Result<Vec<WorkspaceMessage>> {
+        if self.groups.direct_contact(room)?.is_some() {
+            return Err(SdkError::Policy);
+        }
+        let (_, root) = self.message_context(room, None, thread_root)?;
+        self.stage_message(room, nonce, MessageAction::Poll { poll, root })
+    }
+
+    pub(crate) fn update_poll(
+        &mut self,
+        room: ConversationId,
+        nonce: Digest,
+        event: EventId,
+        choices: Option<Vec<u8>>,
+    ) -> Result<Vec<WorkspaceMessage>> {
+        let (target, _) = self.message_context(room, Some(event), None)?;
+        let target = target.ok_or(SdkError::InvalidRequest)?;
+        let action = match choices {
+            Some(choices) => MessageAction::PollVote { target, choices },
+            None => MessageAction::PollEnd { target },
+        };
+        self.stage_message(room, nonce, action)
+    }
+
+    pub(crate) fn pending_count(&self, room: ConversationId) -> Result<i64> {
+        self.local_package(room)?;
+        self.groups.pending_count(room)
     }
 
     pub(crate) fn change_message(
@@ -517,7 +631,7 @@ impl<'db, 'account> Workspace<'db, 'account> {
         let package = self.local_package(room)?;
         let author = self.authority(&package)?;
         let actor = author.trusted();
-        let logical_time = self.logical_time(room, nonce)?;
+        let logical_time = self.logical_time(room, nonce, &action)?;
         let operation = MessageOperation::new(
             nonce,
             u64::try_from(logical_time).map_err(|_| SdkError::Storage)?,
@@ -544,7 +658,12 @@ impl<'db, 'account> Workspace<'db, 'account> {
         self.timeline(room)
     }
 
-    fn logical_time(&self, room: ConversationId, nonce: Digest) -> Result<i64> {
+    fn logical_time(
+        &self,
+        room: ConversationId,
+        nonce: Digest,
+        action: &MessageAction,
+    ) -> Result<i64> {
         if let Some(reserved) = self
             .groups
             .db
@@ -556,6 +675,14 @@ impl<'db, 'account> Workspace<'db, 'account> {
             .optional()?
         {
             return Ok(reserved);
+        }
+        if let MessageAction::PollVote { target, .. } | MessageAction::PollEnd { target } = action {
+            let clock = self
+                .groups
+                .projection(room)?
+                .poll_clock(*target)
+                .ok_or(SdkError::InvalidRequest)?;
+            return i64::try_from(clock.saturating_add(1)).map_err(|_| SdkError::InvalidRequest);
         }
         Ok(self.groups.db.query_row(
             "SELECT 1 +

@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::{Envelope, RelayFailure, Transport};
 
-const VERSION: u32 = 18;
+const VERSION: u32 = 19;
 const MAX_TEXT: usize = 16_384;
 const MAX_ATTEMPTS: u32 = 5;
 
@@ -113,7 +113,7 @@ impl<C: Clock> Store<C> {
         let version =
             migration.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
         match version {
-            VERSION | 12..=17 => {}
+            VERSION | 12..=18 => {}
             0..=11 => {
                 if version == 0 {
                     migration.execute_batch(include_str!("schema.sql"))?;
@@ -177,6 +177,9 @@ impl<C: Clock> Store<C> {
         }
         if version < 18 {
             crate::group_workspace::network::migrate_group_transport(&migration)?;
+        }
+        if version < 19 {
+            crate::group_workspace::network::migrate_default_relays(&migration)?;
         }
         if version < VERSION {
             migration.pragma_update(None, "user_version", VERSION)?;

@@ -27,6 +27,34 @@ use crate::{
 
 const SYNC_DEADLINE: Duration = Duration::from_secs(12);
 
+// Public bootstrap relays that accept subscriptions for the native event kinds.
+// The user can opt out without losing saved custom routes.
+const DEFAULT_RELAYS: [&str; 3] = [
+    "wss://relay.nostr.net/",
+    "wss://relay.primal.net/",
+    "wss://nos.lol/",
+];
+
+pub(crate) fn migrate_default_relays(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS native_group_default_relays (
+            slot INTEGER PRIMARY KEY CHECK(slot=1), enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
+         ) STRICT;",
+    )?;
+    Ok(())
+}
+
+fn use_default_relays(db: &Connection) -> Result<bool> {
+    Ok(db
+        .query_row(
+            "SELECT enabled FROM native_group_default_relays WHERE slot=1",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
 #[path = "group_directory.rs"]
 pub(crate) mod directory;
 #[path = "group_settings.rs"]
@@ -230,6 +258,19 @@ fn load_routes(db: &Connection) -> Result<Vec<(u8, RouteInput)>> {
 
 fn connected_routes(db: &Connection) -> Result<Vec<PinnedTls>> {
     let transport = GroupTransport::load(db)?;
+    if use_default_relays(db)? {
+        return DEFAULT_RELAYS
+            .into_iter()
+            .map(|relay| {
+                PinnedTls::bootstrap_relay(relay, transport.proxy())
+                    .map_err(|_| SdkError::InvalidRequest)
+            })
+            .collect();
+    }
+    manual_connectors(db, transport)
+}
+
+fn manual_connectors(db: &Connection, transport: GroupTransport) -> Result<Vec<PinnedTls>> {
     load_routes(db)?
         .into_iter()
         .map(|(_, input)| input.connector(transport).map(|(route, _)| route))
@@ -842,6 +883,31 @@ impl Workspace<'_, '_> {
         delivery_settings(self.groups.db)
     }
 
+    pub(crate) fn configure_default_relays(&mut self, enabled: Option<bool>) -> Result<Value> {
+        let tx = self
+            .groups
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(enabled) = enabled {
+            tx.execute(
+                "INSERT INTO native_group_default_relays VALUES(1,?1)
+                        ON CONFLICT(slot) DO UPDATE SET enabled=excluded.enabled",
+                [enabled],
+            )?;
+        } else {
+            // Existing explicit choices, including an empty manual list, are
+            // kept when the app is opened again.
+            tx.execute(
+                "INSERT OR IGNORE INTO native_group_default_relays
+                        SELECT 1, NOT EXISTS (SELECT 1 FROM native_group_network)",
+                [],
+            )?;
+        }
+        let response = delivery_settings(&tx)?;
+        tx.commit()?;
+        Ok(response)
+    }
+
     pub(crate) fn set_route(&mut self, slot: u8, route: RouteInput) -> Result<Value> {
         if !(1..=4).contains(&slot) {
             return Err(SdkError::InvalidRequest);
@@ -853,7 +919,9 @@ impl Workspace<'_, '_> {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("INSERT INTO native_group_network VALUES (?1,?2) ON CONFLICT(slot) DO UPDATE SET route=excluded.route", params![slot, wire])?;
-        load_relay(&tx)?;
+        let transport = GroupTransport::load(&tx)?;
+        PinnedRelayPool::new(manual_connectors(&tx, transport)?)
+            .map_err(|_| SdkError::InvalidRequest)?;
         let response = delivery_settings(&tx)?;
         tx.commit()?;
         Ok(response)
@@ -908,10 +976,21 @@ impl Workspace<'_, '_> {
 
 fn delivery_settings(db: &Connection) -> Result<Value> {
     let transport = GroupTransport::load(db)?;
-    let routes = load_routes(db)?
+    let relay_defaults = use_default_relays(db)?;
+    let manual_routes = load_routes(db)?
         .into_iter()
         .map(|(slot, route)| route.summary(slot, transport))
         .collect::<Result<Vec<_>>>()?;
+    let built_in_routes: Vec<_> = DEFAULT_RELAYS
+        .iter()
+        .enumerate()
+        .map(|(index, relay)| json!({"slot": index + 1, "relay": relay, "builtin": true}))
+        .collect();
+    let routes = if relay_defaults {
+        &built_in_routes
+    } else {
+        &manual_routes
+    };
     let mut statement =
         db.prepare("SELECT card FROM native_group_contact_cards ORDER BY account,device")?;
     let cards = statement.query_map([], |row| row.get::<_, String>(0))?;
@@ -923,6 +1002,8 @@ fn delivery_settings(db: &Connection) -> Result<Value> {
     Ok(json!({
         "route": routes.first(),
         "routes": routes,
+        "manual_routes": manual_routes,
+        "relay_defaults": relay_defaults,
         "contacts": contacts,
         "invite": public_invite(db, transport)?,
         "transport": transport,

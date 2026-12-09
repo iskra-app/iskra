@@ -70,6 +70,15 @@ impl PinnedTls {
         Self::for_scheme(Dialer::Direct(address), endpoint, roots, Some("wss"))
     }
 
+    pub(crate) fn bootstrap_relay(
+        endpoint: &'static str,
+        proxy: Option<PrivateProxy>,
+    ) -> Result<Self, RelayFailure> {
+        let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let route = proxy.map_or(Dialer::PublicRelay, Dialer::Proxy);
+        Self::for_scheme(route, endpoint, roots, Some("wss"))
+    }
+
     pub(crate) fn https(
         address: SocketAddr,
         endpoint: &str,

@@ -82,6 +82,8 @@ enum Request {
         room: String,
         event_id: String,
         routes: Vec<Route>,
+        #[serde(default)]
+        temporary: bool,
     },
     Status {
         operation: String,
@@ -518,6 +520,7 @@ impl Workspace {
                 room,
                 event_id,
                 routes,
+                temporary,
             } => {
                 let (event, room) = ids(&event_id, &room)?;
                 let room_id = ConversationId(room);
@@ -539,11 +542,19 @@ impl Workspace {
                     self.restore_verified(
                         &manifest,
                         ExportTarget {
-                            operation: installed.operation,
+                            operation: if temporary {
+                                random::<32>().map_err(|_| SdkError::Mls)?
+                            } else {
+                                installed.operation
+                            },
                             room,
                             filename: &installed.filename,
                             servers: &servers,
-                            mode: ExportMode::Refresh,
+                            mode: if temporary {
+                                ExportMode::Create
+                            } else {
+                                ExportMode::Refresh
+                            },
                         },
                         session,
                         cancelled,

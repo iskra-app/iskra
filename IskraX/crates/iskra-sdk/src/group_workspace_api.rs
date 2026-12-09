@@ -12,7 +12,7 @@ use std::{
 
 use iskra_x_core::{
     accounts::Digest,
-    messages::{ConversationId, EventId},
+    messages::{ConversationId, EventId, PollDefinition},
     native_mls::group::MemberIdentity,
 };
 use serde::{Deserialize, Serialize};
@@ -95,6 +95,30 @@ enum Request {
         nonce: String,
         text: String,
         reply_to: Option<String>,
+        thread_root: Option<String>,
+    },
+    ForwardText {
+        room: String,
+        nonce: String,
+        source_room: String,
+        event_id: String,
+    },
+    CreatePoll {
+        room: String,
+        nonce: String,
+        poll: PollDefinition,
+        thread_root: Option<String>,
+    },
+    VotePoll {
+        room: String,
+        nonce: String,
+        event_id: String,
+        choices: Vec<u8>,
+    },
+    EndPoll {
+        room: String,
+        nonce: String,
+        event_id: String,
     },
     SendAttachment {
         room: String,
@@ -102,6 +126,7 @@ enum Request {
         attachment_handle: u64,
         operation: String,
         reply_to: Option<String>,
+        thread_root: Option<String>,
     },
     ChangeMessage {
         room: String,
@@ -110,6 +135,9 @@ enum Request {
         change: MessageChangeWire,
     },
     DeliverySettings,
+    ConfigureDefaultRelays {
+        enabled: Option<bool>,
+    },
     SetTransport {
         transport: network::GroupTransport,
     },
@@ -323,11 +351,18 @@ impl Session {
                 attachment_handle,
                 operation,
                 reply_to,
+                thread_root,
             } => {
                 let room = ConversationId(id(&room).map_err(Error::Storage)?);
                 let nonce = id(&nonce).map_err(Error::Storage)?;
                 let operation = id(&operation).map_err(Error::Storage)?;
                 let reply = reply_to
+                    .as_deref()
+                    .map(id)
+                    .transpose()
+                    .map_err(Error::Storage)?
+                    .map(EventId);
+                let thread = thread_root
                     .as_deref()
                     .map(id)
                     .transpose()
@@ -347,7 +382,8 @@ impl Session {
                     }
                     let mut workspace =
                         Workspace::open(self.groups.native_groups(), identity, false)?;
-                    let messages = workspace.send_attachment(room, nonce, attachment, reply)?;
+                    let messages =
+                        workspace.send_attachment(room, nonce, attachment, reply, thread)?;
                     Ok(json!({"messages": messages}))
                 })
                 .map_err(Error::Account)?
@@ -476,7 +512,7 @@ impl Session {
             let mut workspace = Workspace::open(self.groups.native_groups(), identity, false)?;
             let response = match command {
                 Request::List => {
-                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_private_transport", "group_private_media_transport", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct", "native_attachments", "group_invitation_policy", "group_search", "native_stickers", "public_room_directory", "group_room_preview"], "rooms":workspace.rooms()?})
+                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_private_transport", "group_private_media_transport", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct", "native_attachments", "group_invitation_policy", "group_search", "native_stickers", "public_room_directory", "group_room_preview", "group_rich_messages", "group_default_relays"], "rooms":workspace.rooms()?})
                 }
                 Request::Create { name } => {
                     let room = workspace.create(&name)?;
@@ -503,7 +539,8 @@ impl Session {
                     json!({"messages":messages})
                 }
                 Request::Timeline { room } => {
-                    json!({"messages": workspace.timeline(ConversationId(id(&room)?))?})
+                    let room = ConversationId(id(&room)?);
+                    json!({"messages": workspace.timeline(room)?, "queued": workspace.pending_count(room)?})
                 }
                 Request::Preview { room } => {
                     json!({"preview": workspace.preview(ConversationId(id(&room)?))?})
@@ -514,10 +551,30 @@ impl Session {
                     nonce,
                     text,
                     reply_to,
+                    thread_root,
                 } => {
                     let reply_to = reply_to.as_deref().map(id).transpose()?.map(EventId);
+                    let root = thread_root.as_deref().map(id).transpose()?.map(EventId);
                     let messages =
-                        workspace.send(ConversationId(id(&room)?), id(&nonce)?, text, reply_to)?;
+                        workspace.send(ConversationId(id(&room)?), id(&nonce)?, text, reply_to, root)?;
+                    json!({"messages":messages})
+                }
+                Request::ForwardText { room, nonce, source_room, event_id } => {
+                    let messages = workspace.forward_text(ConversationId(id(&room)?), id(&nonce)?,
+                        ConversationId(id(&source_room)?), EventId(id(&event_id)?))?;
+                    json!({"messages":messages})
+                }
+                Request::CreatePoll { room, nonce, poll, thread_root } => {
+                    let root = thread_root.as_deref().map(id).transpose()?.map(EventId);
+                    let messages = workspace.create_poll(ConversationId(id(&room)?), id(&nonce)?, poll, root)?;
+                    json!({"messages":messages})
+                }
+                Request::VotePoll { room, nonce, event_id, choices } => {
+                    let messages = workspace.update_poll(ConversationId(id(&room)?), id(&nonce)?, EventId(id(&event_id)?), Some(choices))?;
+                    json!({"messages":messages})
+                }
+                Request::EndPoll { room, nonce, event_id } => {
+                    let messages = workspace.update_poll(ConversationId(id(&room)?), id(&nonce)?, EventId(id(&event_id)?), None)?;
                     json!({"messages":messages})
                 }
                 Request::ChangeMessage { room, nonce, event_id, change } => {
@@ -525,6 +582,7 @@ impl Session {
                     json!({"messages":messages})
                 }
                 Request::DeliverySettings => workspace.delivery_settings()?,
+                Request::ConfigureDefaultRelays { enabled } => workspace.configure_default_relays(enabled)?,
                 Request::SetTransport { transport } => workspace.set_transport(transport)?,
                 Request::SetRoute { route, slot } => workspace.set_route(slot.unwrap_or(1), route)?,
                 Request::RemoveRoute { slot } => workspace.remove_route(slot.unwrap_or(1))?,
@@ -1288,8 +1346,12 @@ mod tests {
         };
         let owner_workspace = make_workspace(owner, "Owner", 92);
         let guest_workspace = make_workspace(guest, "Guest", 93);
-        let (relay, relay_task) = relay_with_history(18 + 2 * usize::from(direct));
-        let (witnesses, witness_task) = witness_api(directory.path(), &[owner, guest], 8);
+        let (relay, relay_task) = relay_with_history(if direct { 20 } else { 35 });
+        let (witnesses, witness_task) = witness_api(
+            directory.path(),
+            &[owner, guest],
+            if direct { 8 } else { 14 },
+        );
         for workspace in [owner_workspace, guest_workspace] {
             assert!(
                 group(workspace, json!({"command":"set_route","route":relay}))["error"].is_null()
@@ -1575,15 +1637,22 @@ mod tests {
             owner_view["data"]["messages"][0]["status"],
             if direct { "read" } else { "sent" }
         );
+        if !direct {
+            exchange_rich_messages(owner_workspace, guest_workspace, room, text_id, text);
+        }
         let edit = group(
             owner_workspace,
             json!({"command":"change_message","room":room,
             "nonce":hex::encode([97;32]),"event_id":text_id,"change":{"kind":"edit","text":"Edited before removal"}}),
         );
         assert_eq!(edit["data"]["messages"][0]["edited"], true, "{edit}");
-        assert_eq!(
-            search(owner_workspace, "delivered")["data"]["hits"],
-            json!([])
+        let hits = search(owner_workspace, "delivered");
+        assert!(
+            hits["data"]["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|hit| hit["message"] != text_id)
         );
         assert_eq!(
             search(owner_workspace, "edited")["data"]["hits"],
@@ -1604,9 +1673,13 @@ mod tests {
             "{guest_view}"
         );
         assert!(guest_view["data"]["messages"][0]["text"].is_null());
-        assert_eq!(
-            search(guest_workspace, "delivered")["data"]["hits"],
-            json!([])
+        let hits = search(guest_workspace, "delivered");
+        assert!(
+            hits["data"]["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|hit| hit["message"] != text_id)
         );
         assert_eq!(search(guest_workspace, "edited")["data"]["hits"], json!([]));
         if direct {
@@ -1633,6 +1706,143 @@ mod tests {
         for account in [owner, guest] {
             iskra_x_account_close(account);
         }
+    }
+
+    fn exchange_rich_messages(owner: u64, guest: u64, room: &str, root: &str, text: &str) {
+        let request = |handle, data| {
+            let response = group(handle, data);
+            assert!(response["error"].is_null(), "{response}");
+            response["data"].clone()
+        };
+        let sync = |handle| request(handle, json!({"command":"sync","room":room}));
+        let thread = request(
+            owner,
+            json!({"command":"send","room":room,"nonce":hex::encode([201;32]),"thread_root":root,"text":"Thread answer"}),
+        );
+        assert_eq!(thread["messages"][1]["thread_root"], root);
+        let poll = request(
+            owner,
+            json!({"command":"create_poll","room":room,"nonce":hex::encode([202;32]),
+            "poll":{"question":"Lunch?","answers":["Soup","Salad","Pasta"],"max_selections":2,"undisclosed":true}}),
+        );
+        let id = poll["messages"][2]["id"].as_str().unwrap();
+        let other = request(
+            owner,
+            json!({"command":"create","name":"Separate destination"}),
+        );
+        let destination = other["room"]["id"].as_str().unwrap();
+        let forwarded = request(
+            owner,
+            json!({"command":"forward_text","room":destination,"nonce":hex::encode([203;32]),
+            "source_room":room,"event_id":root}),
+        );
+        assert_eq!(forwarded["messages"][0]["text"], text);
+        assert!(forwarded["messages"][0]["forward"]["timestamp_ms"].is_number());
+        assert_eq!(forwarded["messages"][0]["status"], "queued");
+        let forwarded = request(
+            owner,
+            json!({"command":"forward_text","room":room,"nonce":hex::encode([204;32]),
+            "source_room":room,"event_id":root}),
+        );
+        assert_eq!(forwarded["messages"][3]["text"], text);
+        assert_eq!(sync(owner)["sync"]["published"], 3);
+        let visible = sync(guest);
+        assert_eq!(visible["sync"]["received"], 3);
+        assert_eq!(visible["messages"][1]["thread_root"], root);
+        assert_eq!(visible["messages"][2]["poll"]["question"], "Lunch?");
+        assert_eq!(visible["messages"][3]["text"], text);
+        assert!(visible["messages"][3]["forward"]["timestamp_ms"].is_number());
+
+        let vote = |choices: Value, nonce| {
+            json!({"command":"vote_poll","room":room,
+            "nonce":hex::encode([nonce;32]),"event_id":id,"choices":choices})
+        };
+        assert_eq!(
+            group(guest, vote(json!([0, 1, 2]), 205))["error"],
+            "invalid_request"
+        );
+        let selected = request(guest, vote(json!([0, 2]), 206));
+        assert_eq!(selected["messages"][2]["poll"]["chosen"], json!([0, 2]));
+        assert_eq!(selected["messages"][2]["poll"]["counts"], json!([0, 0, 0]));
+        let end = |nonce| json!({"command":"end_poll","room":room,"nonce":hex::encode([nonce;32]),"event_id":id});
+        assert_eq!(group(guest, end(207))["error"], "policy");
+        assert_eq!(sync(guest)["sync"]["published"], 1);
+        assert_eq!(sync(owner)["messages"][2]["poll"]["voters"], 1);
+        let ended = request(owner, end(208));
+        assert_eq!(ended["messages"][2]["poll"]["counts"], json!([1, 0, 1]));
+        assert_eq!(sync(owner)["sync"]["published"], 1);
+        let final_state = sync(guest);
+        assert_eq!(final_state["messages"][2]["poll"]["ended"], true);
+        assert_eq!(
+            final_state["messages"][2]["poll"]["counts"],
+            json!([1, 0, 1])
+        );
+        assert_eq!(
+            group(guest, vote(json!([1]), 209))["error"],
+            "invalid_request"
+        );
+    }
+
+    #[test]
+    fn default_relays_are_initialized_once_and_preserve_custom_routes() {
+        let _fixture = ACCOUNT_FIXTURES.lock().unwrap();
+        let directory = tempdir().unwrap();
+        let path = |name| CString::new(directory.path().join(name).to_str().unwrap()).unwrap();
+        let account_file = path("default-relay-account.sqlite3");
+        let account = unsafe { iskra_x_account_open(account_file.as_ptr(), [44; 32].as_ptr()) };
+        register(account, "Relay defaults");
+        let workspace_file = path("default-relay-groups.sqlite3");
+        let open = || unsafe {
+            iskra_x_group_workspace_open(account, workspace_file.as_ptr(), [45; 32].as_ptr())
+        };
+        let workspace = open();
+        let configure = |handle, choice| group(handle, choice);
+        let initialize = json!({"command":"configure_default_relays"});
+        let enabled = configure(workspace, initialize.clone());
+        assert_eq!(enabled["data"]["relay_defaults"], true, "{enabled}");
+        assert_eq!(enabled["data"]["routes"].as_array().unwrap().len(), 3);
+        assert!(
+            enabled["data"]["routes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|route| route["builtin"] == true)
+        );
+
+        let (certificate, _, _listener, address) = test_tls();
+        let route = json!({"relay":format!("wss://localhost:{}/", address.port()),"address":address.to_string(),"ca_der":certificate});
+        let saved = group(workspace, json!({"command":"set_route","route":route}));
+        assert_eq!(
+            saved["data"]["manual_routes"][0]["relay"], route["relay"],
+            "{saved}"
+        );
+        assert_eq!(saved["data"]["relay_defaults"], true);
+        let off = configure(
+            workspace,
+            json!({"command":"configure_default_relays","enabled":false}),
+        );
+        assert_eq!(off["data"]["relay_defaults"], false, "{off}");
+        assert_eq!(off["data"]["routes"][0]["relay"], route["relay"]);
+        iskra_x_group_workspace_close(workspace);
+
+        let workspace = open();
+        let restored = configure(workspace, initialize);
+        assert_eq!(restored["data"]["relay_defaults"], false, "{restored}");
+        assert_eq!(restored["data"]["routes"][0]["relay"], route["relay"]);
+        let proxied = group(
+            workspace,
+            json!({"command":"set_transport","transport":{"mode":"private",
+            "proxy":{"kind":"socks5","address":"127.0.0.1:19050"}}}),
+        );
+        assert_eq!(proxied["data"]["transport"]["mode"], "private", "{proxied}");
+        let enabled = configure(
+            workspace,
+            json!({"command":"configure_default_relays","enabled":true}),
+        );
+        assert_eq!(enabled["data"]["transport"]["mode"], "private");
+        assert_eq!(enabled["data"]["manual_routes"][0]["relay"], route["relay"]);
+        iskra_x_group_workspace_close(workspace);
+        iskra_x_account_close(account);
     }
 
     #[test]
@@ -2180,7 +2390,9 @@ mod tests {
                 "group_search",
                 "native_stickers",
                 "public_room_directory",
-                "group_room_preview"
+                "group_room_preview",
+                "group_rich_messages",
+                "group_default_relays"
             ])
         );
         assert_eq!(initial["data"]["rooms"], json!([]));
@@ -2237,7 +2449,9 @@ mod tests {
         iskra_x_group_workspace_close(workspace);
         let workspace = open_group(accounts);
         assert_ne!(workspace, 0);
-        assert_eq!(group(workspace, timeline.clone()), sent);
+        let reopened = group(workspace, timeline.clone());
+        assert_eq!(reopened["data"]["messages"], sent["data"]["messages"]);
+        assert_eq!(reopened["data"]["queued"], 1);
         let replied = group(
             workspace,
             json!({"command":"send","room":room,"nonce":hex::encode([75;32]),
@@ -2255,7 +2469,9 @@ mod tests {
         assert_eq!(selected["data"]["selected"], first);
         let workspace = open_group(accounts);
         assert_ne!(workspace, 0);
-        assert_eq!(group(workspace, timeline), replied);
+        let reopened = group(workspace, timeline);
+        assert_eq!(reopened["data"]["messages"], replied["data"]["messages"]);
+        assert_eq!(reopened["data"]["queued"], 2);
         iskra_x_account_close(accounts);
         assert_eq!(group(workspace, list)["error"], "no_account");
         iskra_x_group_workspace_close(workspace);

@@ -20,6 +20,7 @@ getrandom = "0.4"
 tempfile = "3"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 tungstenite = "=0.28.0"
+webpki-roots = "=1.0.11"
 ureq = { version = "=3.3.0", default-features = false, features = ["rustls"] }
 nostr = { git = "https://github.com/nostrdevkit/nostr", rev = "4904ffb85f60178375a1dda659a61793f36f03b8", default-features = false, features = ["std", "os-rng"] }
 

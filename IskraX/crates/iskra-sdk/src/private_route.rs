@@ -3,7 +3,8 @@
 
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
-    net::{IpAddr, SocketAddr, TcpStream},
+    net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
+    sync::mpsc::{self, RecvTimeoutError},
     time::{Duration, Instant},
 };
 
@@ -48,20 +49,19 @@ impl PrivateProxy {
 #[derive(Clone, Copy)]
 pub(super) enum Dialer {
     Direct(SocketAddr),
+    PublicRelay,
     Proxy(PrivateProxy),
 }
 
 impl Dialer {
-    fn socket(self) -> SocketAddr {
-        match self {
-            Self::Direct(addr)
-            | Self::Proxy(PrivateProxy::Socks5(addr) | PrivateProxy::HttpConnect(addr)) => addr,
-        }
-    }
-
     pub(super) fn usable(self) -> bool {
-        let socket = self.socket();
-        socket.port() != 0 && !socket.ip().is_unspecified() && !socket.ip().is_multicast()
+        match self {
+            Self::PublicRelay => true,
+            Self::Direct(socket)
+            | Self::Proxy(PrivateProxy::Socks5(socket) | PrivateProxy::HttpConnect(socket)) => {
+                socket.port() != 0 && !socket.ip().is_unspecified() && !socket.ip().is_multicast()
+            }
+        }
     }
 
     pub(super) fn open<'a>(
@@ -75,8 +75,14 @@ impl Dialer {
             return Err(RelayFailure::Cancelled);
         }
         let deadline = Instant::now() + timeout;
-        let socket = TcpStream::connect_timeout(&self.socket(), timeout)
-            .map_err(|error| map_io(error, cancelled))?;
+        let socket = match self {
+            Self::PublicRelay => public_socket(host, port, deadline, cancelled)?,
+            Self::Direct(addr)
+            | Self::Proxy(PrivateProxy::Socks5(addr) | PrivateProxy::HttpConnect(addr)) => {
+                TcpStream::connect_timeout(&addr, timeout)
+                    .map_err(|error| map_io(error, cancelled))?
+            }
+        };
         let mut connection = DeadlineSocket {
             socket,
             deadline,
@@ -85,7 +91,7 @@ impl Dialer {
         let negotiated = match self {
             Self::Proxy(PrivateProxy::Socks5(_)) => socks_connect(&mut connection, host, port),
             Self::Proxy(PrivateProxy::HttpConnect(_)) => http_connect(&mut connection, host, port),
-            Self::Direct(_) => Ok(()),
+            Self::Direct(_) | Self::PublicRelay => Ok(()),
         };
         negotiated.map_err(|error| map_io(error, cancelled))?;
         if cancelled() {
@@ -93,6 +99,58 @@ impl Dialer {
         }
         Ok(connection)
     }
+}
+
+/// Bootstrap hostnames resolve only in direct mode. The TLS connector still
+/// validates the configured hostname independently of the resolved IP.
+fn public_socket(
+    host: &str,
+    port: u16,
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<TcpStream, RelayFailure> {
+    let host = host.to_owned();
+    let (sender, receiver) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("iskra-relay-dns".into())
+        .spawn(move || {
+            let sockets = (host.as_str(), port)
+                .to_socket_addrs()
+                .map(|list| list.take(8).collect::<Vec<_>>());
+            let _ = sender.send(sockets);
+        })
+        .map_err(|_| RelayFailure::Unavailable)?;
+    let sockets = loop {
+        if cancelled() {
+            return Err(RelayFailure::Cancelled);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(RelayFailure::Unavailable);
+        }
+        match receiver.recv_timeout(remaining.min(CANCELLATION_POLL)) {
+            Ok(Ok(sockets)) => break sockets,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
+                return Err(RelayFailure::Unavailable);
+            }
+        }
+    };
+    for socket in sockets {
+        if cancelled() {
+            return Err(RelayFailure::Cancelled);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        if let Ok(stream) =
+            TcpStream::connect_timeout(&socket, remaining.min(Duration::from_secs(1)))
+        {
+            return Ok(stream);
+        }
+    }
+    Err(RelayFailure::Unavailable)
 }
 
 pub(super) fn tls_host(host: &str) -> &str {
