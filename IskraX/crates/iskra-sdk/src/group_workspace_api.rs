@@ -84,6 +84,9 @@ enum Request {
     Timeline {
         room: String,
     },
+    Preview {
+        room: String,
+    },
     Search {
         query: String,
     },
@@ -473,7 +476,7 @@ impl Session {
             let mut workspace = Workspace::open(self.groups.native_groups(), identity, false)?;
             let response = match command {
                 Request::List => {
-                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_private_transport", "group_private_media_transport", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct", "native_attachments", "group_invitation_policy", "group_search", "native_stickers", "public_room_directory"], "rooms":workspace.rooms()?})
+                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_private_transport", "group_private_media_transport", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct", "native_attachments", "group_invitation_policy", "group_search", "native_stickers", "public_room_directory", "group_room_preview"], "rooms":workspace.rooms()?})
                 }
                 Request::Create { name } => {
                     let room = workspace.create(&name)?;
@@ -501,6 +504,9 @@ impl Session {
                 }
                 Request::Timeline { room } => {
                     json!({"messages": workspace.timeline(ConversationId(id(&room)?))?})
+                }
+                Request::Preview { room } => {
+                    json!({"preview": workspace.preview(ConversationId(id(&room)?))?})
                 }
                 Request::Search { query } => json!({"hits":workspace.search(&query)?}),
                 Request::Send {
@@ -1448,12 +1454,27 @@ mod tests {
             json!({"command":"send","room":room,"nonce":hex::encode([94;32]),"text":text}),
         );
         assert_eq!(queued["data"]["messages"][0]["status"], "queued");
+        let preview = |workspace| group(workspace, json!({"command":"preview","room":room}));
+        assert_eq!(preview(owner_workspace)["data"]["preview"]["text"], text);
+        assert_eq!(
+            preview(owner_workspace)["data"]["preview"]["status"],
+            "queued"
+        );
         let published = group(owner_workspace, json!({"command":"sync","room":room}));
         assert_eq!(published["data"]["sync"]["published"], 1, "{published}");
         assert_eq!(published["data"]["messages"][0]["status"], "sent");
+        assert_eq!(
+            preview(owner_workspace)["data"]["preview"]["status"],
+            "sent"
+        );
         let received = group(guest_workspace, json!({"command":"sync","room":room}));
         assert_eq!(received["data"]["sync"]["received"], 1, "{received}");
         assert_eq!(received["data"]["messages"][0]["text"], text);
+        assert_eq!(preview(guest_workspace)["data"]["preview"]["text"], text);
+        assert_eq!(
+            preview(guest_workspace)["data"]["preview"]["outgoing"],
+            false
+        );
         let text_id = received["data"]["messages"][0]["id"].as_str().unwrap();
         let search = |workspace, term| group(workspace, json!({"command":"search","query":term}));
         assert_eq!(

@@ -356,6 +356,39 @@ impl<'db, 'account> Workspace<'db, 'account> {
             .collect())
     }
 
+    pub(crate) fn preview(&self, room: ConversationId) -> Result<Option<serde_json::Value>> {
+        self.local_package(room)?;
+        let projection = self.groups.projection(room)?;
+        let Some(message) = projection.latest_message() else {
+            return Ok(None);
+        };
+        let event = message.reference.event.0;
+        let at: Option<i64> = self
+            .groups
+            .db
+            .query_row(
+                "SELECT timestamp_ms FROM native_group_workspace_observed WHERE room=?1 AND id=?2",
+                params![&room.0[..], &event[..]],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let status = message.outgoing_status.map(|status| match status {
+            OutgoingStatus::Queued => "queued",
+            OutgoingStatus::Sent => "sent",
+            OutgoingStatus::Read => "read",
+            OutgoingStatus::Failed => "failed",
+        });
+        let text: Option<String> = message.text.map(|text| text.chars().take(240).collect());
+        Ok(Some(serde_json::json!({
+            "text": text,
+            "attachment": message.attachment,
+            "deleted": message.deleted,
+            "timestamp_ms": at,
+            "status": status,
+            "outgoing": message.reference.author.0 == self.checkpoint.account,
+        })))
+    }
+
     pub(crate) fn search(&self, query: &str) -> Result<Vec<crate::fts::NativeSearchHit>> {
         self.groups.search_workspace(query)
     }

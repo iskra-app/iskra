@@ -929,46 +929,60 @@ impl Projection {
     }
 
     pub fn messages(&self) -> Vec<ProjectedMessage<'_>> {
-        let mut visible: Vec<_> = self
-            .rows
-            .iter()
-            .filter_map(|(reference, row)| {
-                let created = row.created.as_ref()?;
-                if row.hidden {
-                    return None;
-                }
-                let status = (!row.tombstone && reference.author == self.local_actor)
-                    .then(|| row.outbox_status(self.receipts))
-                    .flatten();
-                Some((
-                    created.order,
-                    ProjectedMessage {
-                        reference: *reference,
-                        text: (!row.tombstone && created.attachment.is_none()).then(|| {
-                            row.edit
-                                .as_ref()
-                                .map_or(&created.text, |edit| &edit.text)
-                                .as_str()
-                        }),
-                        attachment: (!row.tombstone)
-                            .then_some(created.attachment.as_ref())
-                            .flatten(),
-                        reply_to: created.reply_to,
-                        edited: row.edit.is_some(),
-                        deleted: row.tombstone,
-                        reactions: row
-                            .reactions
-                            .iter()
-                            .filter(|reaction| reaction.present)
-                            .map(|reaction| (reaction.actor, reaction.emoji.as_str()))
-                            .collect(),
-                        outgoing_status: status,
-                    },
-                ))
-            })
-            .collect();
-        visible.sort_unstable_by_key(|(order, _)| *order);
-        visible.into_iter().map(|(_, message)| message).collect()
+        let mut visible: Vec<_> = self.visible_rows().collect();
+        visible.sort_unstable_by_key(|(_, _, created)| created.order);
+        visible
+            .into_iter()
+            .map(|(reference, row, created)| self.project_message(*reference, row, created))
+            .collect()
+    }
+
+    pub fn latest_message(&self) -> Option<ProjectedMessage<'_>> {
+        self.visible_rows()
+            .max_by_key(|(_, _, created)| created.order)
+            .map(|(reference, row, created)| self.project_message(*reference, row, created))
+    }
+
+    fn visible_rows(&self) -> impl Iterator<Item = (&MessageRef, &Row, &Created)> {
+        self.rows.iter().filter_map(|(reference, row)| {
+            if row.hidden {
+                return None;
+            }
+            Some((reference, row, row.created.as_ref()?))
+        })
+    }
+
+    fn project_message<'a>(
+        &self,
+        reference: MessageRef,
+        row: &'a Row,
+        created: &'a Created,
+    ) -> ProjectedMessage<'a> {
+        let outgoing_status = (!row.tombstone && reference.author == self.local_actor)
+            .then(|| row.outbox_status(self.receipts))
+            .flatten();
+        ProjectedMessage {
+            reference,
+            text: (!row.tombstone && created.attachment.is_none()).then(|| {
+                row.edit
+                    .as_ref()
+                    .map_or(&created.text, |edit| &edit.text)
+                    .as_str()
+            }),
+            attachment: (!row.tombstone)
+                .then_some(created.attachment.as_ref())
+                .flatten(),
+            reply_to: created.reply_to,
+            edited: row.edit.is_some(),
+            deleted: row.tombstone,
+            reactions: row
+                .reactions
+                .iter()
+                .filter(|reaction| reaction.present)
+                .map(|reaction| (reaction.actor, reaction.emoji.as_str()))
+                .collect(),
+            outgoing_status,
+        }
     }
 
     /// Serialize only for the authenticated local store. This is not a wire
