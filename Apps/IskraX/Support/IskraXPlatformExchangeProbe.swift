@@ -6,7 +6,7 @@ enum IskraXPlatformExchangeProbe {
     private typealias Wire = IskraXGroupWire
 
     private enum Phase: String {
-        case seed, invite, stage, retry, receive, reopen, clean
+        case seed, invite, stage, retry, receive, reopen, remove, clean
     }
 
     private struct Failure: Error {
@@ -31,6 +31,7 @@ enum IskraXPlatformExchangeProbe {
     private nonisolated static let flag = "--probe-iskra-x-platform-exchange"
     private static let outgoing = "Synthetic Apple to Android delivery"
     private static let incoming = "Android verified guest delivery"
+    private static let afterRemoval = "Android private text after removal"
 
     nonisolated static var wasRequested: Bool { CommandLine.arguments.contains(flag) }
 
@@ -140,6 +141,8 @@ enum IskraXPlatformExchangeProbe {
                 guard result.sync?.status == .synchronized, result.sync?.received == 1,
                       try await synchronize(room, client).sync?.received == 0 else { throw Failure(stage: "receive and deduplicate") }
             }
+        case .remove:
+            try await remove(fixture.peerRoot, from: room, via: client)
         case .seed, .invite, .clean:
             throw Failure(stage: "phase")
         }
@@ -193,6 +196,35 @@ enum IskraXPlatformExchangeProbe {
         guard let origin = value["origin"] as? String, let url = URL(string: origin),
               url.scheme == "https", url.host == "relay-fixture.invalid", let port = url.port,
               value["address"] as? String == "127.0.0.1:\(port)" else { throw Failure(stage: "loopback witness") }
+    }
+
+    private static func remove(_ peer: String, from roomID: String, via client: IskraXAccountClient) async throws {
+        let list = try await Wire.send(.init(command: "list"), via: client)
+        let roster = try await Wire.send(.init(command: "group_members", room: roomID), via: client)
+        guard let before = list.rooms?.first(where: { $0.id == roomID }), before.status == .active,
+              before.memberCount == 2, roster.members?.contains(where: { $0.local && $0.owner }) == true,
+              let removed = roster.members?.first(where: { $0.account == peer && !$0.local }) else {
+            throw Failure(stage: "authorized removal scope")
+        }
+        let request = Wire.Request(command: "remove_group_member", room: roomID, account: removed.account, device: removed.device)
+        let result = try await Wire.send(request, via: client)
+        guard let after = result.room, after.id == roomID, after.epoch == before.epoch + 1,
+              after.status == .active, after.memberCount == 1, result.sync?.status == .synchronized else {
+            throw Failure(stage: "MLS removal epoch")
+        }
+        let remaining = try await Wire.send(.init(command: "group_members", room: roomID), via: client)
+        guard let members = remaining.members, members.count == 1, members[0].local, members[0].owner else {
+            throw Failure(stage: "retained owner")
+        }
+        let staged = try await Wire.send(.init(command: "send", room: roomID, nonce: IskraXNativeConversationClient.nonce(), text: afterRemoval), via: client)
+        guard let message = staged.messages?.first(where: { $0.outgoing && $0.text == afterRemoval }), message.status == .queued else {
+            throw Failure(stage: "new epoch queue")
+        }
+        let sent = try await synchronize(roomID, client)
+        guard sent.sync?.status == .synchronized, sent.sync?.published == 1,
+              sent.messages?.contains(where: { $0.id == message.id && $0.status == .sent }) == true else {
+            throw Failure(stage: "new epoch publication")
+        }
     }
 
     private static func synchronize(_ room: String, _ client: IskraXAccountClient) async throws -> Wire.Snapshot {
