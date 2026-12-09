@@ -28,6 +28,10 @@ targets:
     type: application
     platform: iOS
     scheme: {}
+    attributes:
+      SystemCapabilities:
+        com.apple.Push:
+          enabled: 1
     sources: &standalone_sources
       - path: IskraXApp.swift
       - path: Support
@@ -61,6 +65,9 @@ targets:
       - path: ../../Sources/IskraFeatures/VideoNote/VideoNoteWriter.swift
       - path: ../../Sources/IskraFeatures/Support/AudioSession.swift
       - path: ../../Sources/IskraFeatures/Support/AppIcon.swift
+      - path: ../../Sources/IskraFeatures/Support/AvatarOutline.swift
+      - path: ../../Sources/IskraFeatures/Support/AvatarCrop.swift
+      - path: ../../Sources/IskraFeatures/Support/AvatarCropper.swift
       - path: ../../Sources/IskraFeatures/Support/Clipboard.swift
       - path: ../../Sources/IskraFeatures/Support/ProfilePresentation.swift
       - path: ../../Sources/IskraFeatures/Support/AccentSwatches.swift
@@ -119,11 +126,16 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: iskra-spark
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+        ISKRA_X_APNS_ENVIRONMENT: development
       configs: &standalone_configs
         Debug:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG ISKRA_X_STANDALONE
         Release:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: ISKRA_X_STANDALONE
+    entitlements:
+      path: IskraXPush.entitlements
+      properties:
+        aps-environment: "$(ISKRA_X_APNS_ENVIRONMENT)"
     info:
       path: IskraXInfo.plist
       properties:

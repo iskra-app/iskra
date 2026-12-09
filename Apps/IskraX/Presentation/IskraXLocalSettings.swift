@@ -37,6 +37,9 @@ struct IskraXChatSettingsView<Transports: View>: View {
 struct IskraXNotificationSettingsView: View {
     @State private var permission: UNAuthorizationStatus?
     @Environment(\.scenePhase) private var phase
+    #if os(iOS)
+    private let push = IskraXPushRegistration.shared
+    #endif
 
     var body: some View {
         Form {
@@ -44,6 +47,13 @@ struct IskraXNotificationSettingsView: View {
                 switch permission {
                 case .some(.authorized), .some(.provisional), .some(.ephemeral):
                     Label(Strings.Notifications.systemOn, systemImage: "bell.badge")
+                    #if os(iOS)
+                    if push.status == .registered {
+                        Label("iskraX.push.registered", systemImage: "checkmark.circle")
+                    } else if push.status == .refused {
+                        PushRow(action: push.register) { Text("iskraX.push.retry") }
+                    }
+                    #endif
                 case .denied:
                     Label(Strings.Notifications.systemOff, systemImage: "bell.slash")
                     PushRow(action: openSystemSettings) { Text(Strings.Notifications.openSystem) }
@@ -75,6 +85,9 @@ struct IskraXNotificationSettingsView: View {
 
     private func readPermission() async {
         permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        #if os(iOS)
+        await push.refreshPermission()
+        #endif
     }
 
     private func openSystemSettings() {

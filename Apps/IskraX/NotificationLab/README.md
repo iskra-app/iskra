@@ -2,6 +2,8 @@
 
 Для подписанной сборки `wtf.iskra.x` выберите окружение из профиля. У сборки для симулятора этот флаг завершится ошибкой. Проверка сверяет право `aps-environment` в подписи, точный App ID, срок и сертификат в обоих подписанных представлениях встроенного профиля. Корневые сертификаты берутся из системного хранилища Apple. Проверка работает локально и не регистрирует приложение в APNs. [APS Environment Entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/aps-environment) · [Apple TN3125](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles)
 
+Сборка для iPhone использует точный App ID `wtf.iskra.x` с Push Notifications. Локальная подпись использует `development`. Значение для другого подписанного профиля задаётся через `ISKRA_X_APNS_ENVIRONMENT`. Запуск приложения на физическом iPhone с аргументом `--verify-iskra-x-apns` ждёт ответ Apple и печатает только результат регистрации. Положительный ответ подтверждает получение токена. Для доставки реальных сообщений ещё нужен провайдер Iskra X, который отправляет нейтральные алерты в APNs. [Регистрация приложения в APNs](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns)
+
 ```sh
 Apps/IskraX/verify-bundle.sh --require-apns development /path/to/IskraX.app
 /usr/bin/python3 -B Apps/IskraX/NotificationLab/test_verify_apns_profile.py

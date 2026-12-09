@@ -11,6 +11,10 @@ extension Bundle {
 
 @main
 struct IskraXApp: App {
+    #if os(iOS)
+    @UIApplicationDelegateAdaptor(IskraXPushDelegate.self) private var pushDelegate
+    #endif
+
     init() {
         #if os(macOS)
         Relaunch.waitForPredecessor()
@@ -74,6 +78,18 @@ struct IskraXApp: App {
     }
 
     @ViewBuilder private var initialView: some View {
+        #if os(iOS) && !targetEnvironment(simulator)
+        if IskraXPushRegistration.probeRequested {
+            Color.clear.task { await IskraXPushRegistration.shared.runProbe() }
+        } else {
+            normalView
+        }
+        #else
+        normalView
+        #endif
+    }
+
+    @ViewBuilder private var normalView: some View {
         #if DEBUG
         if CommandLine.arguments.contains("--iskra-x-speech-lab") { IskraXSpeechLab() }
         else { IskraXRoot() }
@@ -120,7 +136,11 @@ private struct IskraXRoot: View {
             .onChange(of: phase) { _, phase in
                 switch phase {
                 case .background: appLock.enteredBackground()
-                case .active: appLock.enteredForeground()
+                case .active:
+                    appLock.enteredForeground()
+                    #if os(iOS)
+                    Task { await IskraXPushRegistration.shared.refreshPermission() }
+                    #endif
                 default: break
                 }
             }
