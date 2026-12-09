@@ -897,6 +897,140 @@ mod tests {
     }
 
     #[test]
+    fn retained_member_applies_an_add_after_the_new_device_is_independently_pinned() {
+        let _fixture = ACCOUNT_FIXTURES.lock().unwrap();
+        let directory = tempdir().unwrap();
+        let open = |name, key: u8| {
+            let account_path = directory.path().join(format!("{name}-account.sqlite3"));
+            let workspace_path = directory.path().join(format!("{name}-groups.sqlite3"));
+            let account_file = CString::new(account_path.to_str().unwrap()).unwrap();
+            let workspace_file = CString::new(workspace_path.to_str().unwrap()).unwrap();
+            let account =
+                unsafe { iskra_x_account_open(account_file.as_ptr(), [key; 32].as_ptr()) };
+            let root = register(account, name);
+            let workspace = unsafe {
+                iskra_x_group_workspace_open(
+                    account,
+                    workspace_file.as_ptr(),
+                    [key + 1; 32].as_ptr(),
+                )
+            };
+            assert_ne!(workspace, 0);
+            (account, workspace, root)
+        };
+        let (owner, owner_ws, owner_root) = open("Owner", 201);
+        let (retained, retained_ws, retained_root) = open("Retained", 203);
+        let (new, new_ws, new_root) = open("New", 205);
+        let (relay, relay_end) = relay_with_history(14);
+        let (witnesses, witness_end) = witness_api(directory.path(), &[owner, retained, new], 13);
+        let request = |handle, data| {
+            let response = group(handle, data);
+            assert!(response["error"].is_null(), "{response}");
+            response["data"].clone()
+        };
+        for workspace in [owner_ws, retained_ws, new_ws] {
+            request(workspace, json!({"command":"set_route","route":relay}));
+        }
+        let room =
+            request(owner_ws, json!({"command":"create","name":"Three devices"}))["room"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        let advertised = request(
+            owner_ws,
+            json!({"command":"describe_group","room":room,"witness":witnesses[0]}),
+        )["contact_card"]
+            .clone();
+        let pending = |handle, witness| {
+            request(
+                handle,
+                json!({"command":"prepare_invite","witness":witness}),
+            )["invite"]
+                .clone()
+        };
+        let retained_invite = pending(retained_ws, &witnesses[1]);
+        let new_invite = pending(new_ws, &witnesses[2]);
+        let trust = |handle, public: &Value| {
+            request(
+                handle,
+                json!({"command":"trust_contact","descriptor":public["descriptor"],
+                       "expected_fingerprint":public["fingerprint"]}),
+            )["contact"]
+                .clone()
+        };
+        let inviter = trust(new_ws, &advertised);
+        trust(retained_ws, &advertised);
+        trust(owner_ws, &retained_invite);
+        let added = trust(new_ws, &retained_invite);
+        trust(owner_ws, &new_invite);
+        assert_eq!(inviter["account"], owner_root);
+        assert_eq!(added["account"], retained_root);
+        let receive = |handle, invite: &Value| {
+            request(
+                handle,
+                json!({"command":"receive_invites","id":invite["id"]}),
+            )["invites"][0]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let sync = |handle| request(handle, json!({"command":"sync","room":room}));
+        request(
+            owner_ws,
+            json!({"command":"invite_contact","room":room,"account":retained_root}),
+        );
+        let event = receive(retained_ws, &retained_invite);
+        let joined = request(
+            retained_ws,
+            json!({"command":"accept_invite","id":retained_invite["id"],
+            "event_id":event,"name":"Three devices"}),
+        );
+        assert_eq!(joined["room"]["member_count"], 2);
+
+        request(
+            owner_ws,
+            json!({"command":"invite_contact","room":room,"account":new_root}),
+        );
+        let unverified = sync(retained_ws);
+        assert_eq!(unverified["room"]["member_count"], 2);
+        assert_eq!(unverified["room"]["epoch"], 1);
+        trust(retained_ws, &new_invite);
+        let synchronized = sync(retained_ws);
+        assert_eq!(synchronized["room"]["member_count"], 3);
+        assert_eq!(synchronized["room"]["epoch"], 2);
+
+        let event = receive(new_ws, &new_invite);
+        let joined = request(
+            new_ws,
+            json!({"command":"accept_invite","id":new_invite["id"],
+            "event_id":event,"name":"Three devices","contacts":[
+                {"account":inviter["account"],"device":inviter["device"]},
+                {"account":added["account"],"device":added["device"]}
+            ]}),
+        );
+        assert_eq!(joined["room"]["epoch"], 2);
+        let text = "A verified third member can send to the retained member";
+        request(
+            new_ws,
+            json!({"command":"send","room":room,"nonce":hex::encode([211;32]),"text":text}),
+        );
+        assert_eq!(sync(new_ws)["sync"]["published"], 1);
+        let delivered = sync(retained_ws);
+        assert_eq!(delivered["sync"]["received"], 1);
+        assert_eq!(delivered["messages"][0]["text"], text);
+        assert_eq!(delivered["messages"][0]["sender_id"], new_root);
+
+        for workspace in [owner_ws, retained_ws, new_ws] {
+            iskra_x_group_workspace_close(workspace);
+        }
+        for account in [owner, retained, new] {
+            iskra_x_account_close(account);
+        }
+        relay_end.join().unwrap();
+        witness_end.join().unwrap();
+    }
+
+    #[test]
     fn selected_direct_chat_requires_admission_to_exchange_text_and_receipts() {
         exchange_native_chat(true);
     }

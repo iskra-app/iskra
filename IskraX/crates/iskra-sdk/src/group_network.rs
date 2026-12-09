@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     net::SocketAddr,
     time::{Duration, Instant},
 };
@@ -6,11 +7,14 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use iskra_x_core::{
     accounts::{
-        HybridPublic, delivery::Advertisement, digest, live_head::WitnessPin,
-        native_leaf::LeafAttestation,
+        HybridPublic,
+        delivery::Advertisement,
+        digest,
+        live_head::WitnessPin,
+        native_leaf::{AuthorizedLeaf, LeafAttestation},
     },
     messages::EventId,
-    native_mls::group::{MemberIdentity, TransitionIntent},
+    native_mls::group::{GroupAction, MemberIdentity, TransitionIntent},
 };
 use nostr::prelude::Timestamp;
 use rustls::{RootCertStore, pki_types::CertificateDer};
@@ -18,7 +22,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{PinnedRelayPool, RelayFailure, native_groups::ControlOutcome};
+use crate::{
+    PinnedRelayPool, RelayFailure,
+    native_groups::{ControlOutcome, allows_settings_admission},
+};
 
 const SYNC_DEADLINE: Duration = Duration::from_secs(12);
 
@@ -152,6 +159,7 @@ struct CheckedCard {
     witness: PinnedTls,
     pin: WitnessPin,
     package: Vec<u8>,
+    leaf: AuthorizedLeaf,
 }
 
 impl CheckedCard {
@@ -207,6 +215,7 @@ impl ContactCard {
             pin: WitnessPin::new(checkpoint.account, self.witness.key.clone())
                 .map_err(|_| SdkError::Policy)?,
             package,
+            leaf,
         })
     }
 }
@@ -798,6 +807,80 @@ fn projection<C: Clock>(
     .map_err(WorkspaceError::Group)
 }
 
+/// Inspect the current MLS epoch before contacting any additional witness.
+/// A relay-supplied member hint alone must never trigger that network request.
+fn pending_addition_cards<C: Clock>(
+    account: u64,
+    store: &mut Store<C>,
+    batch: &ReceivedGroupControls,
+    peers: &[CurrentContact<'_>],
+    at: u64,
+) -> std::result::Result<Vec<ContactCard>, WorkspaceError> {
+    with_selected_native(account, |identity| -> Result<_> {
+        let current = peers
+            .iter()
+            .map(|peer| store.authorize_native_contact(peer, at))
+            .collect::<Result<Vec<_>>>()?;
+        let workspace = Workspace::open(store.native_groups(), identity, false)?;
+        if workspace.checkpoint != batch.checkpoint {
+            return Err(SdkError::Policy);
+        }
+        let active = workspace.groups.load_active(batch.room)?;
+        let mut added = BTreeSet::new();
+        let mut cards = Vec::new();
+        for envelope in &batch.envelopes {
+            let TransitionIntent::Add {
+                member,
+                package_digest,
+            } = envelope.intent
+            else {
+                continue;
+            };
+            if envelope.anchor != active.anchor()
+                || envelope.epoch != active.epoch()
+                || envelope.sender.account != active.anchor().owner
+                || active.members().any(|existing| existing == member)
+                || added.contains(&(member.account, member.device))
+            {
+                continue;
+            }
+            let Some(actor) = current
+                .iter()
+                .find(|peer| peer.identity() == envelope.sender)
+            else {
+                continue;
+            };
+            let Some(card) = load_card(workspace.groups.db, member)? else {
+                continue;
+            };
+            let checked = card.validate()?;
+            if digest(&checked.package) != package_digest {
+                continue;
+            }
+            let action = GroupAction::Add {
+                leaf: TrustedLeaf {
+                    leaf: &checked.leaf,
+                    checkpoint: checked.leaf.checkpoint(),
+                    ledger: &card.ledger,
+                },
+                package: &checked.package,
+            };
+            if !allows_settings_admission(workspace.groups.db, envelope.anchor, action)? {
+                continue;
+            }
+            let Ok(control) = envelope.routed_control(*actor, action) else {
+                continue;
+            };
+            if active.apply(*actor, action, control).is_ok() {
+                added.insert((member.account, member.device));
+                cards.push(card);
+            }
+        }
+        Ok(cards)
+    })?
+    .map_err(WorkspaceError::Group)
+}
+
 pub(crate) fn sync<C: Clock>(
     account: u64,
     store: &mut Store<C>,
@@ -846,9 +929,50 @@ pub(crate) fn sync<C: Clock>(
     for peer in &peers {
         store.authorize_native_contact(peer, elapsed())?;
     }
+    let addition_cards;
+    let mut additional_peers = Vec::new();
     if !peers.is_empty() {
+        let clock = || {
+            Ok(GroupControlTime {
+                monotonic: elapsed(),
+                unix: wall_seconds()?,
+            })
+        };
+        let transport = GroupControlRelay {
+            relay: &relay,
+            clock: &clock,
+            cancelled: &cancelled,
+        };
+        let batch = match read_selected_group_controls(
+            account,
+            store,
+            room,
+            Timestamp::from(0u64),
+            &transport,
+        ) {
+            Ok(batch) => batch,
+            Err(WorkspaceError::Group(SdkError::Policy)) => {
+                return projection(account, store, room, 0, 0, "waiting_for_contact");
+            }
+            Err(WorkspaceError::Relay(_) | WorkspaceError::Group(SdkError::Cancelled)) => {
+                return projection(account, store, room, 0, 0, "waiting_for_relay");
+            }
+            Err(error) => return Err(error),
+        };
+        addition_cards = pending_addition_cards(account, store, &batch, &peers, elapsed())?;
+        let stopped = || cancelled() || !still_selected(account, batch.checkpoint);
+        for card in &addition_cards {
+            match lease(store, card, &elapsed, &stopped) {
+                Ok(peer) => additional_peers.push(peer),
+                Err(WorkspaceError::Group(SdkError::Policy) | WorkspaceError::Relay(_)) => {
+                    return projection(account, store, room, 0, 0, "waiting_for_contact");
+                }
+                Err(error) => return Err(error),
+            }
+        }
         let packages = cards
             .iter()
+            .chain(&addition_cards)
             .map(|card| {
                 STANDARD
                     .decode(&card.package)
@@ -857,27 +981,12 @@ pub(crate) fn sync<C: Clock>(
             .collect::<Result<Vec<_>>>()?;
         let control_peers = peers
             .iter()
+            .chain(&additional_peers)
             .zip(&packages)
             .map(|(contact, package)| GroupControlPeer { contact, package })
             .collect::<Vec<_>>();
-        let clock = || {
-            Ok(GroupControlTime {
-                monotonic: elapsed(),
-                unix: wall_seconds()?,
-            })
-        };
-        let controls = receive_selected_group_controls(
-            account,
-            store,
-            room,
-            Timestamp::from(0u64),
-            &control_peers,
-            GroupControlRelay {
-                relay: &relay,
-                clock: &clock,
-                cancelled: &cancelled,
-            },
-        );
+        let controls =
+            apply_selected_group_controls(account, store, &batch, &control_peers, clock()?);
         match controls {
             Ok(outcomes)
                 if outcomes.iter().any(|outcome| {
@@ -909,7 +1018,12 @@ pub(crate) fn sync<C: Clock>(
                 .members(room)?
                 .into_iter()
                 .filter(|member| *member != local)
-                .all(|member| peers.iter().any(|peer| peer.identity() == member)))
+                .all(|member| {
+                    peers
+                        .iter()
+                        .chain(&additional_peers)
+                        .any(|peer| peer.identity() == member)
+                }))
         })??;
         if !current_roster {
             return projection(account, store, room, 0, 0, "waiting_for_contact");
@@ -928,7 +1042,7 @@ pub(crate) fn sync<C: Clock>(
         }
         Err(error) => return Err(error),
     };
-    let peers = peers.iter().collect::<Vec<_>>();
+    let peers = peers.iter().chain(&additional_peers).collect::<Vec<_>>();
     let history = GroupHistory {
         relay: &relay,
         since: Timestamp::from(0u64),

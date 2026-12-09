@@ -477,7 +477,7 @@ pub fn publish_selected_group_control<C: Clock>(
     }
 }
 
-fn still_selected(account: u64, checkpoint: Checkpoint) -> bool {
+pub(crate) fn still_selected(account: u64, checkpoint: Checkpoint) -> bool {
     with_selected_native(account, |identity| {
         identity
             .ledger
@@ -659,6 +659,24 @@ pub fn receive_selected_group_controls<C: Clock>(
     peers: &[GroupControlPeer<'_>],
     transport: GroupControlRelay<'_>,
 ) -> std::result::Result<Vec<ControlOutcome>, WorkspaceError> {
+    let batch = read_selected_group_controls(account, store, room, since, &transport)?;
+    apply_selected_group_controls(account, store, &batch, peers, (transport.clock)()?)
+}
+
+pub(crate) struct ReceivedGroupControls {
+    pub(crate) room: ConversationId,
+    pub(crate) checkpoint: Checkpoint,
+    pub(crate) envelopes: Vec<CommitEnvelope>,
+    mailbox: PublicKey,
+}
+
+pub(crate) fn read_selected_group_controls<C: Clock>(
+    account: u64,
+    store: &mut Store<C>,
+    room: ConversationId,
+    since: Timestamp,
+    transport: &GroupControlRelay<'_>,
+) -> std::result::Result<ReceivedGroupControls, WorkspaceError> {
     let at = (transport.clock)()?;
     let (checkpoint, mailbox) = with_selected_native(account, |identity| -> Result<_> {
         let workspace = Workspace::open(store.native_groups(), identity, false)?;
@@ -674,17 +692,7 @@ pub fn receive_selected_group_controls<C: Clock>(
         .map_err(WorkspaceError::Relay)?;
     let at = (transport.clock)()?;
     with_selected_native(account, |identity| {
-        let mut verified = Vec::new();
-        for peer in peers {
-            match store.authorize_native_contact(peer.contact, at.monotonic) {
-                Ok(author) if author.leaf.matches_key_package(peer.package) => {
-                    verified.push((author, peer.package));
-                }
-                Ok(_) | Err(SdkError::Policy) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        let mut workspace = Workspace::open(store.native_groups(), identity, false)?;
+        let workspace = Workspace::open(store.native_groups(), identity, false)?;
         if workspace.checkpoint != checkpoint {
             return Err(SdkError::Policy);
         }
@@ -707,7 +715,46 @@ pub fn receive_selected_group_controls<C: Clock>(
             .filter(|envelope: &CommitEnvelope| envelope.anchor.room == room)
             .collect();
         envelopes.sort_by_key(|envelope| envelope.epoch);
-        let routed = envelopes
+        Ok(ReceivedGroupControls {
+            room,
+            checkpoint,
+            envelopes,
+            mailbox,
+        })
+    })?
+    .map_err(WorkspaceError::Group)
+}
+
+pub(crate) fn apply_selected_group_controls<C: Clock>(
+    account: u64,
+    store: &mut Store<C>,
+    batch: &ReceivedGroupControls,
+    peers: &[GroupControlPeer<'_>],
+    at: GroupControlTime,
+) -> std::result::Result<Vec<ControlOutcome>, WorkspaceError> {
+    with_selected_native(account, |identity| {
+        let mut verified = Vec::new();
+        for peer in peers {
+            match store.authorize_native_contact(peer.contact, at.monotonic) {
+                Ok(author) if author.leaf.matches_key_package(peer.package) => {
+                    verified.push((author, peer.package));
+                }
+                Ok(_) | Err(SdkError::Policy) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let mut workspace = Workspace::open(store.native_groups(), identity, false)?;
+        let room = batch.room;
+        if workspace.checkpoint != batch.checkpoint {
+            return Err(SdkError::Policy);
+        }
+        let delivery = invitation::room_delivery(&workspace, room, at.unix)?;
+        let route = delivery.verify(&workspace.identity, at.unix)?;
+        if route.mailbox() != batch.mailbox.to_bytes() {
+            return Err(SdkError::Policy);
+        }
+        let routed = batch
+            .envelopes
             .iter()
             .filter_map(|envelope| {
                 let (actor, _) = verified

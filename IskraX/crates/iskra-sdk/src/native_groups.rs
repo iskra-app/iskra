@@ -175,7 +175,7 @@ fn save_active(db: &Connection, active: &NativeGroup) -> Result<()> {
     Ok(())
 }
 
-fn allows_settings_admission(
+pub(crate) fn allows_settings_admission(
     db: &Connection,
     anchor: GroupAnchor,
     action: GroupAction<'_>,
@@ -247,8 +247,7 @@ impl<'db> GroupStore<'db> {
         Ok((saved.anchor, saved.epoch))
     }
 
-    #[cfg(test)]
-    pub fn load_active(&self, room: ConversationId) -> Result<NativeGroup> {
+    pub(crate) fn load_active(&self, room: ConversationId) -> Result<NativeGroup> {
         row(self.db, room)?.active()
     }
 
