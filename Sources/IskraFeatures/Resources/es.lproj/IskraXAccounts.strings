@@ -71,3 +71,10 @@
 "Verify saved kit" = "Verificar kit guardado";
 "Update device keys" = "Actualizar las claves del dispositivo";
 "Device keys need updating" = "Hay que actualizar las claves del dispositivo";
+"Trusted Vault revision" = "Versión de confianza de Vault";
+"Trusted Vault SHA-256" = "SHA-256 de confianza de Vault";
+"Use the revision and hash saved separately from the Vault file." = "Usa la versión y el hash guardados por separado del archivo Vault.";
+"Open Vault file" = "Abrir archivo Vault";
+"Verified archive messages" = "Mensajes verificados del archivo";
+"Missing archive objects" = "Objetos faltantes del archivo";
+"Showing the first 50 verified messages" = "Se muestran los primeros 50 mensajes verificados";

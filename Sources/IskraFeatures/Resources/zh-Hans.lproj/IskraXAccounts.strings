@@ -71,3 +71,10 @@
 "Verify saved kit" = "验证已保存的套件";
 "Update device keys" = "更新设备密钥";
 "Device keys need updating" = "需要更新设备密钥";
+"Trusted Vault revision" = "受信任的 Vault 版本";
+"Trusted Vault SHA-256" = "受信任的 Vault SHA-256";
+"Use the revision and hash saved separately from the Vault file." = "请使用与 Vault 文件分开保存的版本和哈希值。";
+"Open Vault file" = "打开 Vault 文件";
+"Verified archive messages" = "已验证的归档消息";
+"Missing archive objects" = "缺失的归档对象";
+"Showing the first 50 verified messages" = "仅显示前 50 条已验证的消息";

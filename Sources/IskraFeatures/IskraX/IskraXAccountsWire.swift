@@ -18,6 +18,33 @@ enum IskraXAccountsWire {
 
     static let maxFileSize = 8 * 1024 * 1024
 
+    struct VaultPreview: Decodable {
+        struct Message: Decodable, Identifiable {
+            let id: String
+            let text: String
+            let truncated: Bool
+        }
+
+        let messages: [Message]
+        let total: Int
+        let missing: Int
+    }
+
+    private struct VaultReply: Decodable {
+        let version: Int
+        let data: VaultPreview?
+        let error: String?
+    }
+
+    static func decodeVaultPreview(_ raw: inout Data) throws -> VaultPreview {
+        defer { raw.resetBytes(in: 0..<raw.count) }
+        let reply = try JSONDecoder().decode(VaultReply.self, from: raw)
+        guard reply.version == 1 else { throw Failure.invalid }
+        if let error = reply.error { throw Failure.refused(error) }
+        guard let data = reply.data else { throw Failure.invalid }
+        return data
+    }
+
     /// Only serializable bytes cross to the SDK actor. Keep JSON dictionaries on the caller's actor.
     @MainActor
     static func send(_ command: String, to client: IskraXAccountClient,

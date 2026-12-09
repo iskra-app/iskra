@@ -1,9 +1,10 @@
 use std::{
     collections::BTreeMap,
     ffi::{CStr, CString, c_char},
+    fs::File,
     path::Path,
     sync::{
-        LazyLock, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -13,9 +14,12 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use iskra_x_core::accounts::{
     Digest,
     pairing::{Approval, ApprovalCode, Offer, OfferCode},
-    recovery::{ArchiveSegment, Challenge, FreshnessProof, MAX_KIT_BYTES, WitnessPin},
+    recovery::{
+        ArchiveReader, ArchiveSegment, Challenge, FreshnessProof, MAX_KIT_BYTES, WitnessPin,
+    },
     registry::{Ledger, Update},
 };
+use iskra_x_core::vault::{Head, Mirror, SnapshotValue, VaultError};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use zeroize::ZeroizeOnDrop;
@@ -24,6 +28,7 @@ use crate::accounts::{
     AccountStore, AccountStoreError, Export, NativeIdentity, Opening, PairingApproval,
     WitnessSettlement,
 };
+use crate::vault_store::VaultFile;
 
 const MAX_REQUEST: usize = 16 * 1024 * 1024;
 const MAX_PAIRING_CODE: usize = 512;
@@ -87,6 +92,11 @@ enum Request {
     CloseRecovery,
     ReadArchive {
         segment: ArchiveSegment,
+    },
+    PreviewVaultFile {
+        path: String,
+        revision: u64,
+        hash: String,
     },
     Recover {
         proof: FreshnessProof,
@@ -266,6 +276,7 @@ impl Session {
                 let plaintext = opening.read_archive(&segment)?;
                 json!({"archive_segment": STANDARD.encode(&plaintext[..])})
             }
+            Request::PreviewVaultFile { .. } => return Err(AccountStoreError::InvalidRequest),
             Request::Recover {
                 proof,
                 device,
@@ -391,6 +402,86 @@ struct Reply {
 static SESSIONS: LazyLock<Mutex<BTreeMap<u64, Session>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 static NEXT: AtomicU64 = AtomicU64::new(1);
+
+struct RecoveryVault<'a> {
+    file: VaultFile<File>,
+    session: u64,
+    reader: &'a Arc<ArchiveReader>,
+}
+
+impl RecoveryVault<'_> {
+    fn open_session(&self) -> bool {
+        SESSIONS
+            .lock()
+            .ok()
+            .and_then(|sessions| {
+                let opening = sessions.get(&self.session)?.opened.as_ref()?;
+                Some(Arc::ptr_eq(opening.archive_reader(), self.reader))
+            })
+            .unwrap_or(false)
+    }
+}
+
+impl Mirror for RecoveryVault<'_> {
+    fn get(&self, hash: &Digest, limit: usize) -> Option<Vec<u8>> {
+        self.open_session().then(|| self.file.get(hash, limit))?
+    }
+}
+
+fn preview_vault(session: u64, path: &Path, trusted: Head) -> Result<Value> {
+    const PREVIEW_MESSAGES: usize = 50;
+    const PREVIEW_CHARACTERS: usize = 2_000;
+
+    let reader = {
+        let sessions = SESSIONS.lock().map_err(|_| AccountStoreError::Storage)?;
+        let opening = sessions
+            .get(&session)
+            .and_then(|entry| entry.opened.as_ref())
+            .ok_or(AccountStoreError::NoAccount)?;
+        Arc::clone(opening.archive_reader())
+    };
+    if !path.is_absolute() || !path.metadata().is_ok_and(|info| info.is_file()) {
+        return Err(AccountStoreError::InvalidRequest);
+    }
+    let file = File::open(path).map_err(|_| AccountStoreError::Storage)?;
+    if !file.metadata().is_ok_and(|info| info.is_file()) {
+        return Err(AccountStoreError::InvalidRequest);
+    }
+    let source = RecoveryVault {
+        file: VaultFile::open(file).map_err(|_| AccountStoreError::InvalidRequest)?,
+        session,
+        reader: &reader,
+    };
+    let restored = reader.restore_vault(source.file.advertised_head(), trusted, None, &[&source]);
+    if !source.open_session() {
+        return Err(AccountStoreError::NoAccount);
+    }
+    let archive = restored.map_err(|error| match error {
+        VaultError::Checkpoint => AccountStoreError::Checkpoint,
+        VaultError::Authentication => AccountStoreError::InvalidAccount,
+        VaultError::Format => AccountStoreError::InvalidRequest,
+        VaultError::Conflict => AccountStoreError::Conflict,
+    })?;
+    let mut total = 0;
+    let mut messages = Vec::new();
+    for record in archive.records() {
+        if let SnapshotValue::Text(text) = &record.value {
+            total += 1;
+            if messages.len() < PREVIEW_MESSAGES {
+                let end = text
+                    .char_indices()
+                    .nth(PREVIEW_CHARACTERS)
+                    .map(|(index, _)| index);
+                messages.push(json!({
+                    "id": hex::encode(record.id),
+                    "text": &text[..end.unwrap_or(text.len())],
+                    "truncated": end.is_some()
+                }));
+            }
+        }
+    }
+    Ok(json!({"messages": messages, "total": total, "missing": archive.missing.len()}))
+}
 
 pub(crate) fn with_selected_native<R>(
     handle: u64,
@@ -536,6 +627,21 @@ pub unsafe extern "C" fn iskra_x_account_request(
             }
             let input = unsafe { std::slice::from_raw_parts(request, length) };
             let request = parse(input)?;
+            if let Request::PreviewVaultFile {
+                path,
+                revision,
+                hash,
+            } = request
+            {
+                return preview_vault(
+                    id,
+                    Path::new(&path),
+                    Head {
+                        revision,
+                        hash: id_bytes(&hash)?,
+                    },
+                );
+            }
             let mut sessions = SESSIONS.lock().map_err(|_| AccountStoreError::Storage)?;
             sessions
                 .get_mut(&id)

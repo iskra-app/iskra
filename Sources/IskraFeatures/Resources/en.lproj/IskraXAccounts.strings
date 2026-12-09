@@ -71,3 +71,10 @@
 "Verify saved kit" = "Verify saved kit";
 "Update device keys" = "Update device keys";
 "Device keys need updating" = "Device keys need updating";
+"Trusted Vault revision" = "Trusted Vault revision";
+"Trusted Vault SHA-256" = "Trusted Vault SHA-256";
+"Use the revision and hash saved separately from the Vault file." = "Use the revision and hash saved separately from the Vault file.";
+"Open Vault file" = "Open Vault file";
+"Verified archive messages" = "Verified archive messages";
+"Missing archive objects" = "Missing archive objects";
+"Showing the first 50 verified messages" = "Showing the first 50 verified messages";

@@ -71,3 +71,10 @@
 "Verify saved kit" = "保存したキットを確認";
 "Update device keys" = "デバイスの鍵を更新";
 "Device keys need updating" = "デバイスの鍵を更新する必要があります";
+"Trusted Vault revision" = "信頼済みの Vault バージョン";
+"Trusted Vault SHA-256" = "信頼済みの Vault SHA-256";
+"Use the revision and hash saved separately from the Vault file." = "Vault ファイルとは別に保存したバージョンとハッシュを使ってください。";
+"Open Vault file" = "Vault ファイルを開く";
+"Verified archive messages" = "検証済みのアーカイブメッセージ";
+"Missing archive objects" = "不足しているアーカイブオブジェクト";
+"Showing the first 50 verified messages" = "最初の検証済みメッセージ 50 件を表示";

@@ -71,3 +71,10 @@
 "Verify saved kit" = "Проверить сохранённый комплект";
 "Update device keys" = "Обновить ключи устройства";
 "Device keys need updating" = "Нужно обновить ключи устройства";
+"Trusted Vault revision" = "Доверенная версия Vault";
+"Trusted Vault SHA-256" = "Доверенный хеш SHA-256 Vault";
+"Use the revision and hash saved separately from the Vault file." = "Укажи версию и хеш, сохранённые отдельно от файла Vault.";
+"Open Vault file" = "Открыть файл Vault";
+"Verified archive messages" = "Проверенные сообщения архива";
+"Missing archive objects" = "Недостающие объекты архива";
+"Showing the first 50 verified messages" = "Показаны первые 50 проверенных сообщений";

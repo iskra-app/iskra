@@ -134,6 +134,40 @@ public actor IskraXAccountClient {
         }
     }
 
+    public func previewVaultFile(_ url: URL, revision: UInt64, hash: String) async throws -> Data {
+        let account = try Self.lifecycle.withLock {
+            guard id != 0, scope.state == (recoveryOnly ? .recoveryOnly : nil) else {
+                throw IskraXFixtureClient.Failure.storage
+            }
+            return id
+        }
+        let library = self.library
+        let pending = Task.detached {
+            try Task.checkCancellation()
+            let secured = url.startAccessingSecurityScopedResource()
+            defer { if secured { url.stopAccessingSecurityScopedResource() } }
+            let body = try JSONSerialization.data(withJSONObject: [
+                "command": "preview_vault_file", "path": url.path, "revision": revision, "hash": hash
+            ])
+            let output = body.withUnsafeBytes { bytes in
+                library.request(account, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+            }
+            guard let output else { throw IskraXFixtureClient.Failure.invalidResponse }
+            defer { library.free(output) }
+            return Data(bytes: output, count: strlen(output))
+        }
+        let response = try await withTaskCancellationHandler {
+            try await pending.value
+        } onCancel: { pending.cancel() }
+        try Task.checkCancellation()
+        return try Self.lifecycle.withLock {
+            guard id == account, scope.state == (recoveryOnly ? .recoveryOnly : nil) else {
+                throw IskraXFixtureClient.Failure.storage
+            }
+            return response
+        }
+    }
+
     private func accountRequest(_ body: Data) throws -> Data {
         let output = body.withUnsafeBytes { buffer in
             library.request(id, buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count)

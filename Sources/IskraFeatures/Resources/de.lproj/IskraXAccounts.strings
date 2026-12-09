@@ -71,3 +71,10 @@
 "Verify saved kit" = "Gespeichertes Paket prüfen";
 "Update device keys" = "Geräteschlüssel aktualisieren";
 "Device keys need updating" = "Geräteschlüssel müssen aktualisiert werden";
+"Trusted Vault revision" = "Vertrauenswürdige Vault-Version";
+"Trusted Vault SHA-256" = "Vertrauenswürdiger SHA-256-Hash des Vault";
+"Use the revision and hash saved separately from the Vault file." = "Verwende die Version und den Hash, die getrennt von der Vault-Datei gesichert wurden.";
+"Open Vault file" = "Vault-Datei öffnen";
+"Verified archive messages" = "Verifizierte Archivnachrichten";
+"Missing archive objects" = "Fehlende Archivobjekte";
+"Showing the first 50 verified messages" = "Die ersten 50 verifizierten Nachrichten werden angezeigt";

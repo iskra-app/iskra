@@ -13,7 +13,7 @@ struct IskraXAccountView: View {
     }
 
     private enum Input {
-        case recoveryKit, pin, proof, archive, offer, approval, pairingImage, fingerprintImage, registry
+        case recoveryKit, pin, proof, archive, vault, offer, approval, pairingImage, fingerprintImage, registry
     }
 
     private enum Purpose {
@@ -77,6 +77,9 @@ struct IskraXAccountView: View {
     @State private var purpose: Purpose?
     @State private var openedArchive = false
     @State private var archiveText = ""
+    @State private var vaultRevision = ""
+    @State private var vaultHash = ""
+    @State private var vaultPreview: IskraXAccountsWire.VaultPreview?
     @State private var fingerprint = ""
     @State private var ledger: [String: Any]?
     @State private var pairOffer: [String: Any]?
@@ -407,6 +410,7 @@ struct IskraXAccountView: View {
                 if !archiveText.isEmpty {
                     Text(archiveText).frame(maxWidth: .infinity, alignment: .leading).privacySensitive()
                 }
+                vaultRecovery
                 if purpose == .restore {
                     field("Device name", $deviceName)
                     secret("Password for the new recovery kit", $password)
@@ -421,6 +425,43 @@ struct IskraXAccountView: View {
                 }
             }
         }
+    }
+
+    private var vaultCheckpoint: (revision: UInt64, hash: String)? {
+        let hash = vaultHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let revision = UInt64(vaultRevision.trimmingCharacters(in: .whitespacesAndNewlines)),
+              revision > 0, hash.utf8.count == 64,
+              hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        return (revision, hash)
+    }
+
+    private var vaultRecovery: some View {
+        VStack(spacing: Theme.Spacing.normal) {
+            field("Trusted Vault revision", $vaultRevision)
+            field("Trusted Vault SHA-256", $vaultHash)
+            label("Use the revision and hash saved separately from the Vault file.")
+                .font(.caption).foregroundStyle(.secondary)
+            secondary("Open Vault file", icon: "archivebox") { choose(.vault) }
+                .disabled(vaultCheckpoint == nil)
+            if let vaultPreview {
+                VStack(alignment: .leading, spacing: Theme.Spacing.normal) {
+                    LabeledContent { Text("\(vaultPreview.total)") } label: { label("Verified archive messages") }
+                    if vaultPreview.missing > 0 {
+                        LabeledContent { Text("\(vaultPreview.missing)") } label: { label("Missing archive objects") }
+                    }
+                    if vaultPreview.messages.count < vaultPreview.total {
+                        label("Showing the first 50 verified messages").font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(vaultPreview.messages) { message in
+                        Text(message.truncated ? message.text + "…" : message.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .privacySensitive()
+                    }
+                }
+            }
+        }
+        .onChange(of: vaultHash) { vaultPreview = nil }
+        .onChange(of: vaultRevision) { vaultPreview = nil }
     }
 
     private var devices: some View {
@@ -937,7 +978,20 @@ struct IskraXAccountView: View {
         let input = self.input
         if case let .failure(error) = result, Self.cancelled(error) { return }
         run {
-            let data = try IskraXAccountsWire.read(result.get())
+            let url = try result.get()
+            if input == .vault {
+                guard let client, let checkpoint = vaultCheckpoint else { throw IskraXAccountsWire.Failure.invalid }
+                vaultPreview = nil
+                var response = try await client.previewVaultFile(url, revision: checkpoint.revision, hash: checkpoint.hash)
+                guard openedArchive, vaultCheckpoint?.revision == checkpoint.revision,
+                      vaultCheckpoint?.hash == checkpoint.hash else {
+                    response.resetBytes(in: 0..<response.count)
+                    return
+                }
+                vaultPreview = try IskraXAccountsWire.decodeVaultPreview(&response)
+                return
+            }
+            let data = try IskraXAccountsWire.read(url)
             switch input {
             case .recoveryKit: inputKit = data
             case .pin: pin = try IskraXAccountsWire.object(in: data)
@@ -960,6 +1014,7 @@ struct IskraXAccountView: View {
                     throw IskraXAccountsWire.Failure.invalid
                 }
                 archiveText = text
+            case .vault: break
             }
         }
     }
@@ -1008,6 +1063,9 @@ struct IskraXAccountView: View {
         enteredQR = ""
         displayedQR = ""
         archiveText = ""
+        vaultRevision = ""
+        vaultHash = ""
+        vaultPreview = nil
         inputKit = nil
         generatedKit = nil
         pin = nil

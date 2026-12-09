@@ -1,6 +1,7 @@
 use std::{
     io::{Read, Seek},
     path::Path,
+    sync::Arc,
 };
 
 use iskra_x_core::accounts::{
@@ -278,7 +279,7 @@ pub(crate) enum WitnessSettlement {
 }
 
 pub struct Opening {
-    archive: ArchiveReader,
+    archive: Arc<ArchiveReader>,
     activation: Option<RecoveryActivation>,
 }
 
@@ -311,7 +312,7 @@ impl Opening {
             None => None,
         };
         Ok(Self {
-            archive,
+            archive: Arc::new(archive),
             activation,
         })
     }
@@ -324,6 +325,10 @@ impl Opening {
 
     pub fn read_archive(&self, segment: &ArchiveSegment) -> Result<Zeroizing<Vec<u8>>> {
         Ok(self.archive.read_segment(segment)?)
+    }
+
+    pub(crate) fn archive_reader(&self) -> &Arc<ArchiveReader> {
+        &self.archive
     }
 
     pub fn restore_vault_file<R: Read + Seek>(
@@ -1542,11 +1547,23 @@ mod tests {
 
     #[test]
     fn recovery_kit_opens_a_portable_vault_without_activating_a_device() {
-        use std::{fs::File, io::Cursor};
+        use std::{
+            ffi::{CStr, CString},
+            fs::File,
+            io::Cursor,
+        };
 
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
         use iskra_x_core::vault::{MessageSnapshot, SnapshotValue};
+        use serde_json::{Value, json};
 
-        use crate::vault_store::VaultStore;
+        use crate::{
+            account_api::{
+                iskra_x_account_close, iskra_x_account_free, iskra_x_account_open_recovery,
+                iskra_x_account_request,
+            },
+            vault_store::VaultStore,
+        };
 
         let dir = tempfile::tempdir().unwrap();
         let create_store = |name| AccountStore::open(&dir.path().join(name), &KEY).unwrap();
@@ -1623,6 +1640,43 @@ mod tests {
             reader.restore_vault_file(&older, second, &[]),
             Err(VaultError::Checkpoint)
         ));
+
+        let recovery_store = CString::new(dir.path().join("recovery").to_str().unwrap()).unwrap();
+        let handle =
+            unsafe { iskra_x_account_open_recovery(recovery_store.as_ptr(), KEY.as_ptr()) };
+        assert_ne!(handle, 0);
+        let request = |command: Value| {
+            let body = serde_json::to_vec(&command).unwrap();
+            let output = unsafe { iskra_x_account_request(handle, body.as_ptr(), body.len()) };
+            assert!(!output.is_null());
+            let reply: Value =
+                unsafe { serde_json::from_slice(CStr::from_ptr(output).to_bytes()).unwrap() };
+            unsafe { iskra_x_account_free(output) };
+            reply
+        };
+        let preview = |checkpoint: Head| {
+            json!({"command":"preview_vault_file","path":path,"revision":checkpoint.revision,
+                   "hash":hex::encode(checkpoint.hash)})
+        };
+        assert_eq!(request(preview(second))["error"], "no_account");
+        assert_eq!(
+            request(
+                json!({"command":"open_recovery","file":STANDARD.encode(&kit.file),
+                           "password":std::str::from_utf8(PASSWORD).unwrap(),
+                           "recovery_key":kit.recovery_key.as_str()})
+            )["data"]["access"],
+            "archive_only"
+        );
+        assert_eq!(request(preview(first))["error"], "checkpoint");
+        assert_eq!(
+            request(preview(second))["data"],
+            json!({"total":1,"missing":0,"messages":[{"id":hex::encode([41;32]),
+                   "text":"<script>safe export</script>","truncated":false}]})
+        );
+        assert!(request(json!({"command":"list"}))["data"]["selected"].is_null());
+        assert!(request(json!({"command":"close_recovery"}))["error"].is_null());
+        assert_eq!(request(preview(second))["error"], "no_account");
+        iskra_x_account_close(handle);
 
         let mut other = create_store("other");
         let other_kit = create(&mut other, "Other", None);
