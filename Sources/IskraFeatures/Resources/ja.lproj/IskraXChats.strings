@@ -95,6 +95,11 @@
 "Relay acknowledgements" = "リレーの受領確認";
 "Messages received" = "受信したメッセージ";
 "Group invitations" = "グループへの招待";
+"Allow invitations from unverified devices" = "未確認のデバイスからの招待を許可";
+"Verify the inviter’s fingerprint before accepting an invitation." = "招待を承諾する前に、招待者のフィンガープリントを確認してください。";
+"Revoke invitation code" = "招待コードを取り消す";
+"Revoke this invitation code?" = "この招待コードを取り消しますか？";
+"Pending invitations for this code will be discarded on this device." = "このコードで受け取った保留中の招待がこのデバイスから削除されます。";
 "Invite a verified contact" = "確認済みの連絡先を招待";
 "Choose witness configuration" = "証人の設定を選択";
 "Witness configuration selected" = "証人の設定を選択しました";

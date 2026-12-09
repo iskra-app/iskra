@@ -95,6 +95,11 @@
 "Relay acknowledgements" = "Подтверждения реле";
 "Messages received" = "Получено сообщений";
 "Group invitations" = "Приглашения в группы";
+"Allow invitations from unverified devices" = "Разрешить приглашения от непроверенных устройств";
+"Verify the inviter’s fingerprint before accepting an invitation." = "Сверьте отпечаток отправителя перед принятием приглашения.";
+"Revoke invitation code" = "Отозвать код приглашения";
+"Revoke this invitation code?" = "Отозвать этот код приглашения?";
+"Pending invitations for this code will be discarded on this device." = "Ожидающие приглашения по этому коду будут удалены с этого устройства.";
 "Invite a verified contact" = "Пригласить проверенный контакт";
 "Choose witness configuration" = "Выбрать конфигурацию свидетеля";
 "Witness configuration selected" = "Конфигурация свидетеля выбрана";

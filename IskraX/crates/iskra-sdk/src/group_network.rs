@@ -606,6 +606,15 @@ pub(crate) fn receive_invites<C: Clock>(
     })).collect::<Vec<_>>()}))
 }
 
+pub(crate) fn revoke_invite<C: Clock>(
+    account: u64,
+    store: &mut Store<C>,
+    id: Digest,
+) -> std::result::Result<Value, WorkspaceError> {
+    let revoked = cancel_selected_group_invite(account, store, id)?;
+    Ok(json!({"revoked":revoked}))
+}
+
 pub(crate) fn accept_invite<C: Clock>(
     account: u64,
     store: &mut Store<C>,

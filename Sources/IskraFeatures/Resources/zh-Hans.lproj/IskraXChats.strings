@@ -95,6 +95,11 @@
 "Relay acknowledgements" = "中继确认";
 "Messages received" = "收到的消息";
 "Group invitations" = "群组邀请";
+"Allow invitations from unverified devices" = "允许来自未验证设备的邀请";
+"Verify the inviter’s fingerprint before accepting an invitation." = "接受邀请前，请验证邀请者的指纹。";
+"Revoke invitation code" = "撤销邀请码";
+"Revoke this invitation code?" = "撤销此邀请码？";
+"Pending invitations for this code will be discarded on this device." = "此设备上与该邀请码关联的待处理邀请将被删除。";
 "Invite a verified contact" = "邀请已核验的联系人";
 "Choose witness configuration" = "选择见证方配置";
 "Witness configuration selected" = "已选择见证方配置";

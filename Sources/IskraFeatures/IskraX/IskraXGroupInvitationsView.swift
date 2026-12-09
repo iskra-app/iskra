@@ -28,6 +28,8 @@ struct IskraXGroupInvitationsView: View {
     @State private var groupCard: Wire.ContactCard?
     @State private var trusted: [Wire.Contact] = []
     @State private var selectedDevices: Set<String> = []
+    @State private var allowStrangers: Bool?
+    @State private var revoking: Wire.PreparedInvite?
 
     init(account: IskraXAccountClient, describing: Wire.Room? = nil, drafts: IskraXGroupDrafts? = nil) {
         self.account = account
@@ -37,6 +39,7 @@ struct IskraXGroupInvitationsView: View {
 
     var body: some View {
         Form {
+            if describing == nil, let allowStrangers { policySection(allowStrangers) }
             if let groupCard {
                 offerSection(groupCard.descriptor, fingerprint: groupCard.fingerprint)
             } else if let prepared {
@@ -55,6 +58,7 @@ struct IskraXGroupInvitationsView: View {
                 .id(room.id)
         }
         .task { if !loaded { await restore() } }
+        .refreshable { await restore() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json, .data]) { result in
             if case let .success(url) = result { importWitness(url) }
         }
@@ -65,7 +69,28 @@ struct IskraXGroupInvitationsView: View {
         }
         .alert(String(app: Strings.Problem.title), isPresented: $failed) {
             Button(String(app: Strings.Problem.ok), role: .cancel) {}
-            if !loaded { Button(String(app: Strings.Room.tryAgain)) { Task { await restore() } } }
+            if !loaded || allowStrangers != nil { Button(String(app: Strings.Room.tryAgain)) { Task { await restore() } } }
+        }
+        .confirmationDialog(IskraXGroupStrings.text("Revoke this invitation code?"),
+                            isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
+                            titleVisibility: .visible, presenting: revoking) { invite in
+            Button(IskraXGroupStrings.text("Revoke invitation code"), role: .destructive) {
+                revoking = nil
+                Task { await revoke(invite.id) }
+            }
+            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        } message: { _ in
+            Text(IskraXGroupStrings.text("Pending invitations for this code will be discarded on this device."))
+        }
+    }
+
+    private func policySection(_ allowed: Bool) -> some View {
+        Section {
+            Toggle(IskraXGroupStrings.text("Allow invitations from unverified devices"), isOn: Binding(get: { allowed }, set: { allowed in
+                Task { await setPolicy(allowed) }
+            }))
+        } footer: {
+            Text(IskraXGroupStrings.text("Verify the inviter’s fingerprint before accepting an invitation."))
         }
     }
 
@@ -95,6 +120,9 @@ struct IskraXGroupInvitationsView: View {
             LabeledContent(IskraXGroupStrings.text("Contact fingerprint")) {
                 Text(fingerprint).monospaced().textSelection(.enabled)
             }
+            if describing == nil, allowStrangers != nil, let prepared {
+                Button(IskraXGroupStrings.text("Revoke invitation code"), role: .destructive) { revoking = prepared }
+            }
         } footer: {
             Text(IskraXGroupStrings.text(describing == nil
                                         ? "Share the descriptor with the inviter and compare the fingerprint through a separate trusted channel."
@@ -106,10 +134,7 @@ struct IskraXGroupInvitationsView: View {
         Section {
             Button(IskraXGroupStrings.text("Check for group invitations")) { Task { await check() } }
             ForEach(offers) { invitation in
-                Button {
-                    if selected?.id != invitation.id { name = ""; selectedDevices = [] }
-                    selected = invitation
-                } label: {
+                Button { select(invitation) } label: {
                     VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
                         Text(IskraXGroupStrings.text("Unverified invitation origin")).font(.subheadline)
                         Text(invitation.account).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
@@ -159,6 +184,32 @@ struct IskraXGroupInvitationsView: View {
         return candidates.count == 1 ? candidates.first : nil
     }
 
+    private func select(_ invitation: Wire.InviteHint?) {
+        if selected?.id != invitation?.id {
+            name = ""
+            selectedDevices = []
+        }
+        selected = invitation
+    }
+
+    private func replaceOffers(_ items: [Wire.InviteHint]) {
+        offers = allowStrangers == false ? items.filter { $0.device != nil && verifiedSender(for: $0) != nil } : items
+        if let selected, !offers.contains(selected) { select(nil) }
+    }
+
+    private func restoreDelivery(_ settings: Wire.Snapshot) throws {
+        if let invite = settings.invite {
+            guard !invite.descriptor.isEmpty, IskraXGroupDeliveryInput.fingerprint(invite.fingerprint) != nil else {
+                throw Wire.Failure.invalid
+            }
+        }
+        if prepared?.id != settings.invite?.id { replaceOffers([]) }
+        prepared = settings.invite
+        trusted = settings.contacts ?? []
+        selectedDevices.formIntersection(Set(trusted.map(\.id)))
+        replaceOffers(offers)
+    }
+
     private func importWitness(_ url: URL) {
         do {
             let bytes = try IskraXAccountsWire.read(url, maxSize: 64 * 1024)
@@ -172,10 +223,58 @@ struct IskraXGroupInvitationsView: View {
     private func restore() async {
         if describing != nil { loaded = true; return }
         await run {
+            loaded = false
             let snapshot = try await Wire.send(.init(command: "delivery_settings"), via: account)
-            prepared = snapshot.invite
-            trusted = snapshot.contacts ?? []
+            try restoreDelivery(snapshot)
+            let supported = try await Wire.send(.init(command: "list"), via: account)
+            if supported.capabilities?.contains("group_invitation_policy") == true {
+                let policy = try await Wire.send(.init(command: "invitation_policy"), via: account)
+                guard let allowed = policy.allowStrangers else { throw Wire.Failure.invalid }
+                allowStrangers = allowed
+                replaceOffers(offers)
+            } else {
+                allowStrangers = nil
+            }
             loaded = true
+        }
+    }
+
+    private func setPolicy(_ allowed: Bool) async {
+        guard loaded, let current = allowStrangers, current != allowed else { return }
+        await run {
+            do {
+                let policy = try await Wire.send(.init(command: "set_invitation_policy", allowed: allowed), via: account)
+                guard policy.allowStrangers == allowed else { throw Wire.Failure.invalid }
+                allowStrangers = allowed
+                replaceOffers(offers)
+            } catch {
+                allowStrangers = nil
+                replaceOffers([])
+                loaded = false
+                throw error
+            }
+        }
+    }
+
+    private func revoke(_ id: String) async {
+        guard loaded, allowStrangers != nil, prepared?.id == id else { return }
+        await run {
+            do {
+                let result = try await Wire.send(.init(command: "revoke_invite", id: id), via: account)
+                guard let revoked = result.revoked else { throw Wire.Failure.invalid }
+                if revoked {
+                    prepared = nil
+                    replaceOffers([])
+                }
+                let settings = try await Wire.send(.init(command: "delivery_settings"), via: account)
+                guard settings.invite?.id != id else { throw Wire.Failure.invalid }
+                try restoreDelivery(settings)
+            } catch {
+                prepared = nil
+                replaceOffers([])
+                loaded = false
+                throw error
+            }
         }
     }
 
@@ -202,23 +301,11 @@ struct IskraXGroupInvitationsView: View {
         guard let prepared else { return }
         await run {
             let settings = try await Wire.send(.init(command: "delivery_settings"), via: account)
-            trusted = settings.contacts ?? []
-            selectedDevices.formIntersection(Set(trusted.map(\.id)))
-            guard settings.invite?.id == prepared.id else {
-                self.prepared = settings.invite
-                offers = []
-                selected = nil
-                selectedDevices = []
-                return
-            }
+            try restoreDelivery(settings)
+            guard settings.invite?.id == prepared.id else { return }
             let snapshot = try await Wire.send(.init(command: "receive_invites", id: prepared.id), via: account)
             guard let items = snapshot.invites else { throw Wire.Failure.invalid }
-            offers = items
-            if let selected, !items.contains(selected) {
-                self.selected = nil
-                name = ""
-                selectedDevices = []
-            }
+            replaceOffers(items)
         }
     }
 

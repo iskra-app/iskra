@@ -108,6 +108,8 @@ enum IskraXGroupWire {
         let shared: Bool?
         let members: [Member]?
         let canRemove: Bool?
+        let allowStrangers: Bool?
+        let revoked: Bool?
         let organization: IskraXGroupOrganization.Settings?
     }
 
@@ -298,6 +300,7 @@ enum IskraXGroupWire {
         var enabled: Bool?
         var blocked: Bool?
         var operation: String?
+        var allowed: Bool?
     }
 
     static func send(_ request: Request, via client: IskraXAccountClient, includesAttachment: Bool = false) async throws -> Snapshot {

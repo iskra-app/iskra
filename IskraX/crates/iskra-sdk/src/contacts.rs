@@ -36,7 +36,7 @@ pub(crate) fn drop_schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn allowed(db: &Connection) -> Result<bool> {
+pub(crate) fn allowed(db: &Connection) -> Result<bool> {
     Ok(db.query_row(
         "SELECT allow_requests FROM native_contact_settings WHERE slot=1",
         [],
@@ -44,7 +44,7 @@ pub(super) fn allowed(db: &Connection) -> Result<bool> {
     )?)
 }
 
-pub(super) fn set_allowed(db: &Connection, allowed: bool) -> Result<()> {
+pub(crate) fn set_allowed(db: &Connection, allowed: bool) -> Result<()> {
     db.execute(
         "UPDATE native_contact_settings SET allow_requests=?1 WHERE slot=1",
         [allowed],
@@ -52,7 +52,7 @@ pub(super) fn set_allowed(db: &Connection, allowed: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn blocked(db: &Connection, peer: Digest) -> Result<bool> {
+pub(crate) fn blocked(db: &Connection, peer: Digest) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM native_blocked_contacts WHERE account=?1)",
         [&peer[..]],

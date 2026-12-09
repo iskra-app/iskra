@@ -5,6 +5,7 @@ use nostr::prelude::PublicKey;
 use zeroize::Zeroizing;
 
 use super::*;
+use crate::storage::contacts::{allowed, blocked, set_allowed};
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(
@@ -193,10 +194,20 @@ pub fn cancel_selected_group_invite<C: Clock>(
 ) -> std::result::Result<bool, WorkspaceError> {
     with_selected_native(account, |identity| {
         let workspace = Workspace::open(store.native_groups(), identity, false)?;
-        Ok(workspace.groups.db.execute(
+        let tx = workspace
+            .groups
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let canceled = tx.execute(
             "DELETE FROM native_group_pending_invite WHERE id=?1",
             [&id[..]],
-        )? == 1)
+        )? == 1;
+        tx.execute(
+            "DELETE FROM native_group_public_invite WHERE handle=?1",
+            [&id[..]],
+        )?;
+        tx.commit()?;
+        Ok(canceled)
     })?
     .map_err(WorkspaceError::Group)
 }
@@ -226,6 +237,29 @@ fn read_pending_mail(
         return Err(SdkError::Policy);
     }
     Ok(welcome)
+}
+
+fn sender_allowed(db: &Connection, sender: MemberIdentity) -> Result<bool> {
+    if blocked(db, sender.account)? {
+        return Ok(false);
+    }
+    if allowed(db)? {
+        return Ok(true);
+    }
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM native_group_contact_cards WHERE account=?1 AND device=?2)",
+        params![&sender.account[..], &sender.device[..]],
+        |row| row.get(0),
+    )?)
+}
+
+impl Workspace<'_, '_> {
+    pub(crate) fn invitation_policy(&self, updated: Option<bool>) -> Result<bool> {
+        if let Some(updated) = updated {
+            set_allowed(self.groups.db, updated)?;
+        }
+        allowed(self.groups.db)
+    }
 }
 
 pub fn receive_selected_group_invites<C: Clock>(
@@ -267,7 +301,8 @@ pub fn receive_selected_group_invites<C: Clock>(
             }
             let ciphertext = digest(event.content.as_bytes());
             if !stored.contains(&ciphertext)
-                && read_pending_mail(&workspace, &pending, &event, at.unix).is_ok()
+                && let Ok(welcome) = read_pending_mail(&workspace, &pending, &event, at.unix)
+                && sender_allowed(db, welcome.sender)?
             {
                 db.execute(
                     "INSERT OR IGNORE INTO native_group_pending_welcome(invite,event_id,event)
@@ -297,12 +332,14 @@ fn pending_invites(
     visit_stored_welcomes(workspace.groups.db, id, |event| {
         if seen.insert(digest(event.content.as_bytes())) {
             let welcome = read_pending_mail(workspace, pending, &event, unix)?;
-            invitations.push(UnverifiedGroupInvite {
-                id: EventId(event.id.to_bytes()),
-                anchor: welcome.anchor,
-                sender: welcome.sender,
-                epoch: welcome.epoch,
-            });
+            if sender_allowed(workspace.groups.db, welcome.sender)? {
+                invitations.push(UnverifiedGroupInvite {
+                    id: EventId(event.id.to_bytes()),
+                    anchor: welcome.anchor,
+                    sender: welcome.sender,
+                    epoch: welcome.epoch,
+                });
+            }
         }
         Ok(())
     })?;
@@ -369,6 +406,9 @@ pub fn accept_selected_group_invite<C: Clock>(
             return Err(SdkError::Storage);
         }
         let welcome = read_pending_mail(&workspace, &pending, &event, at.unix)?;
+        if !sender_allowed(workspace.groups.db, welcome.sender)? {
+            return Err(SdkError::Policy);
+        }
         let local = workspace.authority(&pending.delivery.package)?;
         roster.push(local.trusted());
         let invitation = Invitation {

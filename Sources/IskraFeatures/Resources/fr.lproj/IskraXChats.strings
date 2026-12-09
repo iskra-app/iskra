@@ -95,6 +95,11 @@
 "Relay acknowledgements" = "Accusés de réception du relais";
 "Messages received" = "Messages reçus";
 "Group invitations" = "Invitations à des groupes";
+"Allow invitations from unverified devices" = "Autoriser les invitations d’appareils non vérifiés";
+"Verify the inviter’s fingerprint before accepting an invitation." = "Vérifiez l’empreinte de la personne qui vous invite avant d’accepter.";
+"Revoke invitation code" = "Révoquer le code d’invitation";
+"Revoke this invitation code?" = "Révoquer ce code d’invitation ?";
+"Pending invitations for this code will be discarded on this device." = "Les invitations en attente associées à ce code seront supprimées de cet appareil.";
 "Invite a verified contact" = "Inviter un contact vérifié";
 "Choose witness configuration" = "Choisir une configuration de témoin";
 "Witness configuration selected" = "Configuration de témoin sélectionnée";

@@ -115,6 +115,13 @@ enum Request {
     ReceiveInvites {
         id: String,
     },
+    InvitationPolicy,
+    SetInvitationPolicy {
+        allowed: bool,
+    },
+    RevokeInvite {
+        id: String,
+    },
     AcceptInvite {
         id: String,
         event_id: String,
@@ -318,6 +325,11 @@ impl Session {
                 return network::receive_invites(self.account, &mut self.groups, invite, closed)
                     .map_err(Into::into);
             }
+            Request::RevokeInvite { id: invite } => {
+                let invite = id(&invite).map_err(Error::Storage)?;
+                return network::revoke_invite(self.account, &mut self.groups, invite)
+                    .map_err(Into::into);
+            }
             Request::AcceptInvite {
                 id: invite,
                 event_id,
@@ -404,7 +416,7 @@ impl Session {
             let mut workspace = Workspace::open(self.groups.native_groups(), identity, false)?;
             let response = match command {
                 Request::List => {
-                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct", "native_attachments"], "rooms":workspace.rooms()?})
+                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct", "native_attachments", "group_invitation_policy"], "rooms":workspace.rooms()?})
                 }
                 Request::Create { name } => {
                     let room = workspace.create(&name)?;
@@ -448,6 +460,12 @@ impl Session {
                 Request::SetRoute { route, slot } => workspace.set_route(slot.unwrap_or(1), route)?,
                 Request::RemoveRoute { slot } => workspace.remove_route(slot.unwrap_or(1))?,
                 Request::PreviewContact { descriptor } => workspace.preview_contact(&descriptor)?,
+                Request::InvitationPolicy => {
+                    json!({"allow_strangers": workspace.invitation_policy(None)?})
+                }
+                Request::SetInvitationPolicy { allowed } => {
+                    json!({"allow_strangers": workspace.invitation_policy(Some(allowed))?})
+                }
                 Request::SettingsSyncStatus => workspace.settings_status()?,
                 Request::EnableSettingsSync { room } => workspace.enable_settings(ConversationId(id(&room)?))?,
                 Request::GetDraft { room } => workspace.draft(ConversationId(id(&room)?))?,
@@ -461,6 +479,7 @@ impl Session {
                 | Request::DescribeGroup { .. } | Request::ReceiveInvites { .. }
                 | Request::AcceptInvite { .. } | Request::InviteContact { .. } | Request::SyncSettings
                 | Request::RekeyGroup { .. } | Request::RemoveGroupMember { .. } | Request::SendAttachment { .. }
+                | Request::RevokeInvite { .. }
                 => unreachable!("routed above"),
             };
             Ok(response)
@@ -904,7 +923,7 @@ mod tests {
         };
         let owner_workspace = make_workspace(owner, "Owner", 92);
         let guest_workspace = make_workspace(guest, "Guest", 93);
-        let (relay, relay_task) = relay_with_history(18 + usize::from(direct));
+        let (relay, relay_task) = relay_with_history(18 + 2 * usize::from(direct));
         let (witnesses, witness_task) = witness_api(directory.path(), &[owner, guest], 8);
         for workspace in [owner_workspace, guest_workspace] {
             assert!(
@@ -983,7 +1002,20 @@ mod tests {
             json!({"command":"describe_group","room":room,"witness":witnesses[0]}),
         );
         assert!(advertised["error"].is_null(), "{advertised}");
-        trust(guest_workspace, &advertised["data"]["contact_card"]);
+        let invite_policy = |workspace, allowed| {
+            group(
+                workspace,
+                json!({"command":"set_invitation_policy","allowed":allowed}),
+            )
+        };
+        if direct {
+            assert_eq!(
+                invite_policy(guest_workspace, false)["data"]["allow_strangers"],
+                false
+            );
+        } else {
+            trust(guest_workspace, &advertised["data"]["contact_card"]);
+        }
         let sent = group(
             owner_workspace,
             json!({"command":"invite_contact","room":room,"account":guest_root}),
@@ -991,6 +1023,21 @@ mod tests {
         assert_eq!(sent["data"]["sync"]["published"], 1, "{sent}");
         iskra_x_group_workspace_close(guest_workspace);
         let guest_workspace = make_workspace(guest, "Guest", 93);
+        if direct {
+            assert_eq!(
+                group(guest_workspace, json!({"command":"invitation_policy"}))["data"]["allow_strangers"],
+                false
+            );
+            let suppressed = group(
+                guest_workspace,
+                json!({"command":"receive_invites","id":id}),
+            );
+            assert_eq!(suppressed["data"]["invites"], json!([]), "{suppressed}");
+            assert_eq!(
+                invite_policy(guest_workspace, true)["data"]["allow_strangers"],
+                true
+            );
+        }
         let incoming = group(
             guest_workspace,
             json!({"command":"receive_invites","id":id}),
@@ -999,6 +1046,18 @@ mod tests {
         assert_eq!(row["account"], owner_root, "{incoming}");
         assert_eq!(row["room"], room);
         let event = row["id"].as_str().unwrap();
+        if direct {
+            assert_eq!(
+                invite_policy(guest_workspace, false)["data"]["allow_strangers"],
+                false
+            );
+            let rejected = group(
+                guest_workspace,
+                json!({"command":"accept_invite","id":id,"event_id":event,"name":"Unverified caller"}),
+            );
+            assert_eq!(rejected["error"], "invalid_request", "{rejected}");
+            trust(guest_workspace, &advertised["data"]["contact_card"]);
+        }
         assert_eq!(
             group(guest_workspace, json!({"command":"list"}))["data"]["rooms"],
             json!([])
@@ -1074,6 +1133,28 @@ mod tests {
             assert!(read(152)["error"].is_null());
         } else {
             assert_eq!(receipts(guest_workspace, true)["error"], "policy");
+            let prepared_again = group(
+                guest_workspace,
+                json!({"command":"prepare_invite","witness":witnesses[1]}),
+            );
+            let next_id = prepared_again["data"]["invite"]["id"].as_str().unwrap();
+            let revoke = json!({"command":"revoke_invite","id":next_id});
+            assert_eq!(
+                group(guest_workspace, revoke.clone())["data"]["revoked"],
+                true
+            );
+            assert_eq!(group(guest_workspace, revoke)["data"]["revoked"], false);
+            assert!(
+                group(guest_workspace, json!({"command":"delivery_settings"}))["data"]["invite"]
+                    .is_null()
+            );
+            assert_eq!(
+                group(
+                    guest_workspace,
+                    json!({"command":"receive_invites","id":next_id})
+                )["error"],
+                "policy"
+            );
         }
         let non_author = group(
             guest_workspace,
@@ -1615,7 +1696,8 @@ mod tests {
                 "group_membership_controls",
                 "group_organization",
                 "native_direct",
-                "native_attachments"
+                "native_attachments",
+                "group_invitation_policy"
             ])
         );
         assert_eq!(initial["data"]["rooms"], json!([]));

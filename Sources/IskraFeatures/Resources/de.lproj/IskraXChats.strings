@@ -95,6 +95,11 @@
 "Relay acknowledgements" = "Relay-Bestätigungen";
 "Messages received" = "Empfangene Nachrichten";
 "Group invitations" = "Gruppeneinladungen";
+"Allow invitations from unverified devices" = "Einladungen von nicht verifizierten Geräten zulassen";
+"Verify the inviter’s fingerprint before accepting an invitation." = "Prüfe den Fingerabdruck der einladenden Person, bevor du die Einladung annimmst.";
+"Revoke invitation code" = "Einladungscode widerrufen";
+"Revoke this invitation code?" = "Diesen Einladungscode widerrufen?";
+"Pending invitations for this code will be discarded on this device." = "Ausstehende Einladungen für diesen Code werden auf diesem Gerät verworfen.";
 "Invite a verified contact" = "Geprüften Kontakt einladen";
 "Choose witness configuration" = "Zeugenkonfiguration auswählen";
 "Witness configuration selected" = "Zeugenkonfiguration ausgewählt";

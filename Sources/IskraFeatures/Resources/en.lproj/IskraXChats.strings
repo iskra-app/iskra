@@ -95,6 +95,11 @@
 "Relay acknowledgements" = "Relay acknowledgements";
 "Messages received" = "Messages received";
 "Group invitations" = "Group invitations";
+"Allow invitations from unverified devices" = "Allow invitations from unverified devices";
+"Verify the inviter’s fingerprint before accepting an invitation." = "Verify the inviter’s fingerprint before accepting an invitation.";
+"Revoke invitation code" = "Revoke invitation code";
+"Revoke this invitation code?" = "Revoke this invitation code?";
+"Pending invitations for this code will be discarded on this device." = "Pending invitations for this code will be discarded on this device.";
 "Invite a verified contact" = "Invite a verified contact";
 "Choose witness configuration" = "Choose witness configuration";
 "Witness configuration selected" = "Witness configuration selected";
