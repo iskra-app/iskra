@@ -72,6 +72,9 @@ enum Request {
     Timeline {
         room: String,
     },
+    Search {
+        query: String,
+    },
     Send {
         room: String,
         nonce: String,
@@ -420,7 +423,7 @@ impl Session {
             let mut workspace = Workspace::open(self.groups.native_groups(), identity, false)?;
             let response = match command {
                 Request::List => {
-                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct", "native_attachments", "group_invitation_policy"], "rooms":workspace.rooms()?})
+                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct", "native_attachments", "group_invitation_policy", "group_search"], "rooms":workspace.rooms()?})
                 }
                 Request::Create { name } => {
                     let room = workspace.create(&name)?;
@@ -449,6 +452,7 @@ impl Session {
                 Request::Timeline { room } => {
                     json!({"messages": workspace.timeline(ConversationId(id(&room)?))?})
                 }
+                Request::Search { query } => json!({"hits":workspace.search(&query)?}),
                 Request::Send {
                     room,
                     nonce,
@@ -1104,6 +1108,15 @@ mod tests {
         assert_eq!(received["data"]["sync"]["received"], 1, "{received}");
         assert_eq!(received["data"]["messages"][0]["text"], text);
         let text_id = received["data"]["messages"][0]["id"].as_str().unwrap();
+        let search = |workspace, term| group(workspace, json!({"command":"search","query":term}));
+        assert_eq!(
+            search(guest_workspace, "delivered verified")["data"]["hits"],
+            json!([{"room":room,"message":text_id,"text":text}])
+        );
+        assert_eq!(
+            search(guest_workspace, "\" OR *")["data"]["hits"],
+            json!([])
+        );
         let read = |token| {
             group(
                 guest_workspace,
@@ -1200,6 +1213,14 @@ mod tests {
             "nonce":hex::encode([97;32]),"event_id":text_id,"change":{"kind":"edit","text":"Edited before removal"}}),
         );
         assert_eq!(edit["data"]["messages"][0]["edited"], true, "{edit}");
+        assert_eq!(
+            search(owner_workspace, "delivered")["data"]["hits"],
+            json!([])
+        );
+        assert_eq!(
+            search(owner_workspace, "edited")["data"]["hits"],
+            json!([{"room":room,"message":text_id,"text":"Edited before removal"}])
+        );
         let delete = group(
             owner_workspace,
             json!({"command":"change_message","room":room,
@@ -1215,6 +1236,11 @@ mod tests {
             "{guest_view}"
         );
         assert!(guest_view["data"]["messages"][0]["text"].is_null());
+        assert_eq!(
+            search(guest_workspace, "delivered")["data"]["hits"],
+            json!([])
+        );
+        assert_eq!(search(guest_workspace, "edited")["data"]["hits"], json!([]));
         if direct {
             let blocked = group(
                 guest_workspace,
@@ -1705,7 +1731,8 @@ mod tests {
                 "group_organization",
                 "native_direct",
                 "native_attachments",
-                "group_invitation_policy"
+                "group_invitation_policy",
+                "group_search"
             ])
         );
         assert_eq!(initial["data"]["rooms"], json!([]));

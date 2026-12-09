@@ -356,6 +356,10 @@ impl<'db, 'account> Workspace<'db, 'account> {
             .collect())
     }
 
+    pub(crate) fn search(&self, query: &str) -> Result<Vec<crate::fts::NativeSearchHit>> {
+        self.groups.search_workspace(query)
+    }
+
     pub(crate) fn visible_attachment(
         &self,
         room: ConversationId,

@@ -28,6 +28,7 @@ pub mod attachment_store;
 mod attachment_transfer;
 pub mod blossom;
 pub mod channel_store;
+mod fts;
 pub mod names_store;
 pub mod vault_store;
 pub mod witness_store;

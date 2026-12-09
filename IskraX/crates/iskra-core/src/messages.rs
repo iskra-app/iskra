@@ -581,6 +581,14 @@ impl Projection {
         self.apply(sender, operation).map(|(applied, _)| applied)
     }
 
+    pub fn ingest_operation_with_text_change(
+        &mut self,
+        sender: VerifiedSender,
+        operation: MessageOperation,
+    ) -> Result<(Applied, Option<MessageRef>), ProjectionError> {
+        self.apply(sender, operation)
+    }
+
     fn apply(
         &mut self,
         sender: VerifiedSender,

@@ -95,6 +95,7 @@
 "Relay acknowledgements" = "Relay acknowledgements";
 "Messages received" = "Messages received";
 "Group invitations" = "Group invitations";
+"Invitations" = "Invitations";
 "Allow invitations from unverified devices" = "Allow invitations from unverified devices";
 "Verify the inviter’s fingerprint before accepting an invitation." = "Verify the inviter’s fingerprint before accepting an invitation.";
 "Revoke invitation code" = "Revoke invitation code";
@@ -145,3 +146,5 @@
 "Contact blocked" = "Contact blocked";
 "Contact blocked. Sending and synchronization are paused." = "Contact blocked. Sending and synchronization are paused.";
 "Sending and synchronization will pause for this chat." = "Sending and synchronization will pause for this chat.";
+"Search messages" = "Search messages";
+"Could not search this device" = "Could not search this device";

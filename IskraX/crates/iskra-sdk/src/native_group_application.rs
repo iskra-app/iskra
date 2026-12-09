@@ -359,14 +359,20 @@ impl GroupStore<'_> {
         if bytes.len() > MAX_CARRIER_BYTES {
             return Err(SdkError::InvalidRequest);
         }
-        if operation.creates_message() {
-            projection
-                .queue_outgoing(operation.clone(), relay)
-                .map_err(project_error)?;
+        let changed = if operation.creates_message() {
+            Some(
+                projection
+                    .queue_outgoing(operation.clone(), relay)
+                    .map_err(project_error)?,
+            )
         } else {
             projection
-                .ingest(VerifiedSender::from_mls_member(room, local), &payload)
-                .map_err(project_error)?;
+                .ingest_with_text_change(VerifiedSender::from_mls_member(room, local), &payload)
+                .map_err(project_error)?
+                .1
+        };
+        if let Some(target) = changed {
+            super::search::reindex(&tx, room, target, &projection)?;
         }
         AttachmentChanges::from(operation)?.persist(
             &tx,
@@ -467,9 +473,12 @@ impl GroupStore<'_> {
         let (_, mut projection) = load_projection(&tx, room)?;
         let operation = MessageOperation::decode(bytes).map_err(project_error)?;
         let attachments = AttachmentChanges::from(&operation)?;
-        let applied = projection
-            .ingest_operation(sender, operation)
+        let (applied, changed) = projection
+            .ingest_operation_with_text_change(sender, operation)
             .map_err(project_error)?;
+        if let Some(target) = changed {
+            super::search::reindex(&tx, room, target, &projection)?;
+        }
         if let Applied::New(event) = applied {
             attachments.persist(
                 &tx,

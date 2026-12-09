@@ -95,6 +95,7 @@
 "Relay acknowledgements" = "Confirmaciones del relé";
 "Messages received" = "Mensajes recibidos";
 "Group invitations" = "Invitaciones a grupos";
+"Invitations" = "Invitaciones";
 "Allow invitations from unverified devices" = "Permitir invitaciones de dispositivos sin verificar";
 "Verify the inviter’s fingerprint before accepting an invitation." = "Verifica la huella de quien te invita antes de aceptar la invitación.";
 "Revoke invitation code" = "Revocar código de invitación";
@@ -145,3 +146,5 @@
 "Contact blocked" = "Contacto bloqueado";
 "Contact blocked. Sending and synchronization are paused." = "Contacto bloqueado. El envío y la sincronización están en pausa.";
 "Sending and synchronization will pause for this chat." = "El envío y la sincronización de este chat quedarán en pausa.";
+"Search messages" = "Buscar mensajes";
+"Could not search this device" = "No se pudo buscar en este dispositivo";

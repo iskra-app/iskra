@@ -95,6 +95,7 @@
 "Relay acknowledgements" = "Подтверждения реле";
 "Messages received" = "Получено сообщений";
 "Group invitations" = "Приглашения в группы";
+"Invitations" = "Приглашения";
 "Allow invitations from unverified devices" = "Разрешить приглашения от непроверенных устройств";
 "Verify the inviter’s fingerprint before accepting an invitation." = "Сверьте отпечаток отправителя перед принятием приглашения.";
 "Revoke invitation code" = "Отозвать код приглашения";
@@ -145,3 +146,5 @@
 "Contact blocked" = "Контакт заблокирован";
 "Contact blocked. Sending and synchronization are paused." = "Контакт заблокирован. Отправка и синхронизация приостановлены.";
 "Sending and synchronization will pause for this chat." = "Отправка и синхронизация в этом чате приостановятся.";
+"Search messages" = "Поиск по сообщениям";
+"Could not search this device" = "Не удалось найти сообщения на этом устройстве";

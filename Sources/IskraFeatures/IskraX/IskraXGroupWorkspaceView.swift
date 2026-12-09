@@ -111,7 +111,15 @@ enum IskraXGroupWire {
         let canRemove: Bool?
         let allowStrangers: Bool?
         let revoked: Bool?
+        let hits: [SearchHit]?
         let organization: IskraXGroupOrganization.Settings?
+    }
+
+    struct SearchHit: Decodable, Identifiable {
+        let room: String
+        let message: String
+        let text: String
+        var id: String { "\(room):\(message)" }
     }
 
     struct Route: Decodable, Equatable {
@@ -302,6 +310,7 @@ enum IskraXGroupWire {
         var blocked: Bool?
         var operation: String?
         var allowed: Bool?
+        var query: String?
     }
 
     static func send(_ request: Request, via client: IskraXAccountClient, includesAttachment: Bool = false) async throws -> Snapshot {
@@ -431,6 +440,7 @@ struct IskraXGroupWorkspaceView: View {
     @State private var failed = false
     @State private var showingCreate = false
     @State private var showingDeliverySettings = false
+    @State private var showingSearch = false
     @State private var capabilities: Set<String> = []
     @State private var name = ""
     @State private var closing: Task<Void, Never>?
@@ -463,6 +473,15 @@ struct IskraXGroupWorkspaceView: View {
             .id(room.id)
         }
         .toolbar {
+            if capabilities.contains("group_search") {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showingSearch = true } label: {
+                        Image(systemName: "magnifyingglass")
+                            .accessibilityLabel(IskraXGroupStrings.text("Search messages"))
+                    }
+                    .disabled(!opened || busy)
+                }
+            }
             if capabilities.contains("group_organization") {
                 ToolbarItem(placement: .primaryAction) { organizationMenu }
             }
@@ -498,6 +517,15 @@ struct IskraXGroupWorkspaceView: View {
         }
         .pageSheet(item: $organizationPage, onDismiss: { Task { await refreshOrganization() } }) { page in
             IskraXGroupOrganizationView(page: page, organization: organization, rooms: rooms, openFavorite: openFavorite)
+        }
+        .pageSheet(isPresented: $showingSearch) {
+            IskraXGroupSearch(account: account, rooms: rooms) { room, event in
+                showingSearch = false
+                archived = organization.settings?.archivedRooms.contains(room.id) == true
+                folder = nil
+                favoriteFocus = event
+                selected = room
+            }
         }
         .pageSheet(item: $directSetup, onDismiss: finishDirectSetup) { setup in
             NavigationStack {
@@ -748,6 +776,86 @@ struct IskraXGroupWorkspaceView: View {
     }
 }
 
+private struct IskraXGroupSearch: View {
+    typealias Wire = IskraXGroupWire
+
+    let account: IskraXAccountClient
+    let rooms: [Wire.Room]
+    let open: (Wire.Room, String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var results: [Wire.SearchHit] = []
+    @State private var failed = false
+    @State private var opening = false
+
+    var body: some View {
+        NavigationStack {
+            List(results) { hit in
+                if let room = rooms.first(where: { $0.id == hit.room && !$0.needsDirectInvitation }) {
+                    Button { Task { await validate(hit, in: room) } } label: {
+                        VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+                            Text(room.name).font(.caption).foregroundStyle(.secondary)
+                            Text(hit.text).lineLimit(3)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(opening)
+                }
+            }
+            .overlay {
+                if failed {
+                    Text(IskraXGroupStrings.text("Could not search this device"))
+                        .foregroundStyle(.secondary)
+                        .padding()
+                } else if results.isEmpty, !query.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                }
+            }
+            .navigationTitle(IskraXGroupStrings.text("Search messages"))
+            .searchable(text: $query, prompt: Text(IskraXGroupStrings.text("Search messages")))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(String(app: Strings.Folders.cancel)) { dismiss() }
+                }
+            }
+        }
+        .task(id: query) { await lookup(query) }
+    }
+
+    private func lookup(_ value: String) async {
+        results = []
+        failed = false
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(220))
+            let snapshot = try await Wire.send(.init(command: "search", query: value), via: account)
+            try Task.checkCancellation()
+            guard query == value, let hits = snapshot.hits else { return }
+            results = hits
+        } catch is CancellationError {
+        } catch {
+            if query == value { failed = true }
+        }
+    }
+
+    private func validate(_ hit: Wire.SearchHit, in room: Wire.Room) async {
+        guard !opening else { return }
+        opening = true
+        defer { opening = false }
+        do {
+            let current = try await Wire.send(.init(command: "timeline", room: room.id), via: account)
+            if current.messages?.contains(where: { $0.id == hit.message && $0.hasContent }) == true {
+                open(room, hit.message)
+            } else {
+                await lookup(query)
+            }
+        } catch {
+            if !Task.isCancelled { failed = true }
+        }
+    }
+}
+
 struct IskraXGroupConversation: View {
     typealias Wire = IskraXGroupWire
     let account: IskraXAccountClient
@@ -852,7 +960,7 @@ struct IskraXGroupConversation: View {
             }
             .defaultScrollAnchor(.bottom)
             .onChange(of: lines.map(\.id), initial: true) { _, _ in
-                guard !focusedFavorite, let focus, let line = byID[focus], line.text != nil, !line.deleted else { return }
+                guard !focusedFavorite, let focus, let line = byID[focus], line.hasContent else { return }
                 focusedFavorite = true
                 withAnimation(.smooth) { scroll.scrollTo(line.id, anchor: .center) }
             }

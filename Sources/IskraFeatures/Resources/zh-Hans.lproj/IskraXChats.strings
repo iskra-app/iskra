@@ -95,6 +95,7 @@
 "Relay acknowledgements" = "中继确认";
 "Messages received" = "收到的消息";
 "Group invitations" = "群组邀请";
+"Invitations" = "邀请";
 "Allow invitations from unverified devices" = "允许来自未验证设备的邀请";
 "Verify the inviter’s fingerprint before accepting an invitation." = "接受邀请前，请验证邀请者的指纹。";
 "Revoke invitation code" = "撤销邀请码";
@@ -145,3 +146,5 @@
 "Contact blocked" = "联系人已屏蔽";
 "Contact blocked. Sending and synchronization are paused." = "联系人已屏蔽，发送和同步已暂停。";
 "Sending and synchronization will pause for this chat." = "此聊天的发送和同步将暂停。";
+"Search messages" = "搜索消息";
+"Could not search this device" = "无法在此设备上搜索";

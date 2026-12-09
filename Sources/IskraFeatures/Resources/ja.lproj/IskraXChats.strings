@@ -95,6 +95,7 @@
 "Relay acknowledgements" = "リレーの受領確認";
 "Messages received" = "受信したメッセージ";
 "Group invitations" = "グループへの招待";
+"Invitations" = "招待";
 "Allow invitations from unverified devices" = "未確認のデバイスからの招待を許可";
 "Verify the inviter’s fingerprint before accepting an invitation." = "招待を承諾する前に、招待者のフィンガープリントを確認してください。";
 "Revoke invitation code" = "招待コードを取り消す";
@@ -145,3 +146,5 @@
 "Contact blocked" = "連絡先をブロック済み";
 "Contact blocked. Sending and synchronization are paused." = "連絡先をブロック済みです。送信と同期は一時停止しています。";
 "Sending and synchronization will pause for this chat." = "このチャットの送信と同期が一時停止します。";
+"Search messages" = "メッセージを検索";
+"Could not search this device" = "このデバイスで検索できませんでした";

@@ -22,6 +22,9 @@ use tempfile::tempdir;
 pub mod store;
 use store::{ControlOutcome, GroupStatus, GroupStore, QueuedApplication};
 
+#[path = "../src/fts.rs"]
+mod fts;
+
 #[allow(dead_code)]
 #[path = "../src/contacts.rs"]
 mod contacts;
@@ -117,6 +120,7 @@ fn install(db: &mut Connection) {
     store::migrate(&migration).unwrap();
     store::migrate_direct(&migration).unwrap();
     store::migrate_retry(&migration).unwrap();
+    store::migrate_search(&migration).unwrap();
     store::organization_sync_store::migrate(&migration).unwrap();
     store::migrate_forks(&migration).unwrap();
     store::migrate_regular_group_carriers(&migration).unwrap();
@@ -138,6 +142,7 @@ fn direct_scope_rejects_a_third_account_and_restores_its_privacy_policy() {
     let group = NativeGroup::create_direct(prepared, alice.leaf(), bob_account).unwrap();
     let room = group.anchor().room;
     let mut groups = GroupStore::new(&mut db);
+    assert!(groups.search_workspace("  ").unwrap().is_empty());
     groups.install(&group).unwrap();
     assert!(matches!(
         groups.stage(room, alice.leaf(), &alice.device, carol.add()),

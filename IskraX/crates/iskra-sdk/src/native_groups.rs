@@ -32,6 +32,9 @@ pub(crate) use direct::{DirectContact, migrate_direct};
 #[path = "native_group_retry.rs"]
 mod retry;
 pub(crate) use retry::{Schedule, migrate_retry};
+#[path = "native_group_search.rs"]
+mod search;
+pub(crate) use search::migrate_search;
 #[path = "native_group_forks.rs"]
 mod fork;
 #[cfg(test)]

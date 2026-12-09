@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::{Envelope, RelayFailure, Transport};
 
-const VERSION: u32 = 15;
+const VERSION: u32 = 16;
 const MAX_TEXT: usize = 16_384;
 const MAX_ATTEMPTS: u32 = 5;
 
@@ -113,7 +113,7 @@ impl<C: Clock> Store<C> {
         let version =
             migration.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
         match version {
-            VERSION | 12..=14 => {}
+            VERSION | 12..=15 => {}
             0..=11 => {
                 if version == 0 {
                     migration.execute_batch(include_str!("schema.sql"))?;
@@ -166,8 +166,11 @@ impl<C: Clock> Store<C> {
         if version < 14 {
             native_groups::migrate_attachments(&migration)?;
         }
-        if version < VERSION {
+        if version < 15 {
             native_groups::migrate_retry(&migration)?;
+        }
+        if version < VERSION {
+            native_groups::migrate_search(&migration)?;
             migration.pragma_update(None, "user_version", VERSION)?;
         }
         migration.commit()?;
@@ -558,7 +561,8 @@ pub(crate) fn remove_organization_and_group_tables_for_migration(
     native_groups::organization_sync_store::drop_schema(db)?;
     native_groups::drop_forks_for_migration_test(db)?;
     crate::group_workspace::drop_workspace_for_migration_test(db)?;
-    db.execute_batch("DROP TABLE native_group_retries; DROP TABLE native_group_attachments; DROP TABLE native_direct_receipts; DROP TABLE native_direct_workspace;
+    db.execute_batch("DROP TABLE native_group_search; DROP TABLE native_group_search_rows; DROP TABLE native_group_retries;
+        DROP TABLE native_group_attachments; DROP TABLE native_direct_receipts; DROP TABLE native_direct_workspace;
         DROP TABLE native_contact_pins; DROP TABLE native_mail_outbox; DROP TABLE native_group_app_outbox;
         DROP TABLE native_group_app_seen; DROP TABLE native_group_projection;
         DROP TABLE native_group_outbox; DROP TABLE native_group_applied; DROP TABLE native_group_states;")?;

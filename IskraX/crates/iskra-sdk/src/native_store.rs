@@ -147,12 +147,7 @@ pub struct NativeReaction {
     pub selected: bool,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
-pub struct NativeSearchHit {
-    pub room: String,
-    pub message: String,
-    pub text: String,
-}
+pub use crate::fts::NativeSearchHit;
 
 #[derive(Serialize)]
 pub struct NativeContactState {
@@ -842,25 +837,9 @@ impl<C: Clock> Store<C> {
 
     /// Full-text history search through the encrypted local database alone.
     pub fn search_native(&self, query: &str) -> Result<Vec<NativeSearchHit>> {
-        if query.len() > 512 || query.contains('\0') {
-            return Err(SdkError::InvalidRequest);
-        }
-        let words: Vec<_> = query
-            .split_whitespace()
-            .filter(|word| word.chars().any(char::is_alphanumeric))
-            .collect();
-        if words.is_empty() {
+        let Some(expression) = crate::fts::expression(query)? else {
             return Ok(Vec::new());
-        }
-        if words.len() > 16 {
-            return Err(SdkError::InvalidRequest);
-        }
-        // Quote all terms so user text is never interpreted as an FTS operator.
-        let expression = words
-            .iter()
-            .map(|term| format!("\"{}\"*", term.replace('"', "\"\"")))
-            .collect::<Vec<_>>()
-            .join(" AND ");
+        };
         let mut statement = self.db.prepare(
             "SELECT native_search_rows.room,native_search_rows.message,native_search.body
              FROM native_search JOIN native_search_rows ON native_search_rows.id=native_search.rowid
