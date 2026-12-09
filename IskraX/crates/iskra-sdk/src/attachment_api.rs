@@ -178,9 +178,14 @@ struct Workspace {
 struct Session {
     account: u64,
     member: MemberIdentity,
-    group: Option<u64>,
+    group: Option<BoundGroup>,
     closed: AtomicBool,
     workspace: Mutex<Workspace>,
+}
+
+struct BoundGroup {
+    handle: u64,
+    workspace: VaultWorkspace,
 }
 
 type SessionMap = BTreeMap<u64, Arc<Session>>;
@@ -208,8 +213,20 @@ fn current(account: u64) -> Result<MemberIdentity> {
 }
 
 impl Session {
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+            || self
+                .group
+                .as_ref()
+                .is_some_and(|group| group.workspace.closed())
+    }
+
+    fn group_handle(&self) -> Option<u64> {
+        self.group.as_ref().map(|group| group.handle)
+    }
+
     fn check(&self) -> Result<()> {
-        if self.closed.load(Ordering::Acquire) {
+        if self.is_closed() {
             return Err(SdkError::Cancelled);
         }
         if current(self.account)? != self.member {
@@ -229,10 +246,11 @@ impl Session {
         require_group: bool,
         operation: impl FnOnce(Option<PrivateProxy>, &dyn Fn() -> bool) -> Result<R>,
     ) -> Result<R> {
-        if matches!((self.group, requested), (Some(bound), Some(handle)) if bound != handle) {
+        let bound = self.group_handle();
+        if matches!((bound, requested), (Some(bound), Some(handle)) if bound != handle) {
             return Err(SdkError::Policy);
         }
-        let handle = self.group.or(requested);
+        let handle = bound.or(requested);
         if !require_group && handle.is_none() {
             return operation(None, &|| self.cancelled());
         }
@@ -446,7 +464,7 @@ impl Workspace {
                                     .public_key()
                                     .fingerprint(b"device-id")
                                     .map_err(|_| SdkError::Policy)?;
-                                if session.closed.load(Ordering::Acquire)
+                                if session.is_closed()
                                     || (checkpoint.account, device)
                                         != (session.member.account, session.member.device)
                                 {
@@ -532,9 +550,7 @@ impl Workspace {
                                 room_id,
                                 event,
                                 |latest| {
-                                    if session.closed.load(Ordering::Acquire)
-                                        || latest.display() != proof.display()
-                                    {
+                                    if session.is_closed() || latest.display() != proof.display() {
                                         return Err(SdkError::Cancelled);
                                     }
                                     commit_export(temporary, destination, ExportMode::Refresh)
@@ -708,7 +724,7 @@ pub(crate) fn published_group_attachment(
         .get(&id)
         .cloned()
         .ok_or(SdkError::Cancelled)?;
-    if session.account != account || session.group.is_some_and(|bound| bound != group) {
+    if session.account != account || session.group_handle().is_some_and(|bound| bound != group) {
         return Err(SdkError::Policy);
     }
     session.check()?;
@@ -915,8 +931,11 @@ unsafe fn open_attachment(
         let mut key = Zeroizing::new([0; 32]);
         key.copy_from_slice(unsafe { std::slice::from_raw_parts(storage_key, 32) });
         let member = current(account).ok()?;
-        let group_scope = group
-            .map(|handle| VaultWorkspace::open(account, handle))
+        let group = group
+            .map(|handle| {
+                VaultWorkspace::open(account, handle)
+                    .map(|workspace| BoundGroup { handle, workspace })
+            })
             .transpose()
             .ok()?;
         let workspace = Workspace::open(account, Path::new(path), &key, member).ok()?;
@@ -928,9 +947,6 @@ unsafe fn open_attachment(
             group,
         });
         session.check().ok()?;
-        if group_scope.as_ref().is_some_and(VaultWorkspace::closed) {
-            return None;
-        }
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         SESSIONS.lock().ok()?.insert(id, session);
         Some(id)

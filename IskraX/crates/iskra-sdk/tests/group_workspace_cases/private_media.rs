@@ -344,6 +344,15 @@ pub(super) fn exchange(fixture: GroupFixture<'_>) {
         attachment(guest_media, restore(json!([])))["error"],
         "cancelled"
     );
+    assert_eq!(
+        attachment(
+            guest_media,
+            json!({
+                "command":"restore","room":room_hex,"operation":operation,"filename":filename,"routes":[],
+            })
+        )["error"],
+        "cancelled",
+    );
     unsafe { iskra_x_attachment_close(guest_media) };
     assert_eq!(
         canary.accept().unwrap_err().kind(),
