@@ -47,7 +47,7 @@ public struct IskraRootView: View {
 
     private var emergencyRecoveryOnly: Bool {
         #if DEBUG
-        if Self.usesIskraXAccounts { return IskraXEmergencyPresentation.shared.recoveryOnly }
+        if Self.usesIskraXAccounts { return IskraXEmergencyPresentation.shared.erasingLocalData }
         #endif
         return false
     }

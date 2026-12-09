@@ -240,7 +240,7 @@ struct IskraXGroupAttachmentSheet: View {
     }
 
     private var speechLocked: Bool {
-        appLock?.isLocked == true || IskraXEmergencyPresentation.shared.recoveryOnly
+        appLock?.isLocked == true || IskraXEmergencyPresentation.shared.erasingLocalData
     }
 
     private var mayEditPhoto: Bool {

@@ -7,7 +7,7 @@ import SwiftUI
 final class IskraXEmergencyPresentation {
     static let shared = IskraXEmergencyPresentation()
     var pinAction: EmergencyPINAction?
-    var recoveryOnly = false
+    var erasingLocalData = false
 
     static var erasureDescription: LocalizedStringKey {
         #if ISKRA_X_STANDALONE
@@ -28,12 +28,12 @@ struct IskraXEmergencyHeader: View {
                 .font(.system(size: Theme.Size.avatarLarge))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Text(locked ? "Iskra X is locked" : "Emergency lock",
+            Text(locked ? "Iskra X local reset" : "Emergency lock",
                  tableName: "IskraXEmergency", bundle: .module)
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
             Text(locked
-                 ? "Use a recovery kit or link this device again. You can also open a recovery archive for reading."
+                 ? "Iskra X will return to account setup after erasing local data."
                  : IskraXEmergencyPresentation.erasureDescription,
                  tableName: "IskraXEmergency", bundle: .module)
                 .font(.callout)
@@ -114,7 +114,7 @@ struct IskraXEmergencyPINPrompt: View {
                     failure = "Incorrect emergency PIN"
                 }
             } catch {
-                failure = setup ? "Could not set the emergency PIN" : "Emergency lock could not finish. Retry before using recovery."
+                failure = setup ? "Could not set the emergency PIN" : "Could not erase local data. Try again."
             }
         }
     }

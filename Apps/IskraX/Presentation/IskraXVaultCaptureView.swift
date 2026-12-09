@@ -123,7 +123,7 @@ struct IskraXVaultCaptureView: View {
     @State private var invalidated = false
 
     private var usable: Bool {
-        !invalidated && phase != .background && appLock?.isLocked != true && !IskraXEmergencyPresentation.shared.recoveryOnly
+        !invalidated && phase != .background && appLock?.isLocked != true && !IskraXEmergencyPresentation.shared.erasingLocalData
     }
 
     var body: some View {

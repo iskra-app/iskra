@@ -47,7 +47,7 @@ public enum IskraXGroupProbe {
                 }
                 if CommandLine.arguments.contains("--verify-emergency-pin") {
                     try await IskraXAccountsWire.probeEmergency()
-                    FileHandle.standardOutput.write(Data("Iskra X emergency PIN: files and keys erased, recovery-only enforced\n".utf8))
+                    FileHandle.standardOutput.write(Data("Iskra X emergency PIN: files and keys erased, new account setup verified\n".utf8))
                 }
                 exit(0)
             } catch {

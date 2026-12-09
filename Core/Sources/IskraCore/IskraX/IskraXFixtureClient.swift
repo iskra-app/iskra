@@ -100,7 +100,6 @@ final class IskraXLibrary: @unchecked Sendable {
     typealias Free = @convention(c) (UnsafeMutablePointer<CChar>) -> Void
     typealias Close = @convention(c) (UInt64) -> Void
     typealias Invalidate = @convention(c) () -> UInt8
-    typealias Recovered = @convention(c) (UInt64) -> UInt8
     typealias EmergencyPIN = @convention(c) (UnsafePointer<UInt8>?, Int, UnsafePointer<UInt8>?,
                                             UnsafeMutablePointer<UInt8>?, UInt8) -> UInt8
 
@@ -109,9 +108,7 @@ final class IskraXLibrary: @unchecked Sendable {
     let request: Request
     let free: Free
     let close: Close
-    let recoveryOpen: Open?
     let invalidate: Invalidate?
-    let recovered: Recovered?
     let emergencyPIN: EmergencyPIN?
 
     func symbol(_ name: String) -> UnsafeMutableRawPointer? { dlsym(handle, name) }
@@ -136,14 +133,11 @@ final class IskraXLibrary: @unchecked Sendable {
         self.request = unsafeBitCast(request, to: Request.self)
         self.free = unsafeBitCast(free, to: Free.self)
         self.close = unsafeBitCast(close, to: Close.self)
-        recoveryOpen = dlsym(handle, "iskra_x_\(scope)_open_recovery").map { unsafeBitCast($0, to: Open.self) }
         invalidate = dlsym(handle, "iskra_x_\(scope)_invalidate").map { unsafeBitCast($0, to: Invalidate.self) }
-        recovered = dlsym(handle, "iskra_x_\(scope)_recovered").map { unsafeBitCast($0, to: Recovered.self) }
         emergencyPIN = dlsym(handle, "iskra_x_\(scope)_pin").map { unsafeBitCast($0, to: EmergencyPIN.self) }
     }
 
-    func openStore(directory: String, filename: String, keychain: Keychain, keyName: String,
-                   recoveryOnly: Bool = false) throws -> UInt64 {
+    func openStore(directory: String, filename: String, keychain: Keychain, keyName: String) throws -> UInt64 {
         typealias Failure = IskraXFixtureClient.Failure
         let folder = URL.applicationSupportDirectory.appending(component: directory, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
@@ -171,9 +165,8 @@ final class IskraXLibrary: @unchecked Sendable {
             }
         }
         guard key.count == 32 else { throw Failure.invalidKey }
-        guard let storeOpen = recoveryOnly ? recoveryOpen : open else { throw Failure.missingLibrary }
         let id = database.path.withCString { path in
-            key.withUnsafeBytes { bytes in storeOpen(path, bytes.bindMemory(to: UInt8.self).baseAddress!) }
+            key.withUnsafeBytes { bytes in open(path, bytes.bindMemory(to: UInt8.self).baseAddress!) }
         }
         guard id != 0 else { throw Failure.storage }
         return id

@@ -264,9 +264,10 @@ extension IskraXAccountsWire {
             guard before["selected"] as? String == id,
                   !(await client.isEmergencyLocked()),
                   try await client.submitEmergencyPIN("419673"),
-                  await client.isEmergencyLocked() else { throw Failure.invalid }
+                  !(await client.isEmergencyLocked()) else { throw Failure.invalid }
             let erased = try await client.erasureProbeState(probeID)
             guard !erased.hasKey, !erased.hasPIN,
+                  !manager.fileExists(atPath: erased.marker.path),
                   erased.locations.allSatisfy({ !manager.fileExists(atPath: $0.path) }),
                   try Data(contentsOf: retained) == marker else { throw Failure.invalid }
 
@@ -275,20 +276,39 @@ extension IskraXAccountsWire {
             let after = try await send("list", to: client)
             guard after["selected"] is NSNull,
                   (after["accounts"] as? [[String: Any]])?.isEmpty == true,
+                  after["pending_export"] is NSNull,
+                  !(await client.isEmergencyLocked()),
                   try await !client.hasEmergencyPIN() else { throw Failure.invalid }
-            do {
-                _ = try await send("register", to: client, fields: register)
-                throw Failure.invalid
-            } catch Failure.refused("unauthorized") {
-                // Recovery-only access never permits creating a new unrelated account.
-            }
 
             let archive = try await send("open_recovery", to: client, fields: [
                 "file": file, "password": password, "recovery_key": key
             ])
             guard archive["access"] as? String == "archive_only",
-                  archive["freshness_request"] is NSNull,
-                  try await !client.finishEmergencyRecovery() else { throw Failure.invalid }
+                  archive["freshness_request"] is NSNull else { throw Failure.invalid }
+            _ = try await send("close_recovery", to: client)
+            let fresh = try await send("register", to: client, fields: [
+                "name": "New account after reset", "device": "Probe device", "password": password
+            ])
+            guard let freshFile = fresh["file"] as? String,
+                  let freshKey = fresh["recovery_key"] as? String else { throw Failure.invalid }
+            let activated = try await send("confirm_export", to: client, fields: [
+                "file": freshFile, "password": password, "recovery_key": freshKey
+            ])
+            guard let freshID = activated["selected"] as? String, freshID != id else { throw Failure.invalid }
+            await client.close()
+            // Simulate the app stopping immediately after recording the intent to erase.
+            try Data([1]).write(to: erased.marker, options: .atomic)
+            try await client.open(probeID: probeID)
+            let resumed = try await send("list", to: client)
+            guard resumed["selected"] is NSNull,
+                  (resumed["accounts"] as? [[String: Any]])?.isEmpty == true,
+                  !manager.fileExists(atPath: erased.marker.path) else { throw Failure.invalid }
+            await client.close()
+            // Previous versions left an explicit recovery-only marker after erasing.
+            try Data([2]).write(to: erased.marker, options: .atomic)
+            try await client.open(probeID: probeID)
+            guard !(await client.isEmergencyLocked()),
+                  !manager.fileExists(atPath: erased.marker.path) else { throw Failure.invalid }
             await client.close()
             try await client.removeProbeData(probeID)
         } catch {

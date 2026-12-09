@@ -106,9 +106,13 @@ enum IskraXVaultCaptureProbe {
 
             await client.close()
             try await client.open(probeID: probeID)
-            guard await client.isEmergencyLocked(), await !client.supportsVaultCapture() else {
-                throw Failure(stage: "recovery-only reopen")
+            guard !(await client.isEmergencyLocked()) else {
+                throw Failure(stage: "fresh reopen after erasure")
             }
+            do {
+                _ = try await client.openVaultCapture()
+                throw Failure(stage: "Vault access without an account")
+            } catch IskraXFixtureClient.Failure.storage {}
             try await verifyRecovery(proof, file: exported, head: head, client: client, texts: texts, checkWrongHash: false)
             if let mirror {
                 try await verifyMirrorRecovery(mirror, proof: proof, head: head, client: client, texts: texts)

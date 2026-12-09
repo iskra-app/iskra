@@ -85,10 +85,12 @@ private struct IskraXRoot: View {
     @AppStorage(AccentTheme.storageKey) private var accent: AccentTheme = .default
     @AppStorage(AppearanceMode.storageKey) private var appearance: AppearanceMode = .system
     @State private var appLock = AppLock(defaults: .standard)
+    @State private var accountViewID = UUID()
 
     var body: some View {
         let emergency = IskraXEmergencyPresentation.shared
         IskraXAccountView()
+            .id(accountViewID)
             .accessibilityIdentifier("IskraX.home")
             .tint(.primary)
             .interfaceWash()
@@ -101,8 +103,14 @@ private struct IskraXRoot: View {
                 accent: accent,
                 colorScheme: appearance.colorScheme,
                 emergencyPIN: emergency.pinAction,
-                recoveryOnly: emergency.recoveryOnly
+                recoveryOnly: emergency.erasingLocalData
             )
+            .onReceive(NotificationCenter.default.publisher(for: IskraXAccountClient.localDataReset)) { _ in
+                emergency.pinAction = nil
+                emergency.erasingLocalData = false
+                appLock = AppLock(defaults: .standard)
+                accountViewID = UUID()
+            }
             .onChange(of: phase) { _, phase in
                 switch phase {
                 case .background: appLock.enteredBackground()

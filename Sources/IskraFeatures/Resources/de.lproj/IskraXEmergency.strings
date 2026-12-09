@@ -1,11 +1,11 @@
 "Emergency lock" = "Notfallsperre";
-"Iskra X is locked" = "Iskra X ist gesperrt";
-"Use a recovery kit or link this device again. You can also open a recovery archive for reading." = "Verwenden Sie ein Wiederherstellungspaket oder verknüpfen Sie dieses Gerät erneut. Sie können auch ein Wiederherstellungsarchiv zum Lesen öffnen.";
+"Iskra X local reset" = "Lokale Daten von Iskra X zurücksetzen";
+"Iskra X will return to account setup after erasing local data." = "Nach dem Löschen der lokalen Daten öffnet Iskra X die Kontoeinrichtung.";
 "Erase all local Iskra X accounts, chat history, drafts and downloaded attachments on this device. Other devices, cloud copies and Matrix accounts are kept." = "Alle lokalen Iskra-X-Konten, Chatverläufe, Entwürfe und heruntergeladenen Anhänge auf diesem Gerät löschen. Andere Geräte, Cloud-Kopien und Matrix-Konten bleiben erhalten.";
 "Erase local Iskra X data?" = "Lokale Daten von Iskra X löschen?";
 "Erase local data" = "Lokale Daten löschen";
 "Retry emergency lock" = "Notfallsperre erneut versuchen";
-"Emergency lock could not finish. Retry before using recovery." = "Die Notfallsperre konnte nicht abgeschlossen werden. Versuchen Sie es vor der Wiederherstellung erneut.";
+"Could not erase local data. Try again." = "Lokale Daten konnten nicht gelöscht werden. Versuchen Sie es erneut.";
 "Emergency PIN" = "Notfall-PIN";
 "Set emergency PIN" = "Notfall-PIN einrichten";
 "Remove emergency PIN" = "Notfall-PIN entfernen";

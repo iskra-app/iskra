@@ -1,11 +1,11 @@
 "Emergency lock" = "Экстренная блокировка";
-"Iskra X is locked" = "Iskra X заблокирована";
-"Use a recovery kit or link this device again. You can also open a recovery archive for reading." = "Используйте комплект восстановления или заново привяжите устройство. Архив восстановления можно открыть для чтения.";
+"Iskra X local reset" = "Сброс Iskra X";
+"Iskra X will return to account setup after erasing local data." = "После удаления данных откроется экран настройки аккаунта.";
 "Erase all local Iskra X accounts, chat history, drafts and downloaded attachments on this device. Other devices, cloud copies and Matrix accounts are kept." = "Удалить с этого устройства локальные аккаунты Iskra X, всю переписку, черновики и скачанные вложения. Данные на других устройствах, облачные копии и аккаунты Matrix сохранятся.";
 "Erase local Iskra X data?" = "Удалить локальные данные Iskra X?";
 "Erase local data" = "Удалить локальные данные";
 "Retry emergency lock" = "Повторить экстренную блокировку";
-"Emergency lock could not finish. Retry before using recovery." = "Не удалось завершить экстренную блокировку. Повторите её перед восстановлением.";
+"Could not erase local data. Try again." = "Не удалось удалить локальные данные. Попробуйте ещё раз.";
 "Emergency PIN" = "Тревожный PIN";
 "Set emergency PIN" = "Установить тревожный PIN";
 "Remove emergency PIN" = "Удалить тревожный PIN";

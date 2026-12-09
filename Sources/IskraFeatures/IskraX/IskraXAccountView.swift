@@ -104,7 +104,6 @@ struct IskraXAccountView: View {
     @State private var exporting = false
     @State private var saveItem: SaveItem?
     @State private var emergencyLocked = false
-    @State private var emergencyRecoveryReady = false
     @State private var confirmingEmergency = false
     @State private var hasEmergencyPIN = false
     @State private var settingEmergencyPIN = false
@@ -121,7 +120,7 @@ struct IskraXAccountView: View {
         NavigationStack(path: $path) {
             form("Iskra X") {
                 if emergencyLocked {
-                    emergencyRecovery
+                    emergencyReset
                 } else {
                     accountList
                 }
@@ -129,9 +128,11 @@ struct IskraXAccountView: View {
                 .navigationDestination(for: Page.self) { destination($0) }
         }
         .task { await open() }
+        #if !ISKRA_X_STANDALONE
         .onDisappear {
             IskraXEmergencyPresentation.shared.pinAction = nil
         }
+        #endif
         .onChange(of: path) { _, pages in
             if pages.isEmpty {
                 clearInputs()
@@ -266,17 +267,13 @@ struct IskraXAccountView: View {
         }
     }
 
-    private var emergencyRecovery: some View {
+    private var emergencyReset: some View {
         VStack(spacing: Theme.Spacing.generous) {
             IskraXEmergencyHeader(locked: true)
-            if emergencyRecoveryReady {
-                if pending { action("Resume recovery kit setup") { resumeExport() } }
-                link("Restore from a recovery kit", .recover, icon: "arrow.counterclockwise")
-                link("Link a device", .pairing, icon: "qrcode")
-            } else if busy {
+            if busy {
                 ProgressView()
             } else {
-                emergencyLabel("Emergency lock could not finish. Retry before using recovery.")
+                emergencyLabel("Could not erase local data. Try again.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Button { retryEmergencyLock() } label: { emergencyLabel("Retry emergency lock") }
@@ -758,7 +755,6 @@ struct IskraXAccountView: View {
                             "session": pairSession, "approval": pairApproval,
                             "code": try IskraXAccountsWire.object(in: data)
                         ])
-                        try await finishEmergencyRecovery()
                         try await refresh()
                         path = []
                     }
@@ -827,7 +823,7 @@ struct IskraXAccountView: View {
             do {
                 if emergencyProbe {
                     try await IskraXAccountsWire.probeEmergency()
-                    FileHandle.standardOutput.write(Data("Iskra X emergency: wrong PIN preserved account, valid PIN erased, recovery-only enforced\n".utf8))
+                    FileHandle.standardOutput.write(Data("Iskra X emergency: wrong PIN preserved account, valid PIN erased, new account setup verified\n".utf8))
                 } else if classicProbe {
                     try await IskraXClassicProbe.run(arguments: CommandLine.arguments)
                     FileHandle.standardOutput.write(Data("Iskra X Marmot: explicit profile, two-way WSS text and reopen verified\n".utf8))
@@ -838,7 +834,8 @@ struct IskraXAccountView: View {
                 exit(0)
             } catch {
                 let area = emergencyProbe ? "emergency" : (classicProbe ? "Marmot" : "accounts")
-                FileHandle.standardOutput.write(Data("Iskra X \(area): verification failed\n".utf8))
+                let detail = (error as? IskraXAccountsWire.Failure).map { String(describing: $0) } ?? String(describing: type(of: error))
+                FileHandle.standardOutput.write(Data("Iskra X \(area): verification failed (\(detail))\n".utf8))
                 exit(1)
             }
         }
@@ -847,10 +844,15 @@ struct IskraXAccountView: View {
             let opened = try IskraXAccountClient()
             client = opened
             emergencyLocked = await opened.isEmergencyLocked()
-            await updateEmergencyPresentation()
+            if emergencyLocked { await updateEmergencyPresentation() }
             try await opened.open()
-            emergencyRecoveryReady = emergencyLocked
+            try Task.checkCancellation()
             try await refresh()
+            try Task.checkCancellation()
+            emergencyLocked = false
+            await updateEmergencyPresentation()
+        } catch is CancellationError {
+            return
         } catch {
             if !emergencyLocked { client = nil }
             show(error)
@@ -896,9 +898,10 @@ struct IskraXAccountView: View {
         guard let client else { return }
         run {
             concealAccounts()
+            IskraXEmergencyPresentation.shared.erasingLocalData = true
             do {
                 try await client.emergencyLock()
-                try await reopenForRecovery(client)
+                try await finishLocalReset(client)
             } catch {
                 await updateEmergencyPresentation()
                 throw error
@@ -909,18 +912,13 @@ struct IskraXAccountView: View {
     private func retryEmergencyLock() {
         guard let client else { return }
         run {
-            // Opening resumes an interrupted purge. It also preserves any new staged recovery
-            // on a device where the purge is already complete and opening failed afterward.
-            if !(await client.isEmergencyLocked()) {
-                try await client.emergencyLock()
-            }
-            try await reopenForRecovery(client)
+            try await client.emergencyLock()
+            try await finishLocalReset(client)
         }
     }
 
     private func concealAccounts() {
         emergencyLocked = true
-        emergencyRecoveryReady = false
         openedArchive = false
         exporting = false
         importing = false
@@ -937,22 +935,27 @@ struct IskraXAccountView: View {
         pendingConfirmed = false
     }
 
-    private func reopenForRecovery(_ client: IskraXAccountClient) async throws {
-        await updateEmergencyPresentation()
+    private func finishLocalReset(_ client: IskraXAccountClient) async throws {
+        // The standalone root remounts on localDataReset, including its app lock.
+        #if !ISKRA_X_STANDALONE
         try await client.open()
         try await refresh()
-        emergencyRecoveryReady = true
+        emergencyLocked = false
+        await updateEmergencyPresentation()
+        #endif
     }
 
     private func updateEmergencyPresentation() async {
         let presentation = IskraXEmergencyPresentation.shared
         if let client {
-            presentation.recoveryOnly = await client.isEmergencyLocked()
+            let erasing = await client.isEmergencyLocked()
+            guard !Task.isCancelled else { return }
+            presentation.erasingLocalData = erasing
             hasEmergencyPIN = (try? await client.hasEmergencyPIN()) ?? false
         } else {
             hasEmergencyPIN = false
         }
-        presentation.pinAction = hasEmergencyPIN ? submitEmergencyPIN : nil
+        if !Task.isCancelled { presentation.pinAction = hasEmergencyPIN ? submitEmergencyPIN : nil }
     }
 
     private func submitEmergencyPIN(_ pin: String) async throws -> Bool {
@@ -962,7 +965,7 @@ struct IskraXAccountView: View {
         do {
             guard try await client.submitEmergencyPIN(pin) else { return false }
             concealAccounts()
-            try await reopenForRecovery(client)
+            try await finishLocalReset(client)
             return true
         } catch {
             if await client.isEmergencyLocked() {
@@ -970,16 +973,6 @@ struct IskraXAccountView: View {
                 await updateEmergencyPresentation()
             }
             throw error
-        }
-    }
-
-    private func finishEmergencyRecovery() async throws {
-        guard emergencyLocked, let client else { return }
-        if try await client.finishEmergencyRecovery() {
-            try await client.open()
-            emergencyLocked = false
-            emergencyRecoveryReady = false
-            await updateEmergencyPresentation()
         }
     }
 
@@ -1014,7 +1007,6 @@ struct IskraXAccountView: View {
             if result["witness_update"] is [String: Any] {
                 try setCheckpointUpdate(result)
             } else {
-                try await finishEmergencyRecovery()
                 try await refresh()
                 path = []
             }
@@ -1136,7 +1128,6 @@ struct IskraXAccountView: View {
         let proof = try IskraXAccountsWire.object(in: data)
         if purpose == .publish {
             let result = try await command("confirm_witness", ["proof": proof])
-            if result["retired"] as? Bool != true { try await finishEmergencyRecovery() }
             try await refresh()
             path = []
             if result["retired"] as? Bool == true { problem = "A newer recovery kit has already been confirmed" }

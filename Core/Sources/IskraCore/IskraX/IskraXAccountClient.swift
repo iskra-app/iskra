@@ -103,12 +103,12 @@ public actor IskraXAccountClient {
 
     private enum EmergencyState: UInt8 {
         case erasing = 1
-        case recoveryOnly = 2
+        // The previous app wrote this only after erasing all account data.
+        case legacyRecoveryOnly = 2
     }
 
     private let library: IskraXLibrary
     private var id: UInt64 = 0
-    private var recoveryOnly = false
     private var scope = StoreScope()
     private let classicSessionID = UUID()
     private let groupSessionID = UUID()
@@ -123,20 +123,29 @@ public actor IskraXAccountClient {
         try Self.lifecycle.withLock {
             guard id == 0 else { return }
             scope = StoreScope(probeID: probeID)
-            if scope.state == .erasing {
+            switch scope.state {
+            case .erasing:
                 try completeErasure()
+            case .legacyRecoveryOnly:
+                #if ISKRA_X_STANDALONE
+                if scope.probeID == nil { Self.resetStandalonePreferences() }
+                #endif
+                try removeIfPresent(scope.marker)
+                #if ISKRA_X_STANDALONE
+                if scope.probeID == nil { Self.notifyLocalDataReset() }
+                #endif
+            case nil:
+                try removeUninstalledAccountKeys()
             }
-            recoveryOnly = scope.state == .recoveryOnly
             id = try library.openStore(directory: scope.directory, filename: "accounts.sqlite3",
-                                       keychain: AppEnvironment.iskraXAccountKeychain, keyName: scope.keyName,
-                                       recoveryOnly: recoveryOnly)
+                                       keychain: AppEnvironment.iskraXAccountKeychain, keyName: scope.keyName)
         }
     }
 
     public func request(_ body: Data) throws -> Data {
         try Task.checkCancellation()
         return try Self.lifecycle.withLock {
-            guard id != 0, scope.state == (recoveryOnly ? .recoveryOnly : nil) else {
+            guard id != 0, scope.state == nil else {
                 throw IskraXFixtureClient.Failure.storage
             }
             #if ISKRA_X_STANDALONE
@@ -184,7 +193,7 @@ public actor IskraXAccountClient {
 
     private func requestVaultRead(_ body: Data, scopedURLs: [URL] = []) async throws -> Data {
         let account = try Self.lifecycle.withLock {
-            guard id != 0, scope.state == (recoveryOnly ? .recoveryOnly : nil) else {
+            guard id != 0, scope.state == nil else {
                 throw IskraXFixtureClient.Failure.storage
             }
             return id
@@ -201,7 +210,7 @@ public actor IskraXAccountClient {
         } onCancel: { pending.cancel() }
         try Task.checkCancellation()
         return try Self.lifecycle.withLock {
-            guard id == account, scope.state == (recoveryOnly ? .recoveryOnly : nil) else {
+            guard id == account, scope.state == nil else {
                 throw IskraXFixtureClient.Failure.storage
             }
             return response
@@ -237,7 +246,7 @@ public actor IskraXAccountClient {
 
     public func supportsClassic() -> Bool {
         Self.lifecycle.withLock {
-            id != 0 && !recoveryOnly && scope.state == nil &&
+            id != 0 && scope.state == nil &&
                 library.symbol("iskra_x_accounts_open_classic") != nil &&
                 library.symbol("iskra_x_accounts_request_classic") != nil &&
                 (try? IskraXClassicLibrary()) != nil
@@ -260,7 +269,7 @@ public actor IskraXAccountClient {
     private func openClassic(relay: URL, fixtureCertificate: String?) throws {
         try Task.checkCancellation()
         try Self.lifecycle.withLock {
-            guard id != 0, !recoveryOnly, scope.state == nil, fixtureCertificate == nil || scope.probeID != nil,
+            guard id != 0, scope.state == nil, fixtureCertificate == nil || scope.probeID != nil,
                   let open = library.symbol("iskra_x_accounts_open_classic"),
                   var master = try AppEnvironment.iskraXAccountKeychain.data(for: scope.keyName), master.count == 32 else {
                 throw IskraXFixtureClient.Failure.storage
@@ -291,7 +300,7 @@ public actor IskraXAccountClient {
     public func requestClassic(_ body: Data) throws -> Data {
         try Task.checkCancellation()
         return try Self.lifecycle.withLock {
-            guard id != 0, !recoveryOnly, scope.state == nil, let session = Self.classicSessions.get(classicSessionID),
+            guard id != 0, scope.state == nil, let session = Self.classicSessions.get(classicSessionID),
                   let request = library.symbol("iskra_x_accounts_request_classic") else {
                 throw IskraXFixtureClient.Failure.storage
             }
@@ -311,7 +320,7 @@ public actor IskraXAccountClient {
 
     public func supportsGroupWorkspace() -> Bool {
         Self.lifecycle.withLock {
-            id != 0 && !recoveryOnly && scope.state == nil &&
+            id != 0 && scope.state == nil &&
                 ["open", "request", "free", "close"].allSatisfy { library.symbol("iskra_x_group_workspace_\($0)") != nil }
         }
     }
@@ -327,7 +336,7 @@ public actor IskraXAccountClient {
     #if ISKRA_X_STANDALONE
     func supportsBoundAttachmentWorkspace() -> Bool {
         Self.lifecycle.withLock {
-            id != 0 && !recoveryOnly && scope.state == nil && library.symbol("iskra_x_attachment_open_for_group") != nil
+            id != 0 && scope.state == nil && library.symbol("iskra_x_attachment_open_for_group") != nil
         }
     }
 
@@ -342,14 +351,14 @@ public actor IskraXAccountClient {
 
     func activeMediaIdentity() throws -> String {
         try Self.lifecycle.withLock {
-            guard id != 0, !recoveryOnly, scope.state == nil else { throw IskraXFixtureClient.Failure.storage }
+            guard id != 0, scope.state == nil else { throw IskraXFixtureClient.Failure.storage }
             return try selectedWorkspaceIdentity()
         }
     }
 
     func supportsVaultCapture() -> Bool {
         Self.lifecycle.withLock {
-            id != 0 && !recoveryOnly && scope.state == nil && library.symbol("iskra_x_vault_capture_open") != nil
+            id != 0 && scope.state == nil && library.symbol("iskra_x_vault_capture_open") != nil
         }
     }
 
@@ -374,7 +383,7 @@ public actor IskraXAccountClient {
         try Task.checkCancellation()
         return try Self.lifecycle.withLock {
             let prefix = kind.symbolPrefix
-            guard id != 0, !recoveryOnly, scope.state == nil,
+            guard id != 0, scope.state == nil,
                   let open = library.symbol("\(prefix)_open"),
                   let request = library.symbol("\(prefix)_request"),
                   let free = library.symbol("\(prefix)_free"),
@@ -453,7 +462,7 @@ public actor IskraXAccountClient {
     private func reservePrivateMedia(prefix: String) throws -> IskraXMediaLease {
         try Task.checkCancellation()
         return try Self.lifecycle.withLock {
-            guard id != 0, !recoveryOnly, scope.state == nil else { throw IskraXFixtureClient.Failure.storage }
+            guard id != 0, scope.state == nil else { throw IskraXFixtureClient.Failure.storage }
             let identity = try selectedWorkspaceIdentity()
             var directory = scope.accountDirectory.appending(component: "\(prefix)-\(UUID())", directoryHint: .isDirectory)
             var protection: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
@@ -479,7 +488,7 @@ public actor IskraXAccountClient {
 
     func validateMediaLease(_ handoff: IskraXMediaLease, file: URL) throws {
         try Task.checkCancellation()
-        guard id == handoff.account, !recoveryOnly, file.deletingLastPathComponent() == handoff.directory else {
+        guard id == handoff.account, file.deletingLastPathComponent() == handoff.directory else {
             throw IskraXFixtureClient.Failure.storage
         }
         try handoff.validate()
@@ -507,7 +516,7 @@ public actor IskraXAccountClient {
             throw IskraXFixtureClient.Failure.invalidResponse
         }
         let folder = try Self.lifecycle.withLock {
-            guard id != 0, !recoveryOnly, scope.state == nil,
+            guard id != 0, scope.state == nil,
                   Self.attachmentSessions.get(attachmentSessionID) != nil else {
                 throw IskraXFixtureClient.Failure.storage
             }
@@ -560,7 +569,7 @@ public actor IskraXAccountClient {
         case .vault, nil: nil
         }
         let (session, requestBody, companionHandle) = try Self.lifecycle.withLock {
-            guard id != 0, !recoveryOnly, scope.state == nil, let session = sessions.get(sessionID),
+            guard id != 0, scope.state == nil, let session = sessions.get(sessionID),
                   requiredHandle == nil || requiredHandle == session.handle else {
                 throw IskraXFixtureClient.Failure.storage
             }
@@ -599,7 +608,7 @@ public actor IskraXAccountClient {
         }
         try Task.checkCancellation()
         return try Self.lifecycle.withLock {
-            guard id != 0, !recoveryOnly, scope.state == nil,
+            guard id != 0, scope.state == nil,
                   sessions.get(sessionID)?.handle == session.handle else {
                 throw IskraXFixtureClient.Failure.storage
             }
@@ -632,11 +641,11 @@ public actor IskraXAccountClient {
     }
 
     #if DEBUG
-    public func erasureProbeState(_ probeID: UUID) throws -> (locations: [URL], hasKey: Bool, hasPIN: Bool) {
+    public func erasureProbeState(_ probeID: UUID) throws -> (locations: [URL], marker: URL, hasKey: Bool, hasPIN: Bool) {
         try Self.lifecycle.withLock {
             guard scope.probeID == probeID else { throw IskraXFixtureClient.Failure.storage }
             let keychain = AppEnvironment.iskraXAccountKeychain
-            return (scope.erasureLocations, try keychain.data(for: scope.keyName) != nil,
+            return (scope.erasureLocations, scope.marker, try keychain.data(for: scope.keyName) != nil,
                     try keychain.data(for: scope.pinKey) != nil)
         }
     }
@@ -709,16 +718,6 @@ public actor IskraXAccountClient {
         }
     }
 
-    public func finishEmergencyRecovery() throws -> Bool {
-        try Self.lifecycle.withLock {
-            guard recoveryOnly, scope.state == .recoveryOnly,
-                  let recovered = library.recovered, recovered(id) != 0 else { return false }
-            try FileManager.default.removeItem(at: scope.marker)
-            closeAccount()
-            return true
-        }
-    }
-
     private func completeErasure() throws {
         Self.classicSessions.close(scope: scope.directory)
         Self.vaultSessions.close(scope: scope.directory)
@@ -735,6 +734,7 @@ public actor IskraXAccountClient {
         if scope.probeID == nil {
             Self.mediaScopeChanged()
             Self.removeNotificationsForEmergencyLock()
+            Self.resetStandalonePreferences()
         }
         #endif
         // Attempt both erasures even if the Keychain is temporarily unavailable.
@@ -742,10 +742,40 @@ public actor IskraXAccountClient {
         try removeErasureLocations()
         try keyRemoval.get()
         try pinRemoval.get()
-        try scope.write(.recoveryOnly)
+        try removeIfPresent(scope.marker)
+        #if ISKRA_X_STANDALONE
+        if scope.probeID == nil { Self.notifyLocalDataReset() }
+        #endif
+    }
+
+    private func removeUninstalledAccountKeys() throws {
+        #if ISKRA_X_STANDALONE
+        guard scope.probeID == nil else { return }
+        do {
+            _ = try FileManager.default.attributesOfItem(atPath: scope.accountDirectory.path)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            // An uninstall can leave Keychain items behind. Only remove them when
+            // the entire account directory is missing, never on a storage-access error.
+            let keychain = AppEnvironment.iskraXAccountKeychain
+            try keychain.removeItem(for: scope.keyName)
+            try keychain.removeItem(for: scope.pinKey)
+        }
+        #endif
     }
 
     #if ISKRA_X_STANDALONE
+    static let localDataReset = Notification.Name("IskraX.localDataReset")
+
+    private static func notifyLocalDataReset() {
+        Task { @MainActor in NotificationCenter.default.post(name: localDataReset, object: nil) }
+    }
+
+    private static func resetStandalonePreferences() {
+        guard let domain = Bundle.main.bundleIdentifier else { return }
+        UserDefaults.standard.removePersistentDomain(forName: domain)
+        URLCache.shared.removeAllCachedResponses()
+    }
+
     static func removeNotificationsForEmergencyLock() {
         let notifications = UNUserNotificationCenter.current()
         notifications.removeAllPendingNotificationRequests()

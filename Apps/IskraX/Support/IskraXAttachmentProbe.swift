@@ -153,10 +153,10 @@ enum IskraXAttachmentProbe {
             } catch IskraXFixtureClient.Failure.storage {}
             await client.close()
             try await client.open(probeID: probeID)
-            guard await client.isEmergencyLocked() else { throw CheckFailure(check: "recovery-only reopen") }
+            guard !(await client.isEmergencyLocked()) else { throw CheckFailure(check: "fresh reopen after erasure") }
             do {
                 try await client.openAttachmentWorkspace()
-                throw CheckFailure(check: "attachment access in recovery mode")
+                throw CheckFailure(check: "attachment access without an account")
             } catch IskraXFixtureClient.Failure.storage {}
             await client.close()
             try await client.removeProbeData(probeID)
