@@ -37,5 +37,7 @@ pub mod media;
 pub mod vault;
 #[cfg(target_arch = "wasm32")]
 mod web_archive;
+#[cfg(all(target_arch = "wasm32", feature = "web-pairing-lab"))]
+mod web_pairing;
 #[cfg(target_arch = "wasm32")]
 mod web_witness;
