@@ -33,15 +33,19 @@ enum IskraXGroupDeliveryInput {
         return value
     }
 
-    static func route(relay: String, address: String, certificate: String, expectedPin: String) -> IskraXGroupWire.RouteInput? {
+    static func route(relay: String, address: String, certificate: String, expectedPin: String,
+                      requiresDirectAddress: Bool = true) -> IskraXGroupWire.RouteInput? {
         guard let url = IskraXClassicWire.relay(relay), url.query == nil, let pin = fingerprint(expectedPin),
-              let address = canonicalAddress(address), address.split(separator: ":").last.map(String.init) == String(url.port ?? 443),
               certificate.utf8.count <= maxCertificateBytes * 2,
               let der = Data(base64Encoded: certificate.filter { !$0.isWhitespace }),
               !der.isEmpty, der.count <= maxCertificateBytes else { return nil }
+        let literal = canonicalAddress(address)
+        if requiresDirectAddress || !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let literal, literal.split(separator: ":").last.map(String.init) == String(url.port ?? 443) else { return nil }
+        }
         let digest = SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()
         guard digest == pin else { return nil }
-        return .init(relay: url.absoluteString, address: address, caDer: der.base64EncodedString())
+        return .init(relay: url.absoluteString, address: literal, caDer: der.base64EncodedString())
     }
 
     static func canonicalAddress(_ input: String) -> String? {
@@ -80,6 +84,10 @@ struct IskraXGroupDeliverySettingsView: View {
     @State private var address = ""
     @State private var certificate = ""
     @State private var routeFingerprint = ""
+    @State private var transport = Wire.Transport.direct
+    @State private var transportMode = Wire.Transport.Mode.direct
+    @State private var proxyKind = Wire.Transport.Proxy.Kind.socks5
+    @State private var proxyAddress = ""
     @State private var settingsRoom: String?
     @State private var settingsReport: Wire.SettingsSyncReport?
     @State private var descriptor = ""
@@ -98,6 +106,7 @@ struct IskraXGroupDeliverySettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if supportsPrivateMedia { transportSection }
                 if capabilities.contains("group_delivery") { routeSection }
                 if capabilities.contains("group_shared_drafts") { draftSettingsSection }
                 if capabilities.contains("group_contacts") {
@@ -144,10 +153,50 @@ struct IskraXGroupDeliverySettingsView: View {
     }
 
     private var routeInput: Wire.RouteInput? {
-        IskraXGroupDeliveryInput.route(relay: relay, address: address, certificate: certificate, expectedPin: routeFingerprint)
+        IskraXGroupDeliveryInput.route(relay: relay, address: address, certificate: certificate,
+                                      expectedPin: routeFingerprint, requiresDirectAddress: transport.mode == .direct)
     }
 
     private var supportsRelayPool: Bool { capabilities.contains("group_relay_pool") }
+    private var supportsPrivateMedia: Bool {
+        #if ISKRA_X_STANDALONE
+        capabilities.contains("group_private_media_transport")
+        #else
+        false
+        #endif
+    }
+
+    private var transportChoice: Wire.Transport? {
+        if transportMode == .direct { return .direct }
+        guard let address = IskraXGroupDeliveryInput.canonicalAddress(proxyAddress) else { return nil }
+        return .init(mode: .proxied, proxy: .init(kind: proxyKind, address: address))
+    }
+
+    private var needsDirectAddress: Bool {
+        transportMode == .direct && routes.values.contains { $0.address == nil }
+    }
+
+    private var transportSection: some View {
+        Section {
+            Picker(IskraXGroupStrings.text("Native chat transport"), selection: $transportMode) {
+                Text(IskraXGroupStrings.text("Direct WSS")).tag(Wire.Transport.Mode.direct)
+                Text(IskraXGroupStrings.text("Through proxy")).tag(Wire.Transport.Mode.proxied)
+            }
+            if transportMode == .proxied {
+                Picker(IskraXGroupStrings.text("Proxy type"), selection: $proxyKind) {
+                    Text("SOCKS5").tag(Wire.Transport.Proxy.Kind.socks5)
+                    Text("HTTP CONNECT").tag(Wire.Transport.Proxy.Kind.httpConnect)
+                }
+                TextField(IskraXGroupStrings.text("Proxy IP and port"), text: $proxyAddress)
+                    .autocorrectionDisabled()
+            }
+            Button(IskraXGroupStrings.text("Save transport")) { Task { await saveTransport() } }
+                .disabled(transportChoice == nil || transportChoice == transport || needsDirectAddress)
+        } footer: {
+            Text(IskraXGroupStrings.text(needsDirectAddress ? "Set a direct IP and port for each relay before switching."
+                                          : "Applies to native relay, witness and attachment requests."))
+        }
+    }
 
     private var routeSection: some View {
         Section {
@@ -160,12 +209,13 @@ struct IskraXGroupDeliverySettingsView: View {
             }
             if let route = routes[selectedSlot] {
                 LabeledContent(IskraXGroupStrings.text("Current relay"), value: route.relay)
-                LabeledContent(IskraXGroupStrings.text("Relay IP and port"), value: route.address)
+                if let address = route.address { LabeledContent(IskraXGroupStrings.text("Relay IP and port"), value: address) }
                 Text(route.tlsFingerprint).monospaced().textSelection(.enabled)
                     .accessibilityLabel(IskraXGroupStrings.text("Certificate fingerprint") + ", " + route.tlsFingerprint)
             }
             TextField(IskraXGroupStrings.text("Relay WSS address"), text: $relay)
-            TextField(IskraXGroupStrings.text("Relay IP and port"), text: $address)
+            TextField(IskraXGroupStrings.text(transport.mode == .direct ? "Relay IP and port" : "Optional direct relay IP and port"),
+                      text: $address)
             Button(IskraXGroupStrings.text("Choose DER certificate")) { choose(.certificate(slot: selectedSlot)) }
             if !certificate.isEmpty {
                 Label(IskraXGroupStrings.text("Certificate selected"), systemImage: "checkmark.circle")
@@ -276,6 +326,7 @@ struct IskraXGroupDeliverySettingsView: View {
         await run {
             let state = try await Wire.send(.init(command: "delivery_settings"), via: account)
             routes = try IskraXGroupDeliveryInput.relayRoutes(state, supportsPool: supportsRelayPool)
+            if supportsPrivateMedia { try showTransport(state.transport) }
             contacts = state.contacts ?? []
             if !loaded, let first = routes.keys.min() { selectedSlot = first }
             showRouteEditor(for: selectedSlot)
@@ -284,6 +335,25 @@ struct IskraXGroupDeliverySettingsView: View {
                 settingsRoom = settings.settingsRoom
             }
             loaded = true
+        }
+    }
+
+    private func showTransport(_ value: Wire.Transport?) throws {
+        guard let value, (value.mode == .proxied) == (value.proxy != nil) else { throw Wire.Failure.invalid }
+        transport = value
+        transportMode = value.mode
+        proxyKind = value.proxy?.kind ?? .socks5
+        proxyAddress = value.proxy?.address ?? ""
+    }
+
+    private func saveTransport() async {
+        guard let choice = transportChoice, !needsDirectAddress else { return }
+        await run {
+            let state = try await Wire.send(.init(command: "set_transport", transport: choice), via: account)
+            guard state.transport == choice else { throw Wire.Failure.invalid }
+            routes = try IskraXGroupDeliveryInput.relayRoutes(state, supportsPool: supportsRelayPool)
+            try showTransport(state.transport)
+            showRouteEditor(for: selectedSlot)
         }
     }
 

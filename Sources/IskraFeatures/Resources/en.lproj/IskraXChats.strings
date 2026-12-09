@@ -148,3 +148,13 @@
 "Sending and synchronization will pause for this chat." = "Sending and synchronization will pause for this chat.";
 "Search messages" = "Search messages";
 "Could not search this device" = "Could not search this device";
+
+"Native chat transport" = "Native chat transport";
+"Direct WSS" = "Direct WSS";
+"Through proxy" = "Through proxy";
+"Proxy type" = "Proxy type";
+"Proxy IP and port" = "Proxy IP and port";
+"Save transport" = "Save transport";
+"Set a direct IP and port for each relay before switching." = "Set a direct IP and port for each relay before switching.";
+"Applies to native relay, witness and attachment requests." = "Applies to native relay, witness and attachment requests.";
+"Optional direct relay IP and port" = "Optional direct relay IP and port";

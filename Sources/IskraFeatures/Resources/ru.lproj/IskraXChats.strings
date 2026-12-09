@@ -148,3 +148,13 @@
 "Sending and synchronization will pause for this chat." = "Отправка и синхронизация в этом чате приостановятся.";
 "Search messages" = "Поиск по сообщениям";
 "Could not search this device" = "Не удалось найти сообщения на этом устройстве";
+
+"Native chat transport" = "Транспорт нативных чатов";
+"Direct WSS" = "Прямой WSS";
+"Through proxy" = "Через прокси";
+"Proxy type" = "Тип прокси";
+"Proxy IP and port" = "IP и порт прокси";
+"Save transport" = "Сохранить транспорт";
+"Set a direct IP and port for each relay before switching." = "Перед переключением укажите прямой IP и порт каждого реле.";
+"Applies to native relay, witness and attachment requests." = "Для реле, свидетелей и вложений нативных чатов.";
+"Optional direct relay IP and port" = "Прямой IP и порт реле, если нужен";

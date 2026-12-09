@@ -52,7 +52,7 @@ public actor IskraXAccountClient {
     }
 
     private typealias OpenWorkspace = @convention(c) (UInt64, UnsafePointer<CChar>, UnsafePointer<UInt8>) -> UInt64
-    private typealias OpenVault = @convention(c) (UInt64, UInt64, UnsafePointer<CChar>, UnsafePointer<UInt8>) -> UInt64
+    private typealias OpenGroupCompanion = @convention(c) (UInt64, UInt64, UnsafePointer<CChar>, UnsafePointer<UInt8>) -> UInt64
     private static let classicSessions = IskraXScopedSessions<ClassicSession>()
     private static let groupSessions = IskraXScopedSessions<WorkspaceSession>()
     private static let attachmentSessions = IskraXScopedSessions<WorkspaceSession>()
@@ -324,6 +324,12 @@ public actor IskraXAccountClient {
     }
 
     #if ISKRA_X_STANDALONE
+    func supportsBoundAttachmentWorkspace() -> Bool {
+        Self.lifecycle.withLock {
+            id != 0 && !recoveryOnly && scope.state == nil && library.symbol("iskra_x_attachment_open_for_group") != nil
+        }
+    }
+
     static let mediaScopeChange = Notification.Name("IskraX.mediaScopeChange")
     private static let accountSelectionCommands: Set<String> = [
         "select", "confirm_export", "confirm_witness", "recover", "pair_finish", "sync_ledger", "observe"
@@ -393,7 +399,11 @@ public actor IskraXAccountClient {
                     let secret = key.bindMemory(to: UInt8.self).baseAddress!
                     if kind == .vault {
                         guard let group = Self.groupSessions.get(groupSessionID) else { return 0 }
-                        return unsafeBitCast(open, to: OpenVault.self)(id, group.handle, path, secret)
+                        return unsafeBitCast(open, to: OpenGroupCompanion.self)(id, group.handle, path, secret)
+                    }
+                    if kind == .attachments, let group = Self.groupSessions.get(groupSessionID),
+                       let boundOpen = library.symbol("iskra_x_attachment_open_for_group") {
+                        return unsafeBitCast(boundOpen, to: OpenGroupCompanion.self)(id, group.handle, path, secret)
                     }
                     return unsafeBitCast(open, to: OpenWorkspace.self)(id, path, secret)
                 }

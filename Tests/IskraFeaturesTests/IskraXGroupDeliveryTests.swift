@@ -21,6 +21,33 @@ struct IskraXGroupDeliveryTests {
                                                expectedPin: String(repeating: "0", count: 64)) == nil)
     }
 
+    @Test("Proxy-only relay metadata omits the direct socket while preserving the original WSS origin")
+    func proxyOnlyRoute() throws {
+        let relay = "wss://relay.invalid/chats"
+        let certificate = Data("abc".utf8).base64EncodedString()
+        let fingerprint = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        let input = try #require(IskraXGroupDeliveryInput.route(relay: relay, address: "", certificate: certificate,
+                                                               expectedPin: fingerprint, requiresDirectAddress: false))
+        #expect(input.address == nil)
+        #expect(IskraXGroupDeliveryInput.route(relay: relay, address: "", certificate: certificate,
+                                               expectedPin: fingerprint) == nil)
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let route = try #require(JSONSerialization.jsonObject(with: encoder.encode(input)) as? [String: String])
+        #expect(route == ["relay": relay, "ca_der": certificate])
+
+        let proxy = IskraXGroupWire.Transport(mode: .proxied, proxy: .init(kind: .httpConnect, address: "127.0.0.1:8080"))
+        let config = try encoder.encode(IskraXGroupWire.Request(command: "set_transport", transport: proxy))
+        let response = try IskraXGroupWire.decode(Data("""
+        {"version":1,"data":{"transport":{"mode":"private","proxy":{"kind":"http_connect","address":"127.0.0.1:8080"}}}}
+        """.utf8))
+        #expect(response.transport == proxy)
+        let request = try #require(JSONSerialization.jsonObject(with: config) as? [String: Any])
+        let encodedTransport = try #require(request["transport"] as? [String: Any])
+        #expect(encodedTransport["mode"] as? String == "private")
+        #expect(encodedTransport["proxy"] as? [String: String] == ["kind": "http_connect", "address": "127.0.0.1:8080"])
+    }
+
     @Test("Relay pool edits address one exact slot while older SDKs keep a single route")
     func relaySlots() throws {
         typealias Wire = IskraXGroupWire

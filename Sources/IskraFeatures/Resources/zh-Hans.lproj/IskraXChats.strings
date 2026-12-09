@@ -148,3 +148,13 @@
 "Sending and synchronization will pause for this chat." = "此聊天的发送和同步将暂停。";
 "Search messages" = "搜索消息";
 "Could not search this device" = "无法在此设备上搜索";
+
+"Native chat transport" = "原生聊天传输";
+"Direct WSS" = "直连 WSS";
+"Through proxy" = "通过代理";
+"Proxy type" = "代理类型";
+"Proxy IP and port" = "代理 IP 和端口";
+"Save transport" = "保存传输设置";
+"Set a direct IP and port for each relay before switching." = "切换前，请为每个中继设置直连 IP 和端口。";
+"Applies to native relay, witness and attachment requests." = "适用于原生聊天的中继、见证方和附件请求。";
+"Optional direct relay IP and port" = "中继直连 IP 和端口（可选）";

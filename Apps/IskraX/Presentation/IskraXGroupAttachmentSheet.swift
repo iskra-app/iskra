@@ -36,7 +36,9 @@ struct IskraXGroupAttachmentSheet: View {
         var certificate = ""
         var upload = Upload.bud02
 
-        var configured: Bool { !origin.isEmpty && !address.isEmpty && !certificate.isEmpty }
+        func configured(usingProxy: Bool) -> Bool {
+            !origin.isEmpty && !certificate.isEmpty && (usingProxy || !address.isEmpty)
+        }
     }
 
     private struct Reply: Decodable {
@@ -72,6 +74,8 @@ struct IskraXGroupAttachmentSheet: View {
     @Environment(\.appLock) private var appLock
     @AppStorage("iskra-x.blossom-route.v1") private var savedRoute = Data()
     @State private var route = Route()
+    @State private var routeLoaded = false
+    @State private var usingGroupProxy = false
     @State private var source: URL?
     @State private var choosingFromLibrary = false
     @State private var libraryImport: UUID?
@@ -134,8 +138,10 @@ struct IskraXGroupAttachmentSheet: View {
 
                 DisclosureGroup(isExpanded: $showRoute) {
                     TextField("https://", text: $route.origin).autocorrectionDisabled()
-                    TextField(String(localized: IskraXGroupAttachmentStrings.label("Server socket address")), text: $route.address)
-                        .autocorrectionDisabled()
+                    if !usingGroupProxy {
+                        TextField(String(localized: IskraXGroupAttachmentStrings.label("Server socket address")), text: $route.address)
+                            .autocorrectionDisabled()
+                    }
                     Button { pick(.certificate) } label: {
                         Text(IskraXGroupAttachmentStrings.label(route.certificate.isEmpty
                              ? "Choose trusted DER certificate" : "Replace trusted DER certificate"))
@@ -146,7 +152,7 @@ struct IskraXGroupAttachmentSheet: View {
                 } label: {
                     Text(IskraXGroupAttachmentStrings.label("Blossom connection"))
                 }
-                .disabled(task != nil)
+                .disabled(task != nil || !routeLoaded)
 
                 if let savedFile {
                     ShareLink(item: savedFile) { Text(IskraXGroupAttachmentStrings.label("Share verified file")) }
@@ -165,6 +171,7 @@ struct IskraXGroupAttachmentSheet: View {
                 if failed {
                     Text(IskraXGroupAttachmentStrings.label("Could not transfer the file. Check the Blossom connection and retry."))
                         .foregroundStyle(.secondary)
+                    if !routeLoaded { Button(String(app: Strings.Room.tryAgain)) { Task { await loadRoute() } } }
                 }
             }
             .navigationTitle(Text(IskraXGroupAttachmentStrings.label(title)))
@@ -176,7 +183,7 @@ struct IskraXGroupAttachmentSheet: View {
         }
         .task {
             if let stored = try? JSONDecoder().decode(Route.self, from: savedRoute) { route = stored }
-            showRoute = !route.configured
+            await loadRoute()
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: input == .file ? [.item] : [.data]) { result in
             loadInput(result)
@@ -689,10 +696,29 @@ struct IskraXGroupAttachmentSheet: View {
     }
 
     private var mayStart: Bool {
+        guard routeLoaded, !speechLocked else { return false }
         switch mode {
-        case .send: (source != nil || voicePrepared) && !speechLocked && !recording && route.configured && photoTask == nil && editing == nil && libraryImport == nil
-        case .download: true
+        case .send:
+            return (source != nil || voicePrepared) && !recording && route.configured(usingProxy: usingGroupProxy)
+                && photoTask == nil && editing == nil && libraryImport == nil
+        case .download: return true
         }
+    }
+
+    private func loadRoute() async {
+        failed = false
+        do {
+            if await account.supportsBoundAttachmentWorkspace() {
+                let delivery = try await IskraXGroupWire.send(.init(command: "delivery_settings"), via: account)
+                guard let transport = delivery.transport, (transport.proxy != nil) == (transport.mode == .proxied) else {
+                    throw IskraXGroupWire.Failure.invalid
+                }
+                usingGroupProxy = transport.mode == .proxied
+            }
+            routeLoaded = true
+            showRoute = !route.configured(usingProxy: usingGroupProxy)
+        } catch is CancellationError {
+        } catch { failed = true }
     }
 
     private func pick(_ input: Input) {
@@ -727,19 +753,23 @@ struct IskraXGroupAttachmentSheet: View {
             var sent: [IskraXGroupWire.Line]?
             do {
                 try await account.openAttachmentWorkspace()
-                let encodedRoute = try JSONSerialization.jsonObject(with: JSONEncoder().encode(route))
+                guard var encodedRoute = try JSONSerialization.jsonObject(with: JSONEncoder().encode(route)) as? [String: Any] else {
+                    throw IskraXGroupWire.Failure.invalid
+                }
+                if usingGroupProxy { encodedRoute.removeValue(forKey: "address") }
+                let configured = route.configured(usingProxy: usingGroupProxy)
                 switch mode {
                 case .send(let reply):
                     sent = try await stage(reply: reply, route: encodedRoute)
                 case .download(let event, let file):
                     let response = try await request(["command":"restore_mls", "room":room, "event_id":event,
-                                                      "routes":route.configured ? [encodedRoute] : []], restoring: true)
+                                                      "routes":configured ? [encodedRoute] : []], restoring: true)
                     guard let path = response.path, response.bytes == file.bytes else {
                         throw IskraXGroupWire.Failure.invalid
                     }
                     savedFile = URL(filePath: path)
                 }
-                if route.configured { savedRoute = try JSONEncoder().encode(route) }
+                if configured { savedRoute = try JSONEncoder().encode(route) }
             } catch is CancellationError {
             } catch { failed = true }
             await account.closeAttachmentWorkspace()

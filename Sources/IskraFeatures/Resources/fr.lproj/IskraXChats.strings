@@ -148,3 +148,13 @@
 "Sending and synchronization will pause for this chat." = "Les envois et la synchronisation seront suspendus pour cette discussion.";
 "Search messages" = "Rechercher des messages";
 "Could not search this device" = "La recherche sur cet appareil a échoué";
+
+"Native chat transport" = "Transport des chats natifs";
+"Direct WSS" = "WSS direct";
+"Through proxy" = "Via un proxy";
+"Proxy type" = "Type de proxy";
+"Proxy IP and port" = "IP et port du proxy";
+"Save transport" = "Enregistrer le transport";
+"Set a direct IP and port for each relay before switching." = "Indiquez une IP directe et un port pour chaque relais avant de changer.";
+"Applies to native relay, witness and attachment requests." = "Pour les relais, témoins et pièces jointes des chats natifs.";
+"Optional direct relay IP and port" = "IP directe et port du relais, facultatifs";

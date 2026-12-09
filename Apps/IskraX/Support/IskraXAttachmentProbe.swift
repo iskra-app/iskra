@@ -95,6 +95,9 @@ enum IskraXAttachmentProbe {
                   try permissions(copy) == 0o600 else {
                 throw CheckFailure(check: "private verified export")
             }
+            if await client.supportsBoundAttachmentWorkspace() {
+                try await checkGroupTransport(client: client, cachedRequest: restore, expected: fixture)
+            }
             let editedCopy = try await checkEditedPhoto(client: client, room: room, stored: stored, fixtureFolder: folder)
             let library = try await checkPhotoLibrary(client: client, room: room, stored: stored, fixtureFolder: folder)
             let voice = try await checkVoiceAttachment(client: client, room: room, stored: stored)
@@ -162,6 +165,30 @@ enum IskraXAttachmentProbe {
             try? await client.removeProbeData(probeID)
             throw error
         }
+    }
+
+    private static func checkGroupTransport(client: IskraXAccountClient, cachedRequest: [String: Any],
+                                            expected: Data) async throws {
+        let relay = try await IskraXGroupWire.send(.init(command: "list"), via: client)
+        guard relay.capabilities?.contains("group_private_media_transport") == true else {
+            throw CheckFailure(check: "group media transport capability")
+        }
+        await client.closeAttachmentWorkspace()
+        let proxy = IskraXGroupWire.Transport(mode: .proxied, proxy: .init(kind: .socks5, address: "127.0.0.1:51312"))
+        let changed = try await IskraXGroupWire.send(.init(command: "set_transport", transport: proxy), via: client)
+        guard changed.transport == proxy else { throw CheckFailure(check: "pinned group transport selection") }
+        try await client.openAttachmentWorkspace()
+        var repeatRestore = cachedRequest
+        repeatRestore["filename"] = "private-cache-probe.bin"
+        let restored = try await request("restore", to: client, fields: repeatRestore)
+        guard let path = restored["path"] as? String, try Data(contentsOf: URL(filePath: path)) == expected else {
+            throw CheckFailure(check: "bound group uses verified offline attachment cache")
+        }
+        await client.closeAttachmentWorkspace()
+        let direct = try await IskraXGroupWire.send(.init(command: "set_transport", transport: .direct), via: client)
+        guard direct.transport == .direct else { throw CheckFailure(check: "group transport reset") }
+        try await client.openAttachmentWorkspace()
+        print("Iskra X attachments: selected group transport, scoped attachment workspace and verified offline cache confirmed")
     }
 
     private static func checkVoiceAttachment(client: IskraXAccountClient, room: String, stored: URL) async throws

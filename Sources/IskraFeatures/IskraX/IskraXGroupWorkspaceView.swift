@@ -97,6 +97,7 @@ enum IskraXGroupWire {
         let messages: [Line]?
         let route: Route?
         let routes: [Route]?
+        let transport: Transport?
         let contacts: [Contact]?
         let contact: Contact?
         let sync: SyncReport?
@@ -125,14 +126,30 @@ enum IskraXGroupWire {
     struct Route: Decodable, Equatable {
         let slot: Int?
         let relay: String
-        let address: String
+        let address: String?
         let tlsFingerprint: String
     }
 
     struct RouteInput: Encodable, Equatable {
         let relay: String
-        let address: String
+        let address: String?
         let caDer: String
+    }
+
+    struct Transport: Codable, Equatable {
+        enum Mode: String, Codable { case direct, proxied = "private" }
+
+        struct Proxy: Codable, Equatable {
+            enum Kind: String, Codable { case socks5, httpConnect = "http_connect" }
+
+            let kind: Kind
+            let address: String
+        }
+
+        let mode: Mode
+        let proxy: Proxy?
+
+        static let direct = Self(mode: .direct, proxy: nil)
     }
 
     struct Contact: Decodable, Equatable, Identifiable {
@@ -304,6 +321,7 @@ enum IskraXGroupWire {
         var replyTo: String?
         var route: RouteInput?
         var slot: Int?
+        var transport: Transport?
         var descriptor: String?
         var expectedFingerprint: String?
         var witness: String?

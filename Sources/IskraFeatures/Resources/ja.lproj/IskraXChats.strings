@@ -148,3 +148,13 @@
 "Sending and synchronization will pause for this chat." = "このチャットの送信と同期が一時停止します。";
 "Search messages" = "メッセージを検索";
 "Could not search this device" = "このデバイスで検索できませんでした";
+
+"Native chat transport" = "ネイティブチャットの接続";
+"Direct WSS" = "WSS 直接接続";
+"Through proxy" = "プロキシ経由";
+"Proxy type" = "プロキシの種類";
+"Proxy IP and port" = "プロキシの IP とポート";
+"Save transport" = "接続方法を保存";
+"Set a direct IP and port for each relay before switching." = "切り替える前に、各リレーの直接接続用 IP とポートを設定してください。";
+"Applies to native relay, witness and attachment requests." = "ネイティブチャットのリレー、証人、添付ファイルに適用されます。";
+"Optional direct relay IP and port" = "リレーの直接接続用 IP とポート（任意）";
