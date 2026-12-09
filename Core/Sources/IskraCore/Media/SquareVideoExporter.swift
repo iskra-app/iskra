@@ -1,6 +1,9 @@
 #if !ISKRA_X_STANDALONE || DEBUG
 import Foundation
 import AVFoundation
+#if targetEnvironment(simulator)
+import CoreImage
+#endif
 
 /// Crops a recorded clip to a perfect square, and blacks out the corners.
 ///
@@ -45,12 +48,26 @@ public enum SquareVideoExporter {
     /// The caller owns the result and should delete it once it has been sent: in an
     /// encrypted room this is plaintext video sitting in a temporary directory.
     public static func square(_ url: URL, side: Int = VideoNote.captureDimension) async throws -> URL {
+        let destination = URL.temporaryDirectory.appending(component: "\(UUID().uuidString).mp4")
+        return try await square(url, side: side, destination: destination, report: { _ in })
+    }
+
+    #if DEBUG && ISKRA_X_STANDALONE
+    static func probeSquare(_ url: URL, destination: URL, report: @escaping @Sendable (String) -> Void) async throws -> URL {
+        try await square(url, side: VideoNote.captureDimension, destination: destination, report: report)
+    }
+    #endif
+
+    private static func square(_ url: URL, side: Int, destination: URL,
+                               report: @escaping @Sendable (String) -> Void) async throws -> URL {
+        report("square read track")
         let asset = AVURLAsset(url: url)
 
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw Failure.noVideoTrack
         }
 
+        report("square source geometry")
         let naturalSize = try await track.load(.naturalSize)
         let preferredTransform = try await track.load(.preferredTransform)
 
@@ -76,6 +93,13 @@ public enum SquareVideoExporter {
         }
 
         let output = CGSize(width: CGFloat(side), height: CGFloat(side))
+        let composition: AVMutableVideoComposition
+        #if targetEnvironment(simulator)
+        // The Core Animation export stalled on the iOS simulator. Apply the same
+        // centre crop and opaque circular mask in Core Image before encoding.
+        report("square Core Image composition")
+        composition = try await imageComposition(asset, size: output, report: report)
+        #else
         let scale = CGFloat(side) / edge
 
         // Centre the square on the middle of the frame, then scale it to the output.
@@ -89,14 +113,17 @@ public enum SquareVideoExporter {
                            at: .zero)
 
         let instruction = AVMutableVideoCompositionInstruction()
+        report("square source duration")
         instruction.timeRange = CMTimeRange(start: .zero, duration: try await asset.load(.duration))
         instruction.layerInstructions = [layer]
 
-        let composition = AVMutableVideoComposition()
-        composition.renderSize = output
-        composition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(VideoNote.frameRate))
+        report("square Core Animation composition")
+        composition = AVMutableVideoComposition()
         composition.instructions = [instruction]
         composition.animationTool = corners(over: output)
+        #endif
+        composition.renderSize = output
+        composition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(VideoNote.frameRate))
 
         // Medium and not highest, which is not a shrug at quality — it is the one dial an
         // export session has. There is no bit-rate setting on it at all, so the choice is between
@@ -110,14 +137,14 @@ public enum SquareVideoExporter {
         // that has no video composition to say otherwise, and `SquareVideoExporterTests` pins the
         // output at exactly 480 x 480 precisely so that this line cannot quietly change the shape
         // of a video note — which is the one property the whole feature is recognised by.
+        report("square open export session")
         guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetMediumQuality) else {
             throw Failure.exportFailed(nil)
         }
         session.videoComposition = composition
 
-        let destination = URL.temporaryDirectory.appending(component: "\(UUID().uuidString).mp4")
-
         do {
+            report("square AVAssetExportSession.export")
             try await session.export(to: destination, as: .mp4)
         } catch {
             // A failed export can still have written part of a file — the user's face, in the
@@ -130,6 +157,42 @@ public enum SquareVideoExporter {
         return destination
     }
 
+    #if targetEnvironment(simulator)
+    private static func imageComposition(_ asset: AVAsset, size: CGSize,
+                                         report: @escaping @Sendable (String) -> Void) async throws -> AVMutableVideoComposition {
+        let bounds = CGRect(origin: .zero, size: size)
+        let center = CIVector(x: bounds.midX, y: bounds.midY)
+        let radius = bounds.width * maskOvershoot / 2
+        let black = CIImage(color: .black).cropped(to: bounds)
+        let context = CIContext(options: [.useSoftwareRenderer: true])
+        guard let gradient = CIFilter(name: "CIRadialGradient", parameters: [
+            "inputCenter": center, "inputRadius0": radius - 0.5, "inputRadius1": radius + 0.5,
+            "inputColor0": CIColor.white, "inputColor1": CIColor.black,
+        ])?.outputImage else { throw Failure.exportFailed(nil) }
+        let mask = gradient.cropped(to: bounds)
+        return try await AVMutableVideoComposition.videoComposition(with: asset, applyingCIFiltersWithHandler: { request in
+            report("square Core Image frame request")
+            let source = request.sourceImage
+            let extent = source.extent
+            let edge = min(extent.width, extent.height)
+            guard edge > 0, extent.midX.isFinite, extent.midY.isFinite,
+                  extent.width.isFinite, extent.height.isFinite else {
+                request.finish(with: Failure.noVideoTrack)
+                return
+            }
+            let scale = bounds.width / edge
+            let transform = CGAffineTransform(scaleX: scale, y: scale)
+                .concatenating(CGAffineTransform(translationX: bounds.midX - extent.midX * scale,
+                                                y: bounds.midY - extent.midY * scale))
+            guard let masked = CIFilter(name: "CIBlendWithMask", parameters: [
+                kCIInputImageKey: source.transformed(by: transform).cropped(to: bounds),
+                kCIInputBackgroundImageKey: black, kCIInputMaskImageKey: mask,
+            ])?.outputImage else { request.finish(with: Failure.exportFailed(nil)); return }
+            request.finish(with: masked.cropped(to: bounds), context: context)
+            report("square Core Image frame submitted")
+        })
+    }
+    #else
     /// The black that fills everything outside the circle: one square path with a circular
     /// hole cut in it by the even-odd rule, laid over the video and rendered into every frame.
     ///
@@ -166,5 +229,6 @@ public enum SquareVideoExporter {
 
         return AVVideoCompositionCoreAnimationTool(postProcessingAsVideoLayer: video, in: parent)
     }
+    #endif
 }
 #endif

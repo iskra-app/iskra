@@ -24,10 +24,22 @@ enum IskraXVideoNoteWriterProbe {
         }
         do {
             try await run(progress: progress)
-            print("Iskra X video note writer: synthetic format change, one duration cap, square crop, black corners, AAC and cleanup verified")
+            print("Iskra X video note writer: synthetic format change, one duration cap, centre crop, black corners, AAC and cleanup verified")
             exit(0)
         } catch let failure as CheckFailure {
             print("Iskra X video note writer: failed at \(failure.check)")
+            exit(1)
+        } catch is TimeoutError {
+            let stage = progress.stage.withLock { $0 }
+            print("Iskra X video note writer: export deadline exceeded at \(stage)")
+            exit(2)
+        } catch SquareVideoExporter.Failure.exportFailed(let failure) {
+            let stage = progress.stage.withLock { $0 }
+            if let error = failure as NSError? {
+                print("Iskra X video note writer: \(error.domain) \(error.code) at \(stage)")
+            } else {
+                print("Iskra X video note writer: export could not be configured at \(stage)")
+            }
             exit(1)
         } catch {
             let stage = progress.stage.withLock { $0 }
@@ -77,7 +89,12 @@ enum IskraXVideoNoteWriterProbe {
             throw CheckFailure(check: "source dimensions, cap and audio")
         }
         progress.stage.withLock { $0 = "square export" }
-        let square = try await SquareVideoExporter.square(source)
+        let destination = folder.appending(component: "export.mp4")
+        let square = try await withTimeout(.seconds(30)) {
+            try await SquareVideoExporter.probeSquare(source, destination: destination) { stage in
+                progress.stage.withLock { $0 = stage }
+            }
+        }
         defer { try? manager.removeItem(at: square) }
         let asset = AVURLAsset(url: square)
         progress.stage.withLock { $0 = "exported tracks" }
@@ -95,8 +112,11 @@ enum IskraXVideoNoteWriterProbe {
         let first = try await generator.image(at: CMTime(value: 4, timescale: 30)).image
         let second = try await generator.image(at: CMTime(value: 23, timescale: 30)).image
         guard try brightness(of: first, x: 4, y: 4) < 16,
-              try (60...125).contains(brightness(of: first, x: 240, y: 240)),
               try brightness(of: second, x: 4, y: 4) < 16,
+              try (60...125).contains(brightness(of: first, x: 240, y: 240)),
+              try (60...125).contains(brightness(of: first, x: 12, y: 240)),
+              try (60...125).contains(brightness(of: first, x: 468, y: 240)),
+              try (60...125).contains(brightness(of: first, x: 240, y: 6)),
               try brightness(of: second, x: 240, y: 240) > 140 else {
             throw CheckFailure(check: "decoded round mask and second frame format")
         }
@@ -129,7 +149,7 @@ enum IskraXVideoNoteWriterProbe {
                             let wide = index < 15
                             let stamp = CMTime(value: Int64(index), timescale: 30)
                             writer.append(video: try frame(width: wide ? 640 : 480, height: wide ? 480 : 640,
-                                                           value: wide ? 92 : 182, at: stamp))
+                                                           value: wide ? 92 : 182, sideStripes: wide, at: stamp))
                             Thread.sleep(forTimeInterval: 0.004)
                         }
                     }
@@ -157,14 +177,23 @@ enum IskraXVideoNoteWriterProbe {
         }
     }
 
-    private nonisolated static func frame(width: Int, height: Int, value: UInt8, at time: CMTime) throws -> CMSampleBuffer {
+    private nonisolated static func frame(width: Int, height: Int, value: UInt8, sideStripes: Bool = false,
+                                          at time: CMTime) throws -> CMSampleBuffer {
         var pixelBuffer: CVPixelBuffer?
         guard CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &pixelBuffer) == kCVReturnSuccess,
               let pixelBuffer, CVPixelBufferLockBaseAddress(pixelBuffer, []) == kCVReturnSuccess else {
             throw CheckFailure(check: "create synthetic pixels")
         }
         if let bytes = CVPixelBufferGetBaseAddress(pixelBuffer) {
-            memset(bytes, Int32(value), CVPixelBufferGetBytesPerRow(pixelBuffer) * height)
+            let stride = CVPixelBufferGetBytesPerRow(pixelBuffer)
+            memset(bytes, Int32(value), stride * height)
+            // A stretched landscape frame would keep these bright exterior strips.
+            if sideStripes {
+                for row in 0..<height {
+                    memset(bytes.advanced(by: row * stride), 220, 4 * 64)
+                    memset(bytes.advanced(by: row * stride + 4 * (width - 64)), 220, 4 * 64)
+                }
+            }
         }
         CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
         var description: CMVideoFormatDescription?
