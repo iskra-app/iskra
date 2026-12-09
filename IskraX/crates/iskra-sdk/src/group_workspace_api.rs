@@ -5,7 +5,7 @@ use std::{
     ffi::{CStr, CString, c_char},
     path::Path,
     sync::{
-        Arc, LazyLock, Mutex,
+        Arc, LazyLock, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -526,6 +526,55 @@ pub(crate) fn with_visible_attachment<R>(
         operation(workspace.visible_attachment(room, event)?)
     })
     .map_err(|_| SdkError::Policy)?
+}
+
+pub(crate) struct VaultWorkspace(Weak<ActiveSession>);
+
+impl VaultWorkspace {
+    pub(crate) fn open(account: u64, handle: u64) -> Result<Self, SdkError> {
+        let active = SESSIONS
+            .lock()
+            .map_err(|_| SdkError::Storage)?
+            .get(&handle)
+            .cloned()
+            .ok_or(SdkError::Cancelled)?;
+        let workspace = Self(Arc::downgrade(&active));
+        workspace.with_store(|session| {
+            if session.account != account {
+                return Err(SdkError::Policy);
+            }
+            with_selected_native(account, |identity| {
+                Workspace::open(session.groups.native_groups(), identity, false).map(|_| ())
+            })
+            .map_err(|_| SdkError::Policy)?
+        })?;
+        Ok(workspace)
+    }
+
+    pub(crate) fn closed(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_none_or(|active| active.closed.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn with_groups<R, E: From<SdkError>>(
+        &self,
+        operation: impl FnOnce(&mut Store<SystemClock>) -> Result<R, E>,
+    ) -> Result<R, E> {
+        self.with_store(|session| operation(&mut session.groups))
+    }
+
+    fn with_store<R, E: From<SdkError>>(
+        &self,
+        operation: impl FnOnce(&mut Session) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let active = self.0.upgrade().ok_or(SdkError::Cancelled)?;
+        let mut session = active.session.try_lock().map_err(|_| SdkError::Busy)?;
+        if active.closed.load(Ordering::Acquire) {
+            return Err(SdkError::Cancelled.into());
+        }
+        operation(&mut session)
+    }
 }
 
 /// # Safety

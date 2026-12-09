@@ -19,6 +19,9 @@ use serde_json::json;
 
 use super::attachments::GroupFixture;
 
+#[path = "vault_abi.rs"]
+mod abi;
+
 const PASSWORD: &str = "workspace fixture verified account password";
 const EDIT: &str = "Authenticated edited text present in the portable Vault";
 const EDIT_TIED_A: &str = "Authenticated tie candidate A";
@@ -326,4 +329,6 @@ pub(super) fn verified_native_history_opens_with_its_recovery_kit(
         file.get(&again.head.unwrap().hash, 8 * 1024 * 1024)
             .is_none()
     );
+    drop(receiving);
+    abi::capture_and_export(root, guest_path, owner, guest, room, &opening);
 }

@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use iskra_x_core::{
+    accounts::registry::Checkpoint,
     messages::{ActorId, ConversationId, EventId, MessageRef, ProjectedHistory, Projection},
     native_mls::group::MemberIdentity,
     vault::SnapshotValue,
@@ -35,6 +36,21 @@ pub struct PendingHistoryCapture {
     cursor: MessageRef,
 }
 
+impl PendingHistoryCapture {
+    pub(super) fn token(&self) -> Digest {
+        let mut bytes = b"Iskra X Vault capture cursor v1\0".to_vec();
+        bytes.extend_from_slice(&self.room.0);
+        bytes.extend_from_slice(&self.projection);
+        bytes.extend_from_slice(&self.cursor.author.0);
+        bytes.extend_from_slice(&self.cursor.event.0);
+        if let Some(head) = self.head {
+            bytes.extend_from_slice(&head.revision.to_be_bytes());
+            bytes.extend_from_slice(&head.hash);
+        }
+        digest(&bytes)
+    }
+}
+
 struct Scan {
     room: ConversationId,
     device: Digest,
@@ -43,23 +59,64 @@ struct Scan {
     base: Option<Head>,
 }
 
-fn member(identity: &NativeIdentity<'_>) -> Result<MemberIdentity> {
-    let account = identity
-        .ledger
-        .state()
-        .map_err(|_| SdkError::Policy)?
-        .checkpoint
-        .account;
-    let device = identity
-        .device
-        .public_key()
-        .fingerprint(b"device-id")
-        .map_err(|_| SdkError::Policy)?;
-    Ok(MemberIdentity { account, device })
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct VaultAuthority {
+    member: MemberIdentity,
+    checkpoint: Checkpoint,
+    scope: Digest,
 }
 
-fn check_cancelled(cancelled: &AtomicBool) -> Result<()> {
-    if cancelled.load(Ordering::Acquire) {
+impl VaultAuthority {
+    fn new(identity: &NativeIdentity<'_>, key: &Digest) -> Result<Self> {
+        let checkpoint = identity
+            .ledger
+            .state()
+            .map_err(|_| SdkError::Policy)?
+            .checkpoint;
+        let account = checkpoint.account;
+        let device = identity
+            .device
+            .public_key()
+            .fingerprint(b"device-id")
+            .map_err(|_| SdkError::Policy)?;
+        Ok(Self {
+            member: MemberIdentity { account, device },
+            checkpoint,
+            scope: scope(account, key),
+        })
+    }
+
+    pub(super) fn refresh(self, account: u64) -> Result<Self> {
+        with_selected_vault(account, |identity, key| {
+            let current = Self::new(&identity, key)?;
+            if current.member != self.member || current.scope != self.scope {
+                return Err(SdkError::Policy.into());
+            }
+            Ok(current)
+        })
+        .map_err(|_| SdkError::Policy)?
+    }
+
+    pub(super) fn while_current<R>(
+        self,
+        account: u64,
+        cancelled: &dyn Fn() -> bool,
+        operation: impl FnOnce() -> Result<R>,
+    ) -> Result<R> {
+        check_cancelled(cancelled)?;
+        with_selected_vault(account, |identity, key| {
+            if Self::new(&identity, key)? != self {
+                return Err(SdkError::Policy.into());
+            }
+            check_cancelled(cancelled)?;
+            operation()
+        })
+        .map_err(|_| SdkError::Policy)?
+    }
+}
+
+pub(super) fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<()> {
+    if cancelled() {
         return Err(SdkError::Cancelled.into());
     }
     Ok(())
@@ -198,13 +255,6 @@ fn native_record(
     )
 }
 
-fn scope_agrees(store: &VaultStore, member: MemberIdentity, key: &Digest) -> Result<()> {
-    if scope(member.account, key) != store.scope {
-        return Err(SdkError::Policy.into());
-    }
-    Ok(())
-}
-
 fn require_head(db: &Connection, expected: Option<Head>) -> Result<()> {
     let current = state(db)?;
     if current.map(|(head, _)| head) != expected || current.is_some_and(|(_, complete)| !complete) {
@@ -293,28 +343,54 @@ impl VaultStore {
         account: u64,
         expected: PendingHistoryCapture,
     ) -> Result<Option<Head>> {
-        let current = with_selected_vault(account, |identity, key| {
-            let current = member(&identity)?;
-            scope_agrees(self, current, key)?;
-            Ok::<_, VaultStoreError>(current)
-        })
-        .map_err(|_| SdkError::Policy)??;
+        self.discard_pending_history_while(account, expected, &|| false)
+    }
+
+    pub(super) fn discard_pending_history_while(
+        &mut self,
+        account: u64,
+        expected: PendingHistoryCapture,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<Head>> {
+        let current = self.authorize(account, cancelled)?;
         let pending = scan(&self.db)?.ok_or(VaultError::Checkpoint)?;
-        if pending.room != expected.room || pending.device != current.device {
+        if pending.room != expected.room || pending.device != current.member.device {
             return Err(SdkError::Policy.into());
         }
         if pending.source != expected.projection || pending.last != expected.cursor {
             return Err(VaultError::Checkpoint.into());
         }
-        self.reset_unpublished_scan(account, current, expected.head, pending.base)?;
+        self.reset_unpublished_scan(account, current, expected.head, pending.base, cancelled)?;
         Ok(pending.base)
     }
 
     /// Open the journal with the currently selected account's Vault key.
     /// The caller supplies only the private database location and local key.
     pub fn open_selected(account: u64, path: &Path, storage_key: &Digest) -> Result<Self> {
+        Self::open_selected_bound(account, path, storage_key).map(|(vault, _)| vault)
+    }
+
+    pub(super) fn open_selected_bound(
+        account: u64,
+        path: &Path,
+        storage_key: &Digest,
+    ) -> Result<(Self, VaultAuthority)> {
         with_selected_vault(account, |identity, key| {
-            Self::open(path, storage_key, member(&identity)?.account, *key)
+            let authority = VaultAuthority::new(&identity, key)?;
+            let vault = Self::open(path, storage_key, authority.member.account, *key)?;
+            Ok((vault, authority))
+        })
+        .map_err(|_| SdkError::Policy)?
+    }
+
+    fn authorize(&self, account: u64, cancelled: &dyn Fn() -> bool) -> Result<VaultAuthority> {
+        check_cancelled(cancelled)?;
+        with_selected_vault(account, |identity, key| {
+            let authority = VaultAuthority::new(&identity, key)?;
+            if authority.scope != self.scope {
+                return Err(SdkError::Policy.into());
+            }
+            Ok(authority)
         })
         .map_err(|_| SdkError::Policy)?
     }
@@ -330,22 +406,37 @@ impl VaultStore {
         expected: Option<Head>,
         cancelled: &AtomicBool,
     ) -> Result<HistoryCapture> {
+        self.capture_selected_room_while(account, source, room, expected, &|| {
+            cancelled.load(Ordering::Acquire)
+        })
+    }
+
+    pub(super) fn capture_selected_room_while<C: Clock>(
+        &mut self,
+        account: u64,
+        source: &mut Store<C>,
+        room: ConversationId,
+        expected: Option<Head>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<HistoryCapture> {
         check_cancelled(cancelled)?;
         let current = with_selected_vault(account, |identity, key| {
-            let current = member(&identity)?;
-            scope_agrees(self, current, key)?;
+            let current = VaultAuthority::new(&identity, key)?;
+            if current.scope != self.scope {
+                return Err(SdkError::Policy.into());
+            }
             Workspace::open(source.native_groups(), identity, false)?;
             room_is_eligible(source, room)?;
             Ok::<_, VaultStoreError>(current)
         })
         .map_err(|_| SdkError::Policy)??;
         require_head(&self.db, expected)?;
-        let (source_digest, projection) = read_projection(source, room, current.account)?;
+        let (source_digest, projection) = read_projection(source, room, current.member.account)?;
         check_cancelled(cancelled)?;
         let mut previous = scan(&self.db)?;
         if previous
             .as_ref()
-            .is_some_and(|scan| scan.room != room || scan.device != current.device)
+            .is_some_and(|scan| scan.room != room || scan.device != current.member.device)
         {
             return Err(SdkError::Policy.into());
         }
@@ -355,7 +446,7 @@ impl VaultStore {
             .is_some_and(|scan| scan.source != source_digest)
         {
             let stale = previous.take().ok_or(SdkError::Storage)?;
-            self.reset_unpublished_scan(account, current, expected, stale.base)?;
+            self.reset_unpublished_scan(account, current, expected, stale.base, cancelled)?;
             until = stale.base;
         }
         self.rebuild_versions_if_needed(until)?;
@@ -365,12 +456,12 @@ impl VaultStore {
         let records: Vec<_> = ordered
             .by_ref()
             .take(ROWS_PER_CAPTURE)
-            .map(|entry| native_record(current.account, room, entry))
+            .map(|entry| native_record(current.member.account, room, entry))
             .collect();
         let next = if ordered.next().is_some() {
             Some(Scan {
                 room,
-                device: current.device,
+                device: current.member.device,
                 source: source_digest,
                 last: records.last().ok_or(SdkError::Storage)?.0,
                 base,
@@ -379,17 +470,9 @@ impl VaultStore {
             None
         };
         let items = records.into_iter().map(|(_, record)| record);
-        check_cancelled(cancelled)?;
-        with_selected_vault(account, |identity, key| {
-            check_cancelled(cancelled)?;
-            let refreshed = member(&identity)?;
-            if refreshed != current {
-                return Err(SdkError::Policy.into());
-            }
-            scope_agrees(self, refreshed, key)?;
+        current.while_current(account, cancelled, || {
             self.commit_capture(until, items, next.as_ref(), cancelled)
         })
-        .map_err(|_| SdkError::Policy)?
     }
 
     fn commit_capture(
@@ -397,7 +480,7 @@ impl VaultStore {
         expected: Option<Head>,
         items: impl Iterator<Item = MessageSnapshot>,
         next: Option<&Scan>,
-        cancelled: &AtomicBool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<HistoryCapture> {
         let tx = self
             .db
@@ -443,11 +526,12 @@ impl VaultStore {
     fn reset_unpublished_scan(
         &mut self,
         account: u64,
-        current: MemberIdentity,
+        current: VaultAuthority,
         expected: Option<Head>,
         base: Option<Head>,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<()> {
-        let store_scope = self.scope;
+        check_cancelled(cancelled)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -471,15 +555,10 @@ impl VaultStore {
         }
         tx.execute("DELETE FROM vault_capture_versions", [])?;
         set_floor(&tx, None)?;
-        with_selected_vault(account, |identity, key| {
-            let refreshed = member(&identity)?;
-            if refreshed != current || scope(refreshed.account, key) != store_scope {
-                return Err(SdkError::Policy.into());
-            }
+        current.while_current(account, cancelled, || {
             tx.commit()?;
             Ok(())
         })
-        .map_err(|_| SdkError::Policy)?
     }
 
     fn rebuild_versions_if_needed(&mut self, expected: Option<Head>) -> Result<()> {

@@ -23,6 +23,8 @@ pub use portable::VaultFile;
 #[path = "vault_capture.rs"]
 mod capture;
 pub use capture::{HistoryCapture, PendingHistoryCapture};
+#[path = "vault_capture_api.rs"]
+mod capture_api;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"IXVT");
 const PUBLISH_BATCH: usize = 16;
@@ -223,7 +225,16 @@ impl VaultStore {
 
     /// Stream a complete encrypted snapshot into a new output. Publish the
     /// bytes only after this call succeeds. Exchange the returned head separately.
-    pub fn export_file(&self, mut output: impl Write) -> Result<Head> {
+    pub fn export_file(&self, output: impl Write) -> Result<Head> {
+        self.export_file_while(output, &|| false)
+    }
+
+    fn export_file_while(
+        &self,
+        mut output: impl Write,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Head> {
+        capture::check_cancelled(cancelled)?;
         let tx = self.db.unchecked_transaction()?;
         capture::require_complete(&tx)?;
         let Some((head, true)) = state(&tx)? else {
@@ -243,6 +254,7 @@ impl VaultStore {
                     .get::<_, Vec<u8>>(0)?
                     .try_into()
                     .map_err(|_| SdkError::Storage)?;
+                capture::check_cancelled(cancelled)?;
                 offset = portable::write_entry(&mut output, hash, offset, row.get(1)?)?;
             }
         }
@@ -258,9 +270,11 @@ impl VaultStore {
                 if digest(&bytes) != hash {
                     return Err(SdkError::Storage.into());
                 }
+                capture::check_cancelled(cancelled)?;
                 output.write_all(&bytes)?;
             }
         }
+        capture::check_cancelled(cancelled)?;
         output.flush()?;
         tx.commit()?;
         Ok(head)
