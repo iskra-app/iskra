@@ -15,6 +15,10 @@ use iskra_x_sdk::witness_store::WitnessStore;
 use serde::{Deserialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
 
+mod support;
+
+use support::DeadlineConnection;
+
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 const USAGE: &str = "iskra-x-witness <directory> <init|provision|publish update.json|answer request.json|provision-live root-id|publish-live ledger.json|answer-live request.json|serve-live loopback:port>";
 
@@ -122,13 +126,9 @@ fn run() -> Result<(), &'static str> {
                     .local_addr()
                     .map_err(|_| "Cannot read listener address")?
             );
-            for mut connection in listener.incoming().flatten() {
-                let timeout = Some(std::time::Duration::from_secs(3));
-                if connection.set_read_timeout(timeout).is_ok()
-                    && connection.set_write_timeout(timeout).is_ok()
-                {
-                    let _ = store.serve_live_http(&mut connection);
-                }
+            for connection in listener.incoming() {
+                let connection = connection.map_err(|_| "Cannot accept a witness connection")?;
+                let _ = store.serve_live_http(&mut DeadlineConnection::new(connection));
             }
             Ok(())
         }

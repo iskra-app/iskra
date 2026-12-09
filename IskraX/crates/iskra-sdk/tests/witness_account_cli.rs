@@ -1,15 +1,19 @@
 use std::{
     fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
+    time::Duration,
 };
 
 use iskra_x_core::accounts::{
+    Digest, HybridPublic, HybridSecret, live_head,
     recovery::{FreshnessProof, FreshnessRequest, WitnessPin, WitnessUpdate},
-    registry::Ledger,
+    registry::{Device, DeviceRole, Ledger},
 };
 use iskra_x_sdk::accounts::{AccountStore, AccountStoreError, Export, Opening};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const PASSWORD: &[u8] = b"synthetic password for independent witness verification";
 
@@ -189,4 +193,94 @@ fn independent_witness_serializes_competing_recoveries_from_the_same_export() {
         stale_recovery.restore(stale, &proof, "Another device".into(), PASSWORD, 8),
         Err(AccountStoreError::Checkpoint)
     ));
+}
+
+struct WitnessServer(Child);
+
+impl Drop for WitnessServer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn live_witness_cli_serves_an_independent_signed_checkpoint() {
+    #[derive(Deserialize)]
+    struct PinFile {
+        account: Digest,
+        key: HybridPublic,
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let witness = Witness::new(temp.path().join("witness"));
+    let owner = HybridSecret::generate().unwrap();
+    let device = HybridSecret::generate().unwrap();
+    let ledger = Ledger::new(
+        &owner,
+        [1; 32],
+        Device {
+            label: "Fixture device".into(),
+            key: device.public_key().clone(),
+            role: DeviceRole::Manager,
+        },
+    )
+    .unwrap();
+    let checkpoint = ledger.state().unwrap().checkpoint;
+    let pin: PinFile = parse(
+        witness
+            .command("provision-live")
+            .arg(hex::encode(checkpoint.account))
+            .output()
+            .unwrap(),
+    );
+    let pin = live_head::WitnessPin::new(pin.account, pin.key).unwrap();
+    let publication = temp.path().join("ledger.json");
+    fs::write(&publication, serde_json::to_vec(&ledger).unwrap()).unwrap();
+    let published = witness
+        .command("publish-live")
+        .arg(publication)
+        .output()
+        .unwrap();
+    assert!(published.status.success());
+
+    let mut server = WitnessServer(
+        witness
+            .command("serve-live")
+            .arg("127.0.0.1:0")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut address = String::new();
+    BufReader::new(server.0.stdout.take().unwrap())
+        .read_line(&mut address)
+        .unwrap();
+    let address: SocketAddr = address.trim().parse().unwrap();
+    let timeout = Duration::from_secs(3);
+    let mut stream = TcpStream::connect_timeout(&address, timeout).unwrap();
+    stream.set_read_timeout(Some(timeout)).unwrap();
+    stream.set_write_timeout(Some(timeout)).unwrap();
+    let challenge = live_head::Challenge::start(&pin, checkpoint, 1).unwrap();
+    let request = serde_json::to_vec(&challenge.request()).unwrap();
+    write!(
+        stream,
+        "POST /iskra-x/live-head HTTP/1.1\r\nHost: local\r\nContent-Length: {}\r\n\r\n",
+        request.len()
+    )
+    .unwrap();
+    stream.write_all(&request).unwrap();
+
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let (header, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(header.starts_with("HTTP/1.1 200 OK\r\n"));
+    let proof: live_head::Proof = serde_json::from_str(body).unwrap();
+    let verified = challenge
+        .verify(&pin, checkpoint, &ledger, Some(&proof), 2)
+        .unwrap();
+    assert_eq!(
+        verified.into_checkpoint(&pin, checkpoint, 2).unwrap(),
+        checkpoint
+    );
 }

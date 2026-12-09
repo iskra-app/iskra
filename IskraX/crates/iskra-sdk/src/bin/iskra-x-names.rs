@@ -1,10 +1,10 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use iskra_x_core::accounts::{Digest, HybridPublic, names::SignedNameRecord, random};
@@ -12,9 +12,12 @@ use iskra_x_sdk::names_store::NamesStore;
 use serde::{Deserialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
 
+mod support;
+
+use support::DeadlineConnection;
+
 const USAGE: &str =
     "iskra-x-names <directory> <registrar-pin.json> <init|install page.json|serve loopback:port>";
-const CONNECTION_LIMIT: Duration = Duration::from_secs(3);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -162,44 +165,8 @@ fn serve(address: SocketAddr, store: &NamesStore) -> Result<(), &'static str> {
     );
     for connection in listener.incoming() {
         let connection = connection.map_err(|_| "Cannot accept a Names connection")?;
-        let mut bounded = Deadline {
-            connection,
-            end: Instant::now() + CONNECTION_LIMIT,
-        };
+        let mut bounded = DeadlineConnection::new(connection);
         let _ = store.serve_http(&mut bounded, unix_time()?);
     }
     Ok(())
-}
-
-struct Deadline {
-    connection: TcpStream,
-    end: Instant,
-}
-
-impl Deadline {
-    fn remaining(&self) -> io::Result<Option<Duration>> {
-        let remaining = self.end.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        Ok(Some(remaining))
-    }
-}
-
-impl Read for Deadline {
-    fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
-        self.connection.set_read_timeout(self.remaining()?)?;
-        self.connection.read(data)
-    }
-}
-
-impl Write for Deadline {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.connection.set_write_timeout(self.remaining()?)?;
-        self.connection.write(data)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.connection.flush()
-    }
 }
