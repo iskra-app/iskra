@@ -175,6 +175,7 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+    use crate::vault::{MessageSnapshot, SnapshotValue, Vault};
 
     fn two_objects() -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -227,5 +228,55 @@ mod tests {
         let mut extended = fixture;
         extended.push(0);
         assert!(VaultFile::open(Cursor::new(extended)).is_err());
+    }
+
+    #[test]
+    fn an_encrypted_segment_stays_unreadable_after_any_single_bit_change() {
+        let vault = Vault::new([1; 32], [2; 32]);
+        let message = MessageSnapshot {
+            id: [3; 32],
+            revision: 1,
+            value: SnapshotValue::Text("Portable Vault fixture".into()),
+        };
+        let mut page = vault.append(None, vec![vec![message.clone()]]).unwrap();
+        page.objects.sort_unstable_by_key(|(hash, _)| *hash);
+
+        let mut bytes = Vec::new();
+        let mut offset = write_header(&mut bytes, page.head, page.objects.len() as u64).unwrap();
+        let mut segment = None;
+        for (hash, object) in &page.objects {
+            let end = write_entry(&mut bytes, *hash, offset, object.len() as u32).unwrap();
+            if *hash != page.head.hash {
+                segment = Some((*hash, offset as usize..end as usize));
+            }
+            offset = end;
+        }
+        for (_, object) in &page.objects {
+            bytes.extend_from_slice(object);
+        }
+
+        let file = VaultFile::open(Cursor::new(&bytes)).unwrap();
+        let restored = vault
+            .restore(file.advertised_head(), page.head, &[&file])
+            .unwrap();
+        assert!(restored.missing.is_empty());
+        assert!(restored.records().eq([&message]));
+
+        let (segment_hash, segment_range) = segment.unwrap();
+        for index in segment_range {
+            for bit in 0..u8::BITS {
+                bytes[index] ^= 1 << bit;
+                let file = VaultFile::open(Cursor::new(&bytes)).unwrap();
+                let restored = vault
+                    .restore(file.advertised_head(), page.head, &[&file])
+                    .unwrap();
+                assert!(
+                    restored.records().next().is_none(),
+                    "byte {index}, bit {bit}"
+                );
+                assert!(restored.missing.iter().eq([&segment_hash]));
+                bytes[index] ^= 1 << bit;
+            }
+        }
     }
 }
