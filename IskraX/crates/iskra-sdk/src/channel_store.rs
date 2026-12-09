@@ -32,15 +32,18 @@ use crate::{
     native_contacts::CurrentContact,
 };
 
+#[path = "channel_public.rs"]
+mod public;
 #[path = "channel_publication.rs"]
 mod publication;
 #[path = "channel_reader.rs"]
 mod reader;
 #[path = "channel_relay.rs"]
 mod relay;
+pub use public::{PublicCandidate, PublicChannelDescriptor};
 pub use relay::{ChannelDelivery, ChannelRelay, ChannelSync};
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const REQUEST_LIFETIME: u64 = 30;
 const MAX_CLEAR_BYTES: usize = 96 * 1024;
 type Result<T> = std::result::Result<T, ChannelStoreError>;
@@ -249,12 +252,15 @@ impl ChannelStore {
         let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
         match version {
             0 => tx.execute_batch(include_str!("channel_store.sql"))?,
-            1 => {}
+            1..=2 => {}
             VERSION => {}
             _ => return Err(SdkError::StorageVersion.into()),
         }
-        if version < VERSION {
+        if version < 2 {
             tx.execute_batch(include_str!("channel_relay.sql"))?;
+        }
+        if version < VERSION {
+            tx.execute_batch(include_str!("channel_public.sql"))?;
             tx.pragma_update(None, "user_version", VERSION)?;
         }
         tx.commit()?;

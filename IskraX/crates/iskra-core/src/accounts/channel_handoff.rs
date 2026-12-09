@@ -40,7 +40,7 @@ impl VerifiedHead {
         challenge: ReaderChallenge,
         now: u64,
     ) -> Result<SignedReaderGrant, ChannelError> {
-        if owner.public_key() != &self.owner {
+        if self.public || owner.public_key() != &self.owner {
             return Err(ChannelError::Authority);
         }
         if challenge.channel != self.checkpoint.channel || challenge.nonce == [0; 32] {

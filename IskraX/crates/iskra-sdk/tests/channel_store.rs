@@ -25,6 +25,8 @@ use tempfile::tempdir;
 
 #[path = "channel_cases/relay.rs"]
 mod relay;
+#[path = "channel_cases/public.rs"]
+mod public;
 
 unsafe extern "C" {
     fn iskra_x_account_open(path: *const c_char, key: *const u8) -> u64;

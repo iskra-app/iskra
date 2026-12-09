@@ -63,11 +63,15 @@ impl From<AccountError> for ChannelError {
 
 impl ChannelId {
     pub fn from_genesis(owner: &HybridPublic, nonce: Digest) -> Result<Self, ChannelError> {
+        Self::from_mode(owner, nonce, b"channel-id")
+    }
+
+    fn from_mode(owner: &HybridPublic, nonce: Digest, domain: &[u8]) -> Result<Self, ChannelError> {
         owner.check()?;
         if nonce == [0; 32] {
             return Err(ChannelError::Format);
         }
-        Ok(Self(digest(&statement(b"channel-id", &(owner, nonce))?)))
+        Ok(Self(digest(&statement(domain, &(owner, nonce))?)))
     }
 }
 
@@ -136,6 +140,10 @@ pub enum Change {
         nonce: Digest,
         owner: HybridPublic,
         epoch: EpochCommitment,
+    },
+    PublicGenesis {
+        nonce: Digest,
+        owner: HybridPublic,
     },
     Grant {
         key: HybridPublic,
@@ -223,6 +231,7 @@ struct Admin {
 
 pub struct VerifiedHead {
     checkpoint: Checkpoint,
+    public: bool,
     owner: HybridPublic,
     admins: BTreeMap<AdminId, Admin>,
     retired: BTreeSet<AdminId>,
@@ -239,18 +248,17 @@ impl VerifiedHead {
         self.epoch
     }
 
+    pub fn is_public(&self) -> bool {
+        self.public
+    }
+
     pub fn matches_content_key(&self, key: &Digest) -> bool {
-        EpochCommitment::for_key(self.checkpoint.channel, key) == self.epoch
+        !self.public && EpochCommitment::for_key(self.checkpoint.channel, key) == self.epoch
     }
 
     fn genesis(pinned: ChannelId, update: &ManifestUpdate) -> Result<Self, ChannelError> {
         let ManifestBody {
-            change:
-                Change::Genesis {
-                    nonce,
-                    owner,
-                    epoch,
-                },
+            change,
             version: VERSION,
             revision: 1,
             signer: Signer::Owner,
@@ -259,8 +267,27 @@ impl VerifiedHead {
         else {
             return Err(ChannelError::Format);
         };
+        let (owner, channel, epoch, public) = match change {
+            Change::Genesis {
+                nonce,
+                owner,
+                epoch,
+            } => (
+                owner,
+                ChannelId::from_genesis(owner, *nonce)?,
+                *epoch,
+                false,
+            ),
+            Change::PublicGenesis { nonce, owner } => {
+                let channel = ChannelId::from_mode(owner, *nonce, b"public-channel-id")?;
+                let epoch =
+                    EpochCommitment(digest(&statement(b"public-channel-genesis", &channel)?));
+                (owner, channel, epoch, true)
+            }
+            _ => return Err(ChannelError::Format),
+        };
         if update.body.channel != pinned
-            || ChannelId::from_genesis(owner, *nonce)? != pinned
+            || channel != pinned
             || update.body.parent != [0; 32]
             || epoch.0 == [0; 32]
             || update.successor.is_some()
@@ -270,10 +297,11 @@ impl VerifiedHead {
         update.verify(owner)?;
         Ok(Self {
             checkpoint: update.checkpoint()?,
+            public,
             owner: owner.clone(),
             admins: BTreeMap::new(),
             retired: BTreeSet::new(),
-            epoch: *epoch,
+            epoch,
             previous_epochs: BTreeSet::new(),
         })
     }
@@ -464,6 +492,39 @@ impl Manifest {
         epoch: EpochCommitment,
     ) -> Result<(ChannelId, Self), ChannelError> {
         let channel = ChannelId::from_genesis(owner.public_key(), nonce)?;
+        Self::create(
+            owner,
+            channel,
+            Change::Genesis {
+                nonce,
+                owner: owner.public_key().clone(),
+                epoch,
+            },
+        )
+    }
+
+    /// Create a public authority chain with no subscriber or content key.
+    /// Its channel ID is separate from the closed-channel namespace.
+    pub fn new_public(
+        owner: &HybridSecret,
+        nonce: Digest,
+    ) -> Result<(ChannelId, Self), ChannelError> {
+        let channel = ChannelId::from_mode(owner.public_key(), nonce, b"public-channel-id")?;
+        Self::create(
+            owner,
+            channel,
+            Change::PublicGenesis {
+                nonce,
+                owner: owner.public_key().clone(),
+            },
+        )
+    }
+
+    fn create(
+        owner: &HybridSecret,
+        channel: ChannelId,
+        change: Change,
+    ) -> Result<(ChannelId, Self), ChannelError> {
         let genesis = ManifestUpdate::signed(
             ManifestBody {
                 version: VERSION,
@@ -471,11 +532,7 @@ impl Manifest {
                 revision: 1,
                 parent: [0; 32],
                 signer: Signer::Owner,
-                change: Change::Genesis {
-                    nonce,
-                    owner: owner.public_key().clone(),
-                    epoch,
-                },
+                change,
             },
             owner,
             None,

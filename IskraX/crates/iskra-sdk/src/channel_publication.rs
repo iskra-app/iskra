@@ -141,7 +141,7 @@ impl ChannelStore {
     }
 }
 
-fn visible_target(id: PostId, action: PostAction) -> Option<PostId> {
+pub(super) fn visible_target(id: PostId, action: PostAction) -> Option<PostId> {
     match action {
         PostAction::Publish => Some(id),
         PostAction::Edit { target, .. } => Some(target),
