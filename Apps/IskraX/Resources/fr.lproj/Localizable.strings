@@ -220,3 +220,35 @@
 
 "iskraX.push.registered" = "This iPhone is registered with APNs";
 "iskraX.push.retry" = "Retry device registration";
+
+"message.menu.moreReactions" = "Autres réactions";
+"message.menu.sentAt" = "Envoyé %@";
+"message.menu.close" = "Fermer le menu";
+
+"room.attach" = "Ajouter une photo ou un fichier";
+"room.attachPhoto" = "Photo ou vidéo";
+"room.attachFile" = "Fichier";
+"room.emptyTitle" = "Rien ici pour l’instant";
+"room.loadFailedTitle" = "Impossible d’ouvrir la discussion";
+"room.loadFailedMessage" = "Les messages sont toujours là, mais ils n’ont pas pu se charger. Vérifiez la connexion.";
+"voice.record" = "Enregistrer un message vocal";
+"roomList.swipe.markRead" = "Lu";
+"roomList.swipe.markUnread" = "Non lu";
+"roomList.swipe.pin" = "Épingler";
+"roomList.swipe.unpin" = "Désépingler";
+"roomList.swipe.archive" = "Archiver";
+"roomList.swipe.unarchive" = "Désarchiver";
+"roomList.swipe.cancel" = "Annuler";
+"roomList.peek.peek" = "Jeter un œil";
+"roomList.peek.open" = "Ouvrir la discussion";
+"roomList.peek.markRead" = "Marquer comme lu";
+"roomList.peek.markUnread" = "Marquer comme non lu";
+"roomList.peek.staysUnread" = "Juste un coup d’œil : rien ne sera marqué comme lu";
+"roomList.peek.close" = "Fermer l’aperçu";
+
+"roomList.pinned" = "Discussion épinglée";
+"roomList.draft" = "Brouillon : %@";
+"roomList.hasUnread" = "Non lu";
+"room.yesterday" = "Hier";
+"message.menu.select" = "Sélectionner";
+"folders.addToFolder" = "Dans un dossier";

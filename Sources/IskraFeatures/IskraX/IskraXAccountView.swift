@@ -193,6 +193,9 @@ struct IskraXAccountView: View {
             }
             .navigationDestination(for: Page.self) { destination($0) }
         }
+        #if ISKRA_X_STANDALONE
+        .messageMenuLayer()
+        #endif
         .pageSheet(isPresented: $showingProfileCode) {
             if let selected {
                 ProfileQRCodeSheet(name: selected.name, subtitle: selected.id, payload: selected.id) {

@@ -779,159 +779,78 @@ struct RoomRow: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(spacing: Theme.Spacing.normal) {
-            // A space wears a square-cornered face so it reads as a space, not a chat, before its
-            // name is even read — see `AvatarShape`.
-            // A space is a shelf of rooms rather than somebody to look at, so it gets no
-            // creature — only the square and its initials.
+        ChatListRowLayout(name: room.name, compact: compact,
+                          isProtected: room.privacy == .protected, isTyping: isTyping,
+                          preview: preview, date: room.lastActivity) {
             RoomAvatar(name: room.name, url: room.avatarURL,
                        size: compact ? Theme.Size.roomAvatarCompact : Theme.Size.roomAvatar,
                        shape: room.isSpace ? .roundedSquare : .circle,
-                       seed: room.isSpace ? nil : room.avatarSeed,
-                       faces: room.faces)
+                       seed: room.isSpace ? nil : room.avatarSeed, faces: room.faces)
+        } marks: {
+            if room.isPinned { pin }
+            if let mark = room.lastMessageMark, !isTyping { lastMessageMark(mark) }
+        } badge: {
+            unreadBadges
+        }
+        .accessibilityLabel(accessibilityLabel)
+    }
 
-            VStack(alignment: .leading, spacing: compact ? Theme.Spacing.withinRun : Theme.Spacing.tight) {
-                HStack(spacing: Theme.Spacing.tight) {
-                    Text(room.name)
-                        .font(.body.weight(.semibold))
-                        .lineLimit(1)
-
-                    // A closed lock is the only encryption vocabulary on this screen.
-                    if room.privacy == .protected {
-                        Image(systemName: "lock.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                    }
-
-                    Spacer(minLength: 0)
-
-                    // Pinned chats wear a pin, and it is at *this* end of the row rather than
-                    // tucked in beside the name, where it spent a while being missed entirely.
-                    // Two reasons it was invisible there: it sat immediately after a padlock, in
-                    // the same grey at the same caption-two size, so the eye read the pair as one
-                    // smudge of chrome; and a name long enough to truncate pushed it up against
-                    // the ellipsis, which is the least legible place on the line. Here it stands
-                    // beside the timestamp with nothing else around it, tinted rather than grey —
-                    // the row's one piece of *status*, which is what being pinned is. Same shape
-                    // the swipe action uses, so the gesture and its result say the same word.
-                    if room.isPinned {
-                        pin
-                    }
-
-                    // How far your own last message has got, beside its time — Telegram's place
-                    // for it. The same marks the conversation draws (`DeliveryTick`).
-                    if let mark = room.lastMessageMark, !isTyping {
-                        lastMessageMark(mark)
-                    }
-
-                    if let date = room.lastActivity {
-                        // See `RoomTimestamp`: not `.relative`, which says "-3 мин" in Russian and
-                        // then goes on saying it for an hour.
-                        Text(RoomTimestamp.label(for: date))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+    @ViewBuilder private var unreadBadges: some View {
+        if room.hasUnread || room.hasUnreadReactions {
+            HStack(spacing: Theme.Spacing.tight) {
+                // Somebody reacted. A heart of its own, and never a number on the
+                // badge — a reaction is an answer to something already read, and
+                // counting it as a message sent people into chats that had nothing
+                // new in them. Telegram's mark, in Telegram's red.
+                if room.hasUnreadReactions {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: Theme.Size.unreadBadge * 0.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: Theme.Size.unreadBadge, height: Theme.Size.unreadBadge)
+                        .background(room.isMuted ? Color.gray : Color.red, in: Circle())
                 }
 
-                // Top-aligned, because the preview is now two lines and the badge is one: centred,
-                // it would drift down beside a long message and sit level with the middle of a
-                // sentence rather than with the row it belongs to.
-                HStack(alignment: .top, spacing: Theme.Spacing.close) {
-                    // "печатает…" in place of the last message while somebody is writing, in the
-                    // accent — the one moment the preview is news rather than history.
-                    preview
-                        .font(.subheadline)
-                        .foregroundStyle(isTyping ? AnyShapeStyle(.accentInk) : AnyShapeStyle(.secondary))
-                        .contentTransition(.opacity)
-                        .animation(.smooth(duration: Theme.Timing.chrome), value: isTyping)
-                        // Two lines, and the space for both is kept even when only one is used.
-                        //
-                        // Without `reservesSpace` a list of chats has rows of two different
-                        // heights, depending on how long each last message happens to be — and the
-                        // eye reads that ragged column as the list being *sorted* by something,
-                        // which it is not. A steady row is what lets the faces beside them scan as
-                        // a column at all.
-                        //
-                        .lineLimit(2, reservesSpace: true)
+                // Somebody named you, or answered you. It used to turn the whole badge
+                // red, and red in a list of chats reads as an *error* — so it is its
+                // own mark now, an "@" beside the count, in the same colour as the
+                // count. What it says is who the messages are for, not how alarmed
+                // to be about them.
+                if room.isMentioned {
+                    Image(systemName: "at")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(accent.foreground(in: colorScheme))
+                        .frame(width: Theme.Size.unreadBadge, height: Theme.Size.unreadBadge)
+                        .background(mentionFill, in: Circle())
+                }
 
-                    Spacer(minLength: 0)
-
-                    if room.hasUnread || room.hasUnreadReactions {
-                        HStack(spacing: Theme.Spacing.tight) {
-                            // Somebody reacted. A heart of its own, and never a number on the
-                            // badge — a reaction is an answer to something already read, and
-                            // counting it as a message sent people into chats that had nothing
-                            // new in them. Telegram's mark, in Telegram's red.
-                            if room.hasUnreadReactions {
-                                Image(systemName: "heart.fill")
-                                    .font(.system(size: Theme.Size.unreadBadge * 0.5, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: Theme.Size.unreadBadge, height: Theme.Size.unreadBadge)
-                                    .background(room.isMuted ? Color.gray : Color.red, in: Circle())
-                            }
-
-                            // Somebody named you, or answered you. It used to turn the whole badge
-                            // red, and red in a list of chats reads as an *error* — so it is its
-                            // own mark now, an "@" beside the count, in the same colour as the
-                            // count. What it says is who the messages are for, not how alarmed
-                            // to be about them.
-                            if room.isMentioned {
-                                Image(systemName: "at")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(accent.foreground(in: colorScheme))
-                                    .frame(width: Theme.Size.unreadBadge, height: Theme.Size.unreadBadge)
-                                    .background(mentionFill, in: Circle())
-                            }
-
-                            // A count, not a sentence — but still formatted for the locale
-                            // rather than interpolated, so the digits are the right ones.
-                            //
-                            // Two colours — see `UnreadEmphasis`. The accent for a chat that
-                            // notifies you, grey for one you silenced: grey is a thing worth
-                            // saying, and the accent carries the ordinary case. On the mono theme
-                            // the accent is the foreground itself — black in the light, white in
-                            // the dark — with the page's colour written on it.
-                            //
-                            // A number when there is one to show, and a dot when there is not.
-                            // A muted room counts no notifications and still has new messages in
-                            // it, and a room flagged unread by hand has none at all — both used to
-                            // draw a badge with **0** written in it.
-                            Group {
-                                if room.hasUnreadCount {
-                                    Text(room.unreadNotifyingMessages, format: .number)
-                                        .font(.caption.weight(.semibold).monospacedDigit())
-                                        .foregroundStyle(badgeInk)
-                                        .padding(.horizontal, Theme.Spacing.close)
-                                        .frame(minWidth: Theme.Size.unreadBadge,
-                                               minHeight: Theme.Size.unreadBadge)
-                                } else if room.hasUnread && !room.isMentioned {
-                                    Circle().fill(.clear).frame(width: Theme.Size.unreadDot, height: Theme.Size.unreadDot)
-                                }
-                            }
-                            .background(room.hasUnread ? badgeFill : AnyShapeStyle(.clear), in: Capsule())
-                        }
+                // A count, not a sentence — but still formatted for the locale
+                // rather than interpolated, so the digits are the right ones.
+                //
+                // Two colours — see `UnreadEmphasis`. The accent for a chat that
+                // notifies you, grey for one you silenced: grey is a thing worth
+                // saying, and the accent carries the ordinary case. On the mono theme
+                // the accent is the foreground itself — black in the light, white in
+                // the dark — with the page's colour written on it.
+                //
+                // A number when there is one to show, and a dot when there is not.
+                // A muted room counts no notifications and still has new messages in
+                // it, and a room flagged unread by hand has none at all — both used to
+                // draw a badge with **0** written in it.
+                Group {
+                    if room.hasUnreadCount {
+                        Text(room.unreadNotifyingMessages, format: .number)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(badgeInk)
+                            .padding(.horizontal, Theme.Spacing.close)
+                            .frame(minWidth: Theme.Size.unreadBadge,
+                                   minHeight: Theme.Size.unreadBadge)
+                    } else if room.hasUnread && !room.isMentioned {
+                        Circle().fill(.clear).frame(width: Theme.Size.unreadDot, height: Theme.Size.unreadDot)
                     }
                 }
+                .background(room.hasUnread ? badgeFill : AnyShapeStyle(.clear), in: Capsule())
             }
         }
-        // The row's own height, rather than the one `List` gives it.
-        //
-        // Most of the gap between two chats was never ours: it is the system's row inset, and it
-        // is generous because it is sized for a single line of text — a settings row, a name in a
-        // list. A chat row is three lines tall on its own and does not need the same air around it,
-        // and with the faces enlarged the column of them was reading as a list of *cards* with the
-        // conversations a long way apart. Set here rather than at the `List`, so the invitation
-        // rows — which carry two buttons and genuinely want the room — keep the system's.
-        // In the Mac's sidebar, next to nothing: the sidebar draws its own margin round a row, and
-        // ours on top of it left a band of empty space either side of every chat.
-        .listRowInsets(compact
-                       ? EdgeInsets(top: Theme.Spacing.close, leading: Self.compactLeading,
-                                    bottom: Theme.Spacing.close, trailing: 0)
-                       : EdgeInsets(top: Theme.Spacing.normal, leading: Theme.Spacing.roomy,
-                                    bottom: Theme.Spacing.normal, trailing: Theme.Spacing.roomy))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityLabel)
     }
 
     /// Pinned chats wear a pin, tinted rather than grey — the row's one piece of *status*, which is

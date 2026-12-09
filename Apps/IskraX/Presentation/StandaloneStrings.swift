@@ -76,6 +76,7 @@ enum Strings {
         static let add = LocalizedStringResource("folders.add")
         static let cancel = LocalizedStringResource("folders.cancel")
         static let done = LocalizedStringResource("folders.done")
+        static let addToFolder = LocalizedStringResource("folders.addToFolder")
     }
 
     enum Problem {
@@ -260,6 +261,18 @@ enum Strings {
         enum Menu {
             static let addReaction = MessageMenu.addReaction
             static let removeReaction = MessageMenu.removeReaction
+            static let moreReactions = LocalizedStringResource("message.menu.moreReactions")
+            static let close = LocalizedStringResource("message.menu.close")
+            static let select = LocalizedStringResource("message.menu.select")
+            static func sentAt(_ date: String) -> LocalizedStringResource {
+                LocalizedStringResource("message.menu.sentAt", defaultValue: "Sent \(date)")
+            }
+            static func reaction(_ key: String, _ count: Int) -> LocalizedStringResource {
+                LocalizedStringResource("message.menu.reaction", defaultValue: "\(key), \(count) people")
+            }
+            static func reactors(_ count: Int) -> LocalizedStringResource {
+                LocalizedStringResource("message.menu.reactors", defaultValue: "\(count) reactions")
+            }
         }
     }
 
@@ -301,6 +314,25 @@ enum Strings {
         static let newChat = LocalizedStringResource("roomList.newChat")
         static let newRoom = LocalizedStringResource("roomList.newRoom")
         static let privateChat = LocalizedStringResource("roomList.privateChat")
+        static let pinned = LocalizedStringResource("roomList.pinned")
+        static let hasUnread = LocalizedStringResource("roomList.hasUnread")
+        static func draft(_ text: String) -> LocalizedStringResource {
+            LocalizedStringResource("roomList.draft", defaultValue: "Draft: \(text)")
+        }
+        enum Peek {
+            static let peek = LocalizedStringResource("roomList.peek.peek")
+            static let open = LocalizedStringResource("roomList.peek.open")
+            static let markRead = LocalizedStringResource("roomList.peek.markRead")
+            static let markUnread = LocalizedStringResource("roomList.peek.markUnread")
+            static let staysUnread = LocalizedStringResource("roomList.peek.staysUnread")
+            static let close = LocalizedStringResource("roomList.peek.close")
+        }
+        enum Swipe {
+            static let pin = LocalizedStringResource("roomList.swipe.pin")
+            static let unpin = LocalizedStringResource("roomList.swipe.unpin")
+            static let archive = LocalizedStringResource("roomList.swipe.archive")
+            static let unarchive = LocalizedStringResource("roomList.swipe.unarchive")
+        }
         enum New {
             static let createRoom = LocalizedStringResource("roomList.new.createRoom")
             static let publicRooms = LocalizedStringResource("roomList.new.publicRooms")
@@ -319,7 +351,15 @@ enum Strings {
         static let detailsTitle = LocalizedStringResource("room.detailsTitle")
         static let tryAgain = LocalizedStringResource("room.tryAgain")
         static let messagePlaceholder = LocalizedStringResource("room.composerPlaceholder")
+        static let yesterday = LocalizedStringResource("room.yesterday")
         static let send = LocalizedStringResource("room.send")
+        static let attach = LocalizedStringResource("room.attach")
+        static let attachPhoto = LocalizedStringResource("room.attachPhoto")
+        static let attachFile = LocalizedStringResource("room.attachFile")
+        static let recordVoice = LocalizedStringResource("voice.record")
+        static let emptyTitle = LocalizedStringResource("room.emptyTitle")
+        static let loadFailedTitle = LocalizedStringResource("room.loadFailedTitle")
+        static let loadFailedMessage = LocalizedStringResource("room.loadFailedMessage")
         static let sendFailedTitle = LocalizedStringResource("room.sendFailedTitle")
         static let editingMessage = LocalizedStringResource("room.editingMessage")
         static let doneEditing = LocalizedStringResource("folders.done")

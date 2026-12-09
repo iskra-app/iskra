@@ -220,3 +220,35 @@
 
 "iskraX.push.registered" = "Этот iPhone зарегистрирован в APNs";
 "iskraX.push.retry" = "Повторить регистрацию устройства";
+
+"message.menu.moreReactions" = "Другие реакции";
+"message.menu.sentAt" = "Отправлено %@";
+"message.menu.close" = "Закрыть меню";
+
+"room.attach" = "Добавить фото или файл";
+"room.attachPhoto" = "Фото или видео";
+"room.attachFile" = "Файл";
+"room.emptyTitle" = "Здесь пока пусто";
+"room.loadFailedTitle" = "Не удалось открыть чат";
+"room.loadFailedMessage" = "Сообщения на месте, но загрузить их не получилось. Проверьте соединение.";
+"voice.record" = "Записать голосовое";
+"roomList.swipe.markRead" = "Прочитано";
+"roomList.swipe.markUnread" = "Непрочитано";
+"roomList.swipe.pin" = "Закрепить";
+"roomList.swipe.unpin" = "Открепить";
+"roomList.swipe.archive" = "В архив";
+"roomList.swipe.unarchive" = "Из архива";
+"roomList.swipe.cancel" = "Отмена";
+"roomList.peek.peek" = "Подглядеть";
+"roomList.peek.open" = "Открыть чат";
+"roomList.peek.markRead" = "Отметить прочитанным";
+"roomList.peek.markUnread" = "Отметить непрочитанным";
+"roomList.peek.staysUnread" = "Вы только подглядываете, чат не отметится прочитанным";
+"roomList.peek.close" = "Закрыть предпросмотр";
+
+"roomList.pinned" = "Закреплённый чат";
+"roomList.draft" = "Черновик: %@";
+"roomList.hasUnread" = "Есть непрочитанные";
+"room.yesterday" = "Вчера";
+"message.menu.select" = "Выбрать";
+"folders.addToFolder" = "В папку";

@@ -20,22 +20,71 @@ struct RoomSummary {
 struct RoomRow: View {
     let room: RoomSummary
     var compact = false
+    var preview: IskraXGroupWire.RoomPreview?
+    var draft: String?
+    var pinned = false
+    var unread = false
+    var blocked = false
+    var needsInvitation = false
+
+    @Environment(\.accent) private var accent
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        HStack(spacing: Theme.Spacing.normal) {
+        ChatListRowLayout(name: room.name, compact: compact, isProtected: room.privacy == .protected,
+                          preview: previewText, date: preview?.timestampMs.map {
+                              Date(timeIntervalSince1970: Double($0) / 1_000)
+                          }) {
             IskraXAvatar(name: room.name, size: compact ? Theme.Size.roomAvatarCompact : Theme.Size.roomAvatar)
-            HStack(spacing: Theme.Spacing.tight) {
-                Text(room.name).font(.body.weight(.semibold)).lineLimit(1)
-                if room.privacy == .protected {
-                    Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary)
-                        .accessibilityLabel(Text(Strings.RoomList.privateChat))
-                }
+        } marks: {
+            if needsInvitation {
+                Image(systemName: "person.badge.plus")
+                    .accessibilityLabel(IskraXGroupStrings.text("Invite a verified device"))
             }
-            Spacer(minLength: 0)
+            if blocked {
+                Image(systemName: "person.crop.circle.badge.xmark")
+                    .accessibilityLabel(IskraXGroupStrings.text("Contact blocked"))
+            }
+            if pinned {
+                Image(systemName: "pin.fill").accessibilityLabel(Text(Strings.RoomList.pinned))
+            }
+            if let delivery {
+                Image(systemName: delivery.symbol).accessibilityLabel(Text(delivery.label))
+            }
+        } badge: {
+            if unread {
+                Circle().fill(accent.solid(in: scheme))
+                    .frame(width: Theme.Size.unreadDot, height: Theme.Size.unreadDot)
+                    .accessibilityLabel(Text(Strings.RoomList.hasUnread))
+            }
         }
-        .padding(.vertical, Theme.Spacing.tight)
-        .contentShape(.rect)
-        .accessibilityElement(children: .combine)
+        .font(.caption)
+    }
+
+    private var previewText: Text {
+        if let draft, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return Text(Strings.RoomList.draft(draft.split(whereSeparator: \.isNewline).joined(separator: " "))).italic()
+        }
+        guard let preview else { return Text(verbatim: " ") }
+        if preview.deleted { return Text(CoreStrings.Preview.deleted) }
+        if let file = preview.attachment {
+            if file.sticker == true {
+                return Text(Image(systemName: "face.smiling")) + Text(verbatim: " ") + Text("iskraX.sticker.title")
+            }
+            return Text(Image(systemName: "doc")) + Text(verbatim: " " + file.filename)
+        }
+        return Text(verbatim: preview.text ?? " ")
+    }
+
+    private var delivery: DeliveryStatus? {
+        guard preview?.outgoing == true else { return nil }
+        switch preview?.status {
+        case .queued: return .sending
+        case .sent: return .sent
+        case .read: return .read
+        case .failed: return .failed(.server)
+        case nil: return nil
+        }
     }
 }
 
@@ -132,7 +181,8 @@ struct ReplyPreview {
     let text: String
 }
 
-struct MessageReaction {
+struct MessageReaction: Identifiable {
+    var id: String { key }
     let key: String
     let count: Int
     let isMine: Bool
@@ -186,18 +236,41 @@ struct IskraXTextMessageRow: View {
     var onRetry: (() -> Void)?
 
     @AppStorage(MessageLayout.storageKey) private var layout: MessageLayout = .default
-    @AppStorage(QuickReaction.storageKey) private var quickReaction = QuickReaction.defaultKey
+    @State private var selectingText = false
 
     var body: some View {
         Group {
-            if layout == .compact { compactRow }
-            else { bubbleRow }
+            if layout == .compact {
+                IskraXMessageMenu(message: message, sections: sections, onReaction: reaction,
+                                   isPicture: stickerPreview != nil, isCompact: true) { compactRow }
+            } else {
+                bubbleRow
+            }
         }
-        .contextMenu { messageActions }
-        .accessibilityActions { messageActions }
-        .onTapGesture(count: 2) {
-            onReaction?(quickReaction)
+        .modifier(SwipeToReply(canReply: onReply != nil,
+                               dragsToward: layout == .bubbles && message.isOwn ? .leading : .trailing,
+                               onReply: { onReply?() }))
+        .pageSheet(isPresented: $selectingText) {
+            NavigationStack {
+                ScrollView {
+                    Text(message.kind.displayed)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                }
+                .navigationTitle(String(app: Strings.Message.Menu.select))
+                .toolbarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(String(app: Strings.Folders.done)) { selectingText = false }
+                    }
+                }
+            }
         }
+    }
+
+    private var reaction: ((String) -> Void)? {
+        onReaction.map { action in { action($0) } }
     }
 
     private var compactRow: some View {
@@ -223,29 +296,29 @@ struct IskraXTextMessageRow: View {
     }
 
     private var messageContent: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.close) {
-        if let quote = message.replyTo, let onOpenReply {
-            Button { onOpenReply(quote.eventID) } label: { quotation(sender: quote.senderName, text: quote.text) }
-                .buttonStyle(.plain)
-        }
-        if let stickerPreview, let image = Image(mediaData: stickerPreview) {
-            image.resizable().scaledToFit().frame(maxWidth: 140, maxHeight: 140)
-                .accessibilityLabel(Text("iskraX.sticker.title"))
-        } else if let file {
-            Button(action: file.open) {
-                Label {
-                    VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
-                        if file.sticker { Text("iskraX.sticker.title") }
-                        else { Text(file.name) }
-                        Text(file.size).font(.caption).foregroundStyle(.secondary)
-                    }
-                } icon: { Image(systemName: file.sticker ? "face.smiling" : "doc") }
+        VStack(alignment: .leading, spacing: Theme.Spacing.close) {
+            if let quote = message.replyTo, let onOpenReply {
+                IskraXMessageTapButton(waitsForDoubleTap: false) {
+                    onOpenReply(quote.eventID)
+                } label: { quotation(sender: quote.senderName, text: quote.text) }
             }
-            .buttonStyle(.plain)
-        } else {
-            Text(message.kind.displayed).textSelection(.enabled)
+            if let stickerPreview, let image = Image(mediaData: stickerPreview) {
+                image.resizable().scaledToFit().frame(maxWidth: 140, maxHeight: 140)
+                    .accessibilityLabel(Text("iskraX.sticker.title"))
+            } else if let file {
+                IskraXMessageTapButton(waitsForDoubleTap: onReaction != nil, action: file.open) {
+                    Label {
+                        VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+                            if file.sticker { Text("iskraX.sticker.title") }
+                            else { Text(file.name) }
+                            Text(file.size).font(.caption).foregroundStyle(.secondary)
+                        }
+                    } icon: { Image(systemName: file.sticker ? "face.smiling" : "doc") }
+                }
+            } else {
+                Text(message.kind.displayed)
+            }
         }
-    }
     }
 
     private var bubbleRow: some View {
@@ -259,13 +332,15 @@ struct IskraXTextMessageRow: View {
                 if !message.isOwn && !isOneToOne {
                     Text(message.senderName).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 }
-                messageContent
-                .messageBubble(message.isOwn ? .own : .incoming)
-                if !message.reactions.isEmpty {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: Theme.Spacing.tight) { reactionLabels }
-                        VStack(alignment: .leading, spacing: Theme.Spacing.tight) { reactionLabels }
-                    }
+                IskraXMessageMenu(message: message, sections: sections, onReaction: reaction,
+                                   isPicture: stickerPreview != nil) {
+                    messageContent
+                        .messageBubble(message.isOwn ? .own : .incoming)
+                        .overlay(alignment: message.isOwn ? .bottomLeading : .bottomTrailing) {
+                            BubbleReactions(message: message, onToggle: { onReaction?($0) },
+                                            allowChanges: onReaction != nil)
+                        }
+                        .padding(.bottom, message.reactions.isEmpty ? 0 : Theme.Reaction.overhang)
                 }
             }
             if !message.isOwn {
@@ -276,57 +351,34 @@ struct IskraXTextMessageRow: View {
         .padding(.top, Theme.Spacing.betweenSenders)
     }
 
-    @ViewBuilder private var messageActions: some View {
-        if let saveSticker {
-            Button(action: saveSticker) {
-                Label("iskraX.sticker.save", systemImage: "face.smiling")
-            }
-        }
-        if let onRetry {
-            Button(action: onRetry) {
-                Label { Text(Strings.Room.tryAgain) } icon: { Image(systemName: "arrow.clockwise") }
-            }
-        }
-        if let onReply {
-            Button(action: onReply) {
-                Label { Text(Strings.MessageMenu.reply) } icon: { Image(systemName: "arrowshape.turn.up.left") }
-            }
-        }
-        if let onReaction {
-            Button { onReaction(nil) } label: {
-                Label { Text(Strings.MessageMenu.addReaction) } icon: { Image(systemName: "face.smiling") }
-            }
-        }
-        if let onEdit {
-            Button(action: onEdit) {
-                Label { Text(Strings.MessageMenu.edit) } icon: { Image(systemName: "pencil") }
-            }
-        }
+    private var sections: [MessageMenuSection] {
+        var main: [MessageMenuAction] = []
+        if let onRetry { main.append(.init(title: Strings.Room.tryAgain, systemImage: "arrow.clockwise", perform: onRetry)) }
+        if let onReply { main.append(.init(title: Strings.MessageMenu.reply, systemImage: "arrowshape.turn.up.left", perform: onReply)) }
+        if let onEdit { main.append(.init(title: Strings.MessageMenu.edit, systemImage: "pencil", perform: onEdit)) }
         if case let .text(text) = message.kind, file == nil {
-            Button { copy(text) } label: {
-                Label { Text(Strings.MessageMenu.copy) } icon: { Image(systemName: "doc.on.doc") }
-            }
+            main.append(.init(title: Strings.MessageMenu.copy, systemImage: "doc.on.doc", perform: { Clipboard.copy(text) }))
+            main.append(.init(title: Strings.Message.Menu.select, systemImage: "text.cursor",
+                              perform: { selectingText = true }))
+        }
+        if let saveSticker {
+            main.append(.init(title: LocalizedStringResource("iskraX.sticker.save"), systemImage: "face.smiling", perform: saveSticker))
         }
         if let favorite {
-            Button(action: favorite.toggle) {
-                Label { Text(favorite.title) } icon: { Image(systemName: favorite.isSaved ? "star.slash" : "star") }
-            }
+            main.append(.init(title: favorite.title, systemImage: favorite.isSaved ? "star.slash" : "star", perform: favorite.toggle))
         }
-        if let readHere {
-            Button(action: readHere.mark) {
-                Label { Text(readHere.title) } icon: { Image(systemName: "bookmark") }
-            }
-        }
-        if let readReceipt {
-            Button(action: readReceipt.send) {
-                Label { Text(readReceipt.title) } icon: { Image(systemName: "eye") }
-            }
-        }
+        if let readHere { main.append(.init(title: readHere.title, systemImage: "bookmark", perform: readHere.mark)) }
+        if let readReceipt { main.append(.init(title: readReceipt.title, systemImage: "eye", perform: readReceipt.send)) }
+
+        var groups = main.isEmpty ? [] : [MessageMenuSection(actions: main)]
         if let onDelete {
-            Button(role: .destructive, action: onDelete) {
-                Label { Text(Strings.MessageMenu.delete) } icon: { Image(systemName: "trash") }
-            }
+            groups.append(.init(actions: [
+                .init(title: Strings.MessageMenu.delete, systemImage: "trash", manner: .destructive, perform: onDelete)
+            ]))
         }
+        let date = message.timestamp.formatted(date: .abbreviated, time: .standard)
+        groups.append(.init(actions: [.init(title: Strings.Message.Menu.sentAt(date), systemImage: "clock", manner: .fact)]))
+        return groups
     }
 
     private var messageMarks: some View {
@@ -347,32 +399,28 @@ struct IskraXTextMessageRow: View {
     }
 
     private var reactionLabels: some View {
-        ForEach(message.reactions, id: \.key) { reaction in
-            if let onReaction {
-                Button { onReaction(reaction.key) } label: { reactionLabel(reaction) }
-                    .buttonStyle(.plain)
-                    .accessibilityHint(Text(reaction.isMine ? Strings.MessageMenu.removeReaction : Strings.MessageMenu.addReaction))
-            } else {
-                reactionLabel(reaction)
-            }
+        ForEach(message.reactions) { reaction in
+            ReactionPill(reaction: reaction) { onReaction?(reaction.key) }
+                .disabled(onReaction == nil)
         }
     }
 
-    private func reactionLabel(_ reaction: MessageReaction) -> some View {
-        Text("\(reaction.key) \(reaction.count)")
-            .font(.caption)
-            .padding(.horizontal, Theme.Spacing.close)
-            .padding(.vertical, Theme.Spacing.tight)
-            .background(reaction.isMine ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12), in: Capsule())
-    }
+}
 
-    private func copy(_ text: String) {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #else
-        UIPasteboard.general.string = text
-        #endif
+private struct IskraXMessageTapButton<Label: View>: View {
+    @Environment(\.messageTaps) private var taps
+    let waitsForDoubleTap: Bool
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        Button {
+            if waitsForDoubleTap, let taps { taps.single(action) }
+            else if taps?.wasSpentByPress() != true { action() }
+        } label: {
+            label()
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -383,10 +431,13 @@ struct IskraXTextComposer: View {
     var canSubmit = true
     var onFocusChange: ((Bool) -> Void)?
     let onSend: () -> Void
-    var onChooseAttachment: (() -> Void)?
+    var onChooseAttachment: ((IskraXGroupAttachmentSheet.Source) -> Void)?
     var onChooseSticker: (() -> Void)?
     @FocusState private var draftFocused: Bool
     @State private var selection: TextSelection?
+    @State private var attachmentsOpen = false
+    @State private var controlsHeight: CGFloat = Theme.Size.composerControl
+    @Namespace private var attachmentGlass
     @ScaledSize(Theme.Size.composerControl) private var control
 
     var body: some View {
@@ -404,12 +455,17 @@ struct IskraXTextComposer: View {
             }
             NavigationGlassGroup(spacing: Theme.Spacing.close) {
                 HStack(alignment: .bottom, spacing: Theme.Spacing.close) {
-                    if let onChooseAttachment, context?.isEditing != true {
-                        Button(action: onChooseAttachment) {
-                            ComposerControlIcon(symbol: "plus", size: control)
+                    if onChooseAttachment != nil, context?.isEditing != true {
+                        Button {
+                            withAnimation(attachmentMorph) { attachmentsOpen.toggle() }
+                        } label: {
+                            ComposerControlIcon(symbol: "plus", size: control,
+                                                rotation: .degrees(attachmentsOpen ? 45 : 0))
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(Text(IskraXGroupAttachmentStrings.label("Attach file")))
+                        .navigationGlassID("attach", in: attachmentGlass)
+                        .accessibilityLabel(Text(Strings.Room.attach))
+                        .accessibilityAddTraits(attachmentsOpen ? .isSelected : [])
                     }
                     TextField(String(app: Strings.Room.messagePlaceholder), text: $draft,
                               selection: $selection, axis: .vertical)
@@ -440,11 +496,41 @@ struct IskraXTextComposer: View {
                     .accessibilityLabel(Text(context?.isEditing == true ? Strings.Room.doneEditing : Strings.Room.send))
                     .disabled(!canSubmit || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { controlsHeight = $0 }
+                .overlay(alignment: .bottomLeading) {
+                    if attachmentsOpen, let onChooseAttachment, context?.isEditing != true {
+                        VStack(alignment: .leading, spacing: Theme.Spacing.close) {
+                            attachmentChoice(.photos, title: Strings.Room.attachPhoto, systemImage: "photo", choose: onChooseAttachment)
+                            attachmentChoice(.file, title: Strings.Room.attachFile, systemImage: "doc", choose: onChooseAttachment)
+                            attachmentChoice(.voice, title: Strings.Room.recordVoice, systemImage: "mic", choose: onChooseAttachment)
+                        }
+                        .padding(.bottom, controlsHeight + Theme.Spacing.close)
+                    }
+                }
             }
         }
         .padding(.horizontal, Theme.Spacing.normal)
         .padding(.bottom, Theme.Spacing.close)
         .onChange(of: draftFocused) { _, focused in onFocusChange?(focused) }
+    }
+
+    private var attachmentMorph: Animation { .spring(duration: Theme.Timing.attachPanel, bounce: 0.3) }
+
+    private func attachmentChoice(_ source: IskraXGroupAttachmentSheet.Source, title: LocalizedStringResource,
+                                  systemImage: String, choose: @escaping (IskraXGroupAttachmentSheet.Source) -> Void) -> some View {
+        Button {
+            draftFocused = false
+            withAnimation(attachmentMorph) { attachmentsOpen = false }
+            choose(source)
+        } label: {
+            ComposerAttachmentLabel(title: title, systemImage: systemImage)
+                .frame(height: control, alignment: .leading)
+                .navigationGlass(in: .capsule)
+                .navigationGlassID(source, in: attachmentGlass)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .transition(.navigationGlassGrowth(from: .bottomLeading))
     }
 }
 

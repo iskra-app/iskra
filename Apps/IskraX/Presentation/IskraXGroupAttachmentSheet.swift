@@ -13,8 +13,10 @@ enum IskraXGroupAttachmentStrings {
 }
 
 struct IskraXGroupAttachmentSheet: View {
+    enum Source: Hashable, Sendable { case photos, file, voice }
+
     enum Mode: Identifiable {
-        case send(String?, sticker: Data? = nil)
+        case send(String?, sticker: Data? = nil, source: Source? = nil)
         case download(String, IskraXGroupWire.Attachment, saveSticker: Bool = false)
 
         var id: String {
@@ -112,6 +114,7 @@ struct IskraXGroupAttachmentSheet: View {
     @State private var stickerSaved = false
     @State private var stickerIdentity: String?
     @State private var showRoute = false
+    @State private var startedSource = false
     @State private var speechTask: Task<Void, Never>?
     @State private var transcript: String?
     @State private var speechProblem: String.LocalizationValue?
@@ -120,7 +123,7 @@ struct IskraXGroupAttachmentSheet: View {
         NavigationStack {
             Form {
                 switch mode {
-                case .send(_, let sticker):
+                case .send(_, let sticker, _):
                     if let sticker, let image = Image(mediaData: sticker) {
                         image.resizable().scaledToFit().frame(height: 110).accessibilityLabel(Text("iskraX.sticker.title"))
                     } else {
@@ -213,9 +216,14 @@ struct IskraXGroupAttachmentSheet: View {
         .task {
             if let stored = try? JSONDecoder().decode(Route.self, from: savedRoute) { route = stored }
             await loadRoute()
+            guard !startedSource, !Task.isCancelled else { return }
+            startedSource = true
             switch mode {
-            case .send(_, let sticker) where sticker != nil:
+            case .send(_, let sticker, _) where sticker != nil:
                 if mayStart { start() }
+            case .send(_, _, .photos): choosingFromLibrary = true
+            case .send(_, _, .file): pick(.file)
+            case .send(_, _, .voice): record()
             case .download(_, _, let saveSticker) where saveSticker:
                 if mayStart { start() }
             default: break
@@ -734,7 +742,7 @@ struct IskraXGroupAttachmentSheet: View {
     private var mayStart: Bool {
         guard routeLoaded, !speechLocked else { return false }
         switch mode {
-        case .send(_, let sticker):
+        case .send(_, let sticker, _):
             return (source != nil || voicePrepared || sticker != nil) && !recording && route.configured(usingProxy: usingGroupProxy)
                 && photoTask == nil && editing == nil && libraryImport == nil
         case .download: return true
@@ -795,7 +803,7 @@ struct IskraXGroupAttachmentSheet: View {
                 if usingGroupProxy { encodedRoute.removeValue(forKey: "address") }
                 let configured = route.configured(usingProxy: usingGroupProxy)
                 switch mode {
-                case .send(let reply, let sticker):
+                case .send(let reply, let sticker, _):
                     sent = try await stage(reply: reply, route: encodedRoute, sticker: sticker)
                 case .download(let event, let file, let saveSticker):
                     let identity = file.sticker == true ? try await account.activeMediaIdentity() : nil

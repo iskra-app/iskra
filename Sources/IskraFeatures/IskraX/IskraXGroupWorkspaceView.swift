@@ -91,9 +91,19 @@ enum IskraXGroupWire {
         let sticker: Bool?
     }
 
+    struct RoomPreview: Decodable, Equatable {
+        let text: String?
+        let attachment: Attachment?
+        let deleted: Bool
+        let timestampMs: Int64?
+        let status: Line.Status?
+        let outgoing: Bool
+    }
+
     struct Snapshot: Decodable {
         let published: Bool?
         let publicRooms: [PublicRoom]?
+        let preview: RoomPreview?
         let capabilities: [String]?
         let room: Room?
         let rooms: [Room]?
@@ -477,6 +487,7 @@ struct IskraXGroupWorkspaceView: View {
     let profilePhoto: Data?
     let onSettings: ((SettingsContext) -> Void)?
     @State private var compactColumn: NavigationSplitViewColumn = .sidebar
+    @Environment(\.chatPeek) private var chatPeek
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -484,6 +495,11 @@ struct IskraXGroupWorkspaceView: View {
     @State private var organization: IskraXGroupOrganization
 
     @State private var rooms: [Wire.Room] = []
+    #if ISKRA_X_STANDALONE
+    @State private var roomPreviews: [String: Wire.RoomPreview] = [:]
+    @State private var previewGeneration = 0
+    @State private var choosingRoomFolder: Wire.Room?
+    #endif
     @State private var selected: Wire.Room?
     @State private var favoriteFocus: String?
     @State private var archived = false
@@ -566,6 +582,11 @@ struct IskraXGroupWorkspaceView: View {
         .pageSheet(item: $organizationPage, onDismiss: { Task { await refreshOrganization() } }) { page in
             IskraXGroupOrganizationView(page: page, organization: organization, rooms: rooms, openFavorite: openFavorite)
         }
+        #if ISKRA_X_STANDALONE
+        .pageSheet(item: $choosingRoomFolder) { room in
+            roomFolderMembership(room)
+        }
+        #endif
         .pageSheet(item: $directSetup, onDismiss: finishDirectSetup) { setup in
             NavigationStack {
                 IskraXGroupInviteContactView(account: account, room: setup.room, startsDirect: true,
@@ -732,7 +753,12 @@ struct IskraXGroupWorkspaceView: View {
     }
 
     private func conversation(_ room: Wire.Room) -> some View {
-        IskraXGroupConversation(account: account, room: room, drafts: drafts, organization: organization, focus: favoriteFocus) {
+        IskraXGroupConversation(account: account, room: room, drafts: drafts, organization: organization, focus: favoriteFocus,
+                                onPreview: { preview in
+            #if ISKRA_X_STANDALONE
+            roomPreviews[room.id] = preview
+            #endif
+        }) {
             rooms.removeAll { $0.id == room.id }
             selected = nil
             compactColumn = .sidebar
@@ -935,6 +961,7 @@ struct IskraXGroupWorkspaceView: View {
         let pinned = settings?.pinnedRooms.contains(room.id) == true
         let unread = settings?.unreadRooms.contains(room.id) == true
         return Button {
+            guard chatPeek?.isPeeking(at: room.id) != true else { return }
             if room.needsDirectInvitation {
                 directSetup = DirectSetup(room: room)
                 return
@@ -942,6 +969,12 @@ struct IskraXGroupWorkspaceView: View {
             favoriteFocus = nil
             selectRoom(room)
         } label: {
+            #if ISKRA_X_STANDALONE
+            RoomRow(room: RoomSummary(id: room.id, name: room.name, kind: room.direct == nil ? .group : .direct, privacy: .protected),
+                    compact: sidebarChrome, preview: roomPreviews[room.id], draft: drafts.rooms[room.id]?.text,
+                    pinned: pinned, unread: unread, blocked: room.direct?.blocked == true,
+                    needsInvitation: room.needsDirectInvitation)
+            #else
             HStack(spacing: Theme.Spacing.close) {
                 RoomRow(room: RoomSummary(id: room.id, name: room.name, kind: room.direct == nil ? .group : .direct, privacy: .protected),
                         compact: sidebarChrome)
@@ -962,9 +995,44 @@ struct IskraXGroupWorkspaceView: View {
                         .accessibilityLabel(IskraXGroupStrings.text("Unread"))
                 }
             }
+            #endif
         }
         .buttonStyle(.plain)
+        #if ISKRA_X_STANDALONE
+        .task(id: previewGeneration) { await loadRoomPreview(room.id) }
+        .modifier(IskraXChatPeekGesture(enabled: room.status == .active && !room.needsDirectInvitation) { openPeek(room) })
+        .swipeActions(edge: .leading) {
+            if organization.shared, room.status == .active {
+                Button { Task { await organization.apply(.manualUnread(room: room.id, unread: !unread)) } } label: {
+                    Label(unread ? Strings.RoomList.Peek.markRead : Strings.RoomList.Peek.markUnread,
+                          systemImage: unread ? "envelope.open" : "envelope.badge")
+                }
+                .tint(.blue)
+                Button { Task { await organization.apply(.pin(room: room.id, pinned: !pinned)) } } label: {
+                    Label(pinned ? Strings.RoomList.Swipe.unpin : Strings.RoomList.Swipe.pin,
+                          systemImage: pinned ? "pin.slash" : "pin")
+                }
+                .tint(.orange)
+            }
+        }
+        .swipeActions(edge: .trailing) {
+            if organization.shared, room.status == .active {
+                let isArchived = settings?.archivedRooms.contains(room.id) == true
+                Button { Task { await organization.apply(.archive(room: room.id, archived: !isArchived)) } } label: {
+                    Label(isArchived ? Strings.RoomList.Swipe.unarchive : Strings.RoomList.Swipe.archive,
+                          systemImage: isArchived ? "tray.and.arrow.up" : "archivebox")
+                }
+                .tint(.gray)
+            }
+        }
+        #endif
+        #if !ISKRA_X_STANDALONE || os(macOS)
         .contextMenu {
+            #if ISKRA_X_STANDALONE && os(macOS)
+            if room.status == .active && !room.needsDirectInvitation {
+                Button { openPeek(room) } label: { Label(Strings.RoomList.Peek.peek, systemImage: "eye") }
+            }
+            #endif
             if organization.shared, let settings, room.status == .active {
                 let isArchived = settings.archivedRooms.contains(room.id)
                 Button {
@@ -997,7 +1065,85 @@ struct IskraXGroupWorkspaceView: View {
                 }
             }
         }
+        #endif
     }
+
+    #if ISKRA_X_STANDALONE
+    private func roomFolderMembership(_ room: Wire.Room) -> some View {
+        NavigationStack {
+            Form {
+                Section {
+                    ForEach(organization.settings?.folders ?? []) { folder in
+                        let included = folder.rooms.contains(room.id)
+                        Button {
+                            Task { await organization.apply(.folderRoom(folder: folder.id, room: room.id, present: !included)) }
+                        } label: {
+                            HStack {
+                                Label(folder.name, systemImage: "folder")
+                                Spacer()
+                                SelectionMark(isOn: included)
+                            }
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(organization.busy)
+                    }
+                }
+            }
+            .formStyle(.groupedRows)
+            .navigationTitle(room.name)
+            .toolbarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(String(app: Strings.Folders.done)) { choosingRoomFolder = nil }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func loadRoomPreview(_ id: String) async {
+        guard capabilities.contains("group_room_preview"),
+              let reply = try? await Wire.send(.init(command: "preview", room: id), via: account),
+              !Task.isCancelled, rooms.contains(where: { $0.id == id }), selected?.id != id else { return }
+        roomPreviews[id] = reply.preview
+    }
+
+    private func openPeek(_ room: Wire.Room) {
+        guard room.status == .active, !room.needsDirectInvitation, let chatPeek else { return }
+        let open = { favoriteFocus = nil; selectRoom(room) }
+        let settings = organization.settings
+        let unread = settings?.unreadRooms.contains(room.id) == true
+        var actions = [
+            MessageMenuAction(title: Strings.RoomList.Peek.open, systemImage: "arrow.up.forward.app", perform: open)
+        ]
+        if organization.shared, let settings {
+            let pinned = settings.pinnedRooms.contains(room.id)
+            let archived = settings.archivedRooms.contains(room.id)
+            actions += [
+                .init(title: unread ? Strings.RoomList.Peek.markRead : Strings.RoomList.Peek.markUnread,
+                      systemImage: unread ? "envelope.open" : "envelope.badge",
+                      perform: { Task { await organization.apply(.manualUnread(room: room.id, unread: !unread)) } }),
+                .init(title: pinned ? Strings.RoomList.Swipe.unpin : Strings.RoomList.Swipe.pin,
+                      systemImage: pinned ? "pin.slash" : "pin",
+                      perform: { Task { await organization.apply(.pin(room: room.id, pinned: !pinned)) } }),
+                .init(title: archived ? Strings.RoomList.Swipe.unarchive : Strings.RoomList.Swipe.archive,
+                      systemImage: archived ? "tray.and.arrow.up" : "archivebox",
+                      perform: { Task { await organization.apply(.archive(room: room.id, archived: !archived)) } })
+            ]
+            if !settings.folders.isEmpty {
+                actions.append(.init(title: Strings.Folders.addToFolder, systemImage: "folder.badge.plus",
+                                     perform: { choosingRoomFolder = room }))
+            }
+        }
+        chatPeek.present(ChatPeekPresentation(
+            id: room.id, name: room.name, hasUnread: unread,
+            avatar: AnyView(IskraXAvatar(name: room.name, size: Theme.Size.avatarToolbar)),
+            conversation: AnyView(IskraXChatPeekTimeline(account: account, room: room)),
+            actions: actions, onOpen: open
+        ))
+    }
+    #endif
 
     private func refreshOrganization() async {
         guard capabilities.contains("group_organization") else {
@@ -1044,6 +1190,10 @@ struct IskraXGroupWorkspaceView: View {
             }
             self.rooms = rooms
             capabilities = Set(reply.capabilities ?? [])
+            #if ISKRA_X_STANDALONE
+            roomPreviews = roomPreviews.filter { key, _ in rooms.contains { $0.id == key } }
+            previewGeneration += 1
+            #endif
             opened = true
             await refreshOrganization()
         } catch is CancellationError {
@@ -1137,6 +1287,7 @@ struct IskraXGroupConversation: View {
     let room: Wire.Room
     let drafts: IskraXGroupDrafts
     let focus: String?
+    let onPreview: (Wire.RoomPreview?) -> Void
     let onEnableSettings: () -> Void
     @State private var organization: IskraXGroupOrganization
     @State private var focusedFavorite = false
@@ -1187,11 +1338,13 @@ struct IskraXGroupConversation: View {
     #endif
 
     init(account: IskraXAccountClient, room: Wire.Room, drafts: IskraXGroupDrafts,
-         organization: IskraXGroupOrganization? = nil, focus: String? = nil, onEnableSettings: @escaping () -> Void) {
+         organization: IskraXGroupOrganization? = nil, focus: String? = nil,
+         onPreview: @escaping (Wire.RoomPreview?) -> Void = { _ in }, onEnableSettings: @escaping () -> Void) {
         self.account = account
         self.room = room
         self.drafts = drafts
         self.focus = focus
+        self.onPreview = onPreview
         self.onEnableSettings = onEnableSettings
         _organization = State(initialValue: organization ?? IskraXGroupOrganization(account: account))
     }
@@ -1341,6 +1494,9 @@ struct IskraXGroupConversation: View {
             #endif
         }
         .task { await load() }
+        .onChange(of: projectedPreview, initial: true) { _, preview in
+            if presentation != nil { onPreview(preview) }
+        }
         .task(id: deliveryAttempt) {
             guard deliveryAttempt > 0, scenePhase == .active else { return }
             await deliverQueuedChanges()
@@ -1554,8 +1710,8 @@ struct IskraXGroupConversation: View {
             } else {
                 Task { await send() }
             }
-        }, onChooseAttachment: presentation?.capabilities.contains("native_attachments") == true ? {
-            attachmentTransfer = .send(replyingTo)
+        }, onChooseAttachment: presentation?.capabilities.contains("native_attachments") == true ? { source in
+            attachmentTransfer = .send(replyingTo, source: source)
         } : nil, onChooseSticker: presentation?.capabilities.contains("native_stickers") == true ? {
             showingStickers = true
         } : nil)
@@ -1719,6 +1875,13 @@ struct IskraXGroupConversation: View {
         syncReport = nil
         deliveryUnavailable = false
         deliveryAttempt += 1
+    }
+
+    private var projectedPreview: Wire.RoomPreview? {
+        lines.last.map {
+            Wire.RoomPreview(text: $0.text.map { String($0.prefix(240)) }, attachment: $0.attachment,
+                             deleted: $0.deleted, timestampMs: $0.timestampMs, status: $0.status, outgoing: $0.outgoing)
+        }
     }
 
     private func deliverQueuedChanges() async {

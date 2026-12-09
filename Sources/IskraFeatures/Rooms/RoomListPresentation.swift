@@ -265,3 +265,53 @@ struct SheetSearchField: View {
     }
 }
 #endif
+
+
+/// The original list row. Transports project their own preview and status into the same slots.
+struct ChatListRowLayout<Avatar: View, Marks: View, Badge: View>: View {
+    let name: String
+    let compact: Bool
+    let isProtected: Bool
+    var isTyping = false
+    let preview: Text
+    let date: Date?
+    @ViewBuilder let avatar: Avatar
+    @ViewBuilder let marks: Marks
+    @ViewBuilder let badge: Badge
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.normal) {
+            avatar
+            VStack(alignment: .leading, spacing: compact ? Theme.Spacing.withinRun : Theme.Spacing.tight) {
+                HStack(spacing: Theme.Spacing.tight) {
+                    Text(name).font(.body.weight(.semibold)).lineLimit(1)
+                    if isProtected {
+                        Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    Spacer(minLength: 0)
+                    marks
+                    if let date {
+                        Text(RoomTimestamp.label(for: date, locale: locale)).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                HStack(alignment: .top, spacing: Theme.Spacing.close) {
+                    preview.font(.subheadline)
+                        .foregroundStyle(isTyping ? AnyShapeStyle(.accentInk) : AnyShapeStyle(.secondary))
+                        .contentTransition(.opacity)
+                        .animation(.smooth(duration: Theme.Timing.chrome), value: isTyping)
+                        .lineLimit(2, reservesSpace: true)
+                    Spacer(minLength: 0)
+                    badge
+                }
+            }
+        }
+        .listRowInsets(compact
+                       ? EdgeInsets(top: Theme.Spacing.close, leading: 0, bottom: Theme.Spacing.close, trailing: 0)
+                       : EdgeInsets(top: Theme.Spacing.normal, leading: Theme.Spacing.roomy,
+                                    bottom: Theme.Spacing.normal, trailing: Theme.Spacing.roomy))
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+    }
+}

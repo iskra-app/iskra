@@ -80,12 +80,22 @@ targets:
       - path: ../../Sources/IskraFeatures/SignIn/SignInPresentation.swift
       - path: ../../Sources/IskraFeatures/Recovery/RecoveryPresentation.swift
       - path: ../../Sources/IskraFeatures/Rooms/RoomSearchField.swift
+      - path: ../../Sources/IskraFeatures/Rooms/RoomTimestamp.swift
       - path: ../../Sources/IskraFeatures/Rooms/RoomListPresentation.swift
       - path: ../../Sources/IskraFeatures/Rooms/ComposerControlIcon.swift
       - path: ../../Sources/IskraFeatures/Rooms/ProfileActionTile.swift
       - path: ../../Sources/IskraFeatures/Rooms/ComposerReturnKey.swift
       - path: ../../Sources/IskraFeatures/Rooms/EmojiPanel.swift
       - path: ../../Sources/IskraFeatures/Rooms/EmojiCatalog.swift
+      - path: ../../Sources/IskraFeatures/Rooms/MessageMenu.swift
+      - path: ../../Sources/IskraFeatures/Rooms/MessageMenuOverlay.swift
+      - path: ../../Sources/IskraFeatures/Rooms/ChatPeekPresentation.swift
+      - path: ../../Sources/IskraFeatures/Rooms/MessageGestures.swift
+      - path: ../../Sources/IskraFeatures/Rooms/MessageHold.swift
+      - path: ../../Sources/IskraFeatures/Rooms/MessageTaps.swift
+      - path: ../../Sources/IskraFeatures/Rooms/MessageReactions.swift
+      - path: ../../Sources/IskraFeatures/Rooms/MenuCurtain.swift
+      - path: ../../Sources/IskraFeatures/Rooms/SelectionMark.swift
       - path: ../../Sources/IskraFeatures/Support/PageSheet.swift
       - path: ../../Sources/IskraFeatures/Support/InterfaceWash.swift
       - path: ../../Sources/IskraFeatures/Support/QRCode.swift

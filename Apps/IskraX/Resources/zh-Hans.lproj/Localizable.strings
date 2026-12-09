@@ -220,3 +220,35 @@
 
 "iskraX.push.registered" = "This iPhone is registered with APNs";
 "iskraX.push.retry" = "Retry device registration";
+
+"message.menu.moreReactions" = "更多回应";
+"message.menu.sentAt" = "发送于 %@";
+"message.menu.close" = "关闭菜单";
+
+"room.attach" = "添加照片或文件";
+"room.attachPhoto" = "照片或视频";
+"room.attachFile" = "文件";
+"room.emptyTitle" = "这里还什么都没有";
+"room.loadFailedTitle" = "没能打开聊天";
+"room.loadFailedMessage" = "消息还在，只是没能加载出来。请检查网络。";
+"voice.record" = "录制语音消息";
+"roomList.swipe.markRead" = "已读";
+"roomList.swipe.markUnread" = "未读";
+"roomList.swipe.pin" = "置顶";
+"roomList.swipe.unpin" = "取消置顶";
+"roomList.swipe.archive" = "归档";
+"roomList.swipe.unarchive" = "取消归档";
+"roomList.swipe.cancel" = "取消";
+"roomList.peek.peek" = "偷看一眼";
+"roomList.peek.open" = "打开聊天";
+"roomList.peek.markRead" = "标为已读";
+"roomList.peek.markUnread" = "标为未读";
+"roomList.peek.staysUnread" = "只是偷看一眼，不会标为已读";
+"roomList.peek.close" = "关闭预览";
+
+"roomList.pinned" = "已置顶的聊天";
+"roomList.draft" = "草稿：%@";
+"roomList.hasUnread" = "有未读";
+"room.yesterday" = "昨天";
+"message.menu.select" = "选择";
+"folders.addToFolder" = "加入文件夹";

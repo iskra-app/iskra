@@ -220,3 +220,35 @@
 
 "iskraX.push.registered" = "This iPhone is registered with APNs";
 "iskraX.push.retry" = "Retry device registration";
+
+"message.menu.moreReactions" = "More reactions";
+"message.menu.sentAt" = "Sent %@";
+"message.menu.close" = "Close the menu";
+
+"room.attach" = "Add a photo or file";
+"room.attachPhoto" = "Photo or video";
+"room.attachFile" = "File";
+"room.emptyTitle" = "Nothing here yet";
+"room.loadFailedTitle" = "Couldn’t open this chat";
+"room.loadFailedMessage" = "Your messages are still there, but they didn’t load. Check your connection.";
+"voice.record" = "Record a voice message";
+"roomList.swipe.markRead" = "Read";
+"roomList.swipe.markUnread" = "Unread";
+"roomList.swipe.pin" = "Pin";
+"roomList.swipe.unpin" = "Unpin";
+"roomList.swipe.archive" = "Archive";
+"roomList.swipe.unarchive" = "Unarchive";
+"roomList.swipe.cancel" = "Cancel";
+"roomList.peek.peek" = "Peek";
+"roomList.peek.open" = "Open chat";
+"roomList.peek.markRead" = "Mark as read";
+"roomList.peek.markUnread" = "Mark as unread";
+"roomList.peek.staysUnread" = "Just peeking, so nothing gets marked as read";
+"roomList.peek.close" = "Close preview";
+
+"roomList.pinned" = "Pinned chat";
+"roomList.draft" = "Draft: %@";
+"roomList.hasUnread" = "Unread";
+"room.yesterday" = "Yesterday";
+"message.menu.select" = "Select";
+"folders.addToFolder" = "Add to folder";

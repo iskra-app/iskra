@@ -220,3 +220,35 @@
 
 "iskraX.push.registered" = "This iPhone is registered with APNs";
 "iskraX.push.retry" = "Retry device registration";
+
+"message.menu.moreReactions" = "ほかのリアクション";
+"message.menu.sentAt" = "送信: %@";
+"message.menu.close" = "メニューを閉じる";
+
+"room.attach" = "写真やファイルを追加";
+"room.attachPhoto" = "写真またはビデオ";
+"room.attachFile" = "ファイル";
+"room.emptyTitle" = "まだ何もありません";
+"room.loadFailedTitle" = "チャットを開けませんでした";
+"room.loadFailedMessage" = "メッセージは残っていますが、読み込めませんでした。接続を確認してください。";
+"voice.record" = "ボイスメッセージを録音";
+"roomList.swipe.markRead" = "既読";
+"roomList.swipe.markUnread" = "未読";
+"roomList.swipe.pin" = "ピン留め";
+"roomList.swipe.unpin" = "ピン留めを外す";
+"roomList.swipe.archive" = "アーカイブ";
+"roomList.swipe.unarchive" = "アーカイブ解除";
+"roomList.swipe.cancel" = "キャンセル";
+"roomList.peek.peek" = "のぞき見";
+"roomList.peek.open" = "チャットを開く";
+"roomList.peek.markRead" = "既読にする";
+"roomList.peek.markUnread" = "未読にする";
+"roomList.peek.staysUnread" = "のぞいているだけなので、既読にはなりません";
+"roomList.peek.close" = "プレビューを閉じる";
+
+"roomList.pinned" = "ピン留めしたチャット";
+"roomList.draft" = "下書き：%@";
+"roomList.hasUnread" = "未読あり";
+"room.yesterday" = "昨日";
+"message.menu.select" = "選択";
+"folders.addToFolder" = "フォルダへ";
