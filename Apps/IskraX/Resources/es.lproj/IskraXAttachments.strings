@@ -1,0 +1,12 @@
+"Attach file" = "Adjuntar archivo";
+"Choose a file" = "Elegir un archivo";
+"Server socket address" = "Dirección y puerto del servidor";
+"Choose trusted DER certificate" = "Elegir certificado DER de confianza";
+"Replace trusted DER certificate" = "Reemplazar certificado DER de confianza";
+"Blossom upload mode" = "Modo de carga de Blossom";
+"Blossom connection" = "Conexión a Blossom";
+"Share verified file" = "Compartir archivo verificado";
+"Could not transfer the file. Check the Blossom connection and retry." = "No se pudo transferir el archivo. Comprueba la conexión a Blossom e inténtalo de nuevo.";
+"Download attachment" = "Descargar archivo adjunto";
+"Encrypt and queue file" = "Cifrar y poner el archivo en cola";
+"Verify and open file" = "Verificar y abrir archivo";

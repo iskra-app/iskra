@@ -310,21 +310,43 @@ public actor IskraXAccountClient {
                                    closeOnCancellation: true)
     }
 
+    public func stageGroupAttachment(_ body: Data) async throws -> Data {
+        try await requestWorkspace(body, sessions: Self.groupSessions, sessionID: groupSessionID,
+                                   companion: .attachments)
+    }
+
+    public func restoreGroupAttachment(_ body: Data) async throws -> Data {
+        try await requestWorkspace(body, sessions: Self.attachmentSessions, sessionID: attachmentSessionID,
+                                   companion: .groups, closeOnCancellation: true)
+    }
+
     private func requestWorkspace(_ body: Data, sessions: IskraXScopedSessions<WorkspaceSession>,
-                                  sessionID: UUID, closeOnCancellation: Bool = false) async throws -> Data {
+                                  sessionID: UUID, companion: WorkspaceKind? = nil,
+                                  closeOnCancellation: Bool = false) async throws -> Data {
         try Task.checkCancellation()
-        let session = try Self.lifecycle.withLock {
+        let binding: (sessions: IskraXScopedSessions<WorkspaceSession>, id: UUID, field: String)? = switch companion {
+        case .groups: (Self.groupSessions, groupSessionID, "group_handle")
+        case .attachments: (Self.attachmentSessions, attachmentSessionID, "attachment_handle")
+        case nil: nil
+        }
+        let (session, requestBody, companionHandle) = try Self.lifecycle.withLock {
             guard id != 0, !recoveryOnly, scope.state == nil, let session = sessions.get(sessionID) else {
                 throw IskraXFixtureClient.Failure.storage
             }
-            return session
+            guard let binding else { return (session, body, nil as UInt64?) }
+            guard let companion = binding.sessions.get(binding.id),
+                  var object = try JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+                throw IskraXFixtureClient.Failure.storage
+            }
+            object[binding.field] = companion.handle
+            return (session, try JSONSerialization.data(withJSONObject: object), companion.handle)
         }
         // Keep the loaded ABI alive while Rust is working. Closing its session
         // cancels in-flight relay I/O without holding the app lifecycle lock.
         let pending = Task.detached {
             try Task.checkCancellation()
             return try withExtendedLifetime(session.library) {
-                let output = body.withUnsafeBytes { bytes in
+                let output = requestBody.withUnsafeBytes { bytes in
                     session.request(session.handle, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
                 }
                 guard let output else { throw IskraXFixtureClient.Failure.invalidResponse }
@@ -346,6 +368,9 @@ public actor IskraXAccountClient {
         return try Self.lifecycle.withLock {
             guard id != 0, !recoveryOnly, scope.state == nil,
                   sessions.get(sessionID)?.handle == session.handle else {
+                throw IskraXFixtureClient.Failure.storage
+            }
+            if let binding, binding.sessions.get(binding.id)?.handle != companionHandle {
                 throw IskraXFixtureClient.Failure.storage
             }
             return response

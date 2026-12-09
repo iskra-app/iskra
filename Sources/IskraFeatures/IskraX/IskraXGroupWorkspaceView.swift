@@ -46,8 +46,10 @@ enum IskraXGroupWire {
         let deleted: Bool
         let replyTo: String?
         let reactions: [Reaction]
+        let attachment: Attachment?
 
         var displayName: String { senderName ?? senderId }
+        var hasContent: Bool { !deleted && (text != nil || attachment != nil) }
 
         func hasOwnReaction(_ emoji: String) -> Bool {
             reactions.contains { $0.selected && $0.emoji.utf8.elementsEqual(emoji.utf8) }
@@ -68,18 +70,23 @@ enum IskraXGroupWire {
                 delivery = nil
             }
             let preview = replyTo.map { target in
-                if let quoted, quoted.id == target, !quoted.deleted, let text = quoted.text {
+                if let quoted, quoted.id == target, !quoted.deleted, let text = quoted.text ?? quoted.attachment?.filename {
                     return ReplyPreview(eventID: target, senderName: quoted.displayName, senderID: quoted.senderId, text: text)
                 }
                 return ReplyPreview(eventID: target, senderName: nil, text: String(localized: CoreStrings.Reply.unavailable))
             }
-            return Message(id: id, kind: deleted ? .deleted : text.map(MessageKind.text) ?? .unreadable,
+            return Message(id: id, kind: deleted ? .deleted : (text ?? attachment?.filename).map(MessageKind.text) ?? .unreadable,
                            senderID: senderId, senderName: displayName, senderAvatarURL: nil, isOwn: outgoing,
                            timestamp: Date(timeIntervalSince1970: Double(timestampMs) / 1_000), delivery: delivery,
                            isEdited: edited && !deleted, replyTo: deleted ? nil : preview, reactions: deleted ? [] :
                             reactions.map { MessageReaction(key: $0.emoji, count: $0.count, isMine: $0.selected) },
                            carriesReadMark: carriesReadMark)
         }
+    }
+
+    struct Attachment: Decodable, Equatable {
+        let filename: String
+        let bytes: Int64
     }
 
     struct Snapshot: Decodable {
@@ -290,15 +297,20 @@ enum IskraXGroupWire {
         var contacts: [InviteContact]?
         var enabled: Bool?
         var blocked: Bool?
+        var operation: String?
     }
 
-    static func send(_ request: Request, via client: IskraXAccountClient) async throws -> Snapshot {
+    static func send(_ request: Request, via client: IskraXAccountClient, includesAttachment: Bool = false) async throws -> Snapshot {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         var body = try encoder.encode(request)
         defer { body.resetBytes(in: 0..<body.count) }
         guard body.count <= 128 * 1024 else { throw Failure.invalid }
-        var response = try await client.requestGroupWorkspace(body)
+        var response = if includesAttachment {
+            try await client.stageGroupAttachment(body)
+        } else {
+            try await client.requestGroupWorkspace(body)
+        }
         defer { response.resetBytes(in: 0..<response.count) }
         return try decode(response)
     }
@@ -340,18 +352,18 @@ struct IskraXGroupPresentation {
     }
 
     func canSendReadReceipt(for line: Wire.Line) -> Bool {
-        disclosesRead && !line.outgoing && !line.deleted && line.text != nil && line.senderId == room.direct?.peer
+        disclosesRead && !line.outgoing && line.hasContent && line.senderId == room.direct?.peer
     }
 
     var lastReadReceipt: String? {
         guard disclosesRead else { return nil }
-        return lines.last { $0.outgoing && $0.status == .read && !$0.deleted && $0.text != nil }?.id
+        return lines.last { $0.outgoing && $0.status == .read && $0.hasContent }?.id
     }
 
     var canChangeMessages: Bool { canCompose && capabilities.contains("group_message_actions") }
 
     func canReact(to line: Wire.Line) -> Bool {
-        canChangeMessages && !line.deleted && line.text != nil
+        canChangeMessages && line.hasContent
     }
 
     func canEditOrDelete(_ line: Wire.Line) -> Bool {
@@ -777,6 +789,9 @@ struct IskraXGroupConversation: View {
     @State private var syncReport: Wire.SyncReport?
     @State private var receiptAttempt: (id: String, nonce: String)?
     @State private var queuedReceipts: Set<String> = []
+    #if ISKRA_X_STANDALONE
+    @State private var attachmentTransfer: IskraXGroupAttachmentSheet.Mode?
+    #endif
 
     init(account: IskraXAccountClient, room: Wire.Room, drafts: IskraXGroupDrafts,
          organization: IskraXGroupOrganization? = nil, focus: String? = nil, onEnableSettings: @escaping () -> Void) {
@@ -873,6 +888,17 @@ struct IskraXGroupConversation: View {
             }
         }
         .navigationTitle(presentation?.room.name ?? room.name)
+        #if ISKRA_X_STANDALONE
+        .sheet(item: $attachmentTransfer) { transfer in
+            IskraXGroupAttachmentSheet(account: account, room: room.id, mode: transfer) { messages in
+                guard let presentation else { return }
+                self.presentation = IskraXGroupPresentation(room: presentation.room, lines: messages,
+                                                            capabilities: presentation.capabilities)
+                replyingTo = nil
+                syncReport = nil
+            }
+        }
+        #endif
         .toolbar {
             if let presentation, presentation.canCompose, presentation.capabilities.contains("group_delivery") {
                 ToolbarItem(placement: .primaryAction) {
@@ -1031,7 +1057,7 @@ struct IskraXGroupConversation: View {
     #if ISKRA_X_STANDALONE
     private func standaloneRow(_ message: Message, line: Wire.Line, scroll: ScrollViewProxy) -> some View {
         let canChange = !busy && pendingChange == nil
-        let canEdit = canChange && editing == nil && presentation?.canEditOrDelete(line) == true
+        let canEdit = canChange && editing == nil && line.attachment == nil && presentation?.canEditOrDelete(line) == true
         let canDelete = canChange && presentation?.canEditOrDelete(line) == true
         let canReact = canChange && presentation?.canReact(to: line) == true
         return IskraXTextMessageRow(
@@ -1044,8 +1070,16 @@ struct IskraXGroupConversation: View {
                 showingDelete = true
             } : nil,
             onReaction: canReact ? { key in beginReaction(line.id, key: key) } : nil,
-            favorite: favoriteAction(line), readHere: readHereAction(line), readReceipt: readReceiptAction(line)
+            favorite: favoriteAction(line), readHere: readHereAction(line), readReceipt: readReceiptAction(line),
+            file: attachmentAction(line)
         )
+    }
+
+    private func attachmentAction(_ line: Wire.Line) -> (name: String, size: String, open: () -> Void)? {
+        guard !line.deleted, let file = line.attachment,
+              presentation?.capabilities.contains("native_attachments") == true else { return nil }
+        let size = ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file)
+        return (file.filename, size, { attachmentTransfer = .download(line.id, file) })
     }
 
     private var standaloneComposer: some View {
@@ -1066,7 +1100,9 @@ struct IskraXGroupConversation: View {
             } else {
                 Task { await send() }
             }
-        })
+        }, onChooseAttachment: presentation?.capabilities.contains("native_attachments") == true ? {
+            attachmentTransfer = .send(replyingTo)
+        } : nil)
     }
 
     private func beginEdit(_ id: String) {

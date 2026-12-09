@@ -156,6 +156,7 @@ struct IskraXTextMessageRow: View {
     var favorite: (title: LocalizedStringResource, isSaved: Bool, toggle: () -> Void)?
     var readHere: (title: LocalizedStringResource, mark: () -> Void)?
     var readReceipt: (title: LocalizedStringResource, send: () -> Void)?
+    var file: (name: String, size: String, open: () -> Void)?
 
     var body: some View {
         HStack(alignment: .bottom, spacing: Theme.Spacing.close) {
@@ -173,7 +174,19 @@ struct IskraXTextMessageRow: View {
                         Button { onOpenReply(quote.eventID) } label: { quotation(sender: quote.senderName, text: quote.text) }
                             .buttonStyle(.plain)
                     }
-                    Text(message.kind.displayed).textSelection(.enabled)
+                    if let file {
+                        Button(action: file.open) {
+                            Label {
+                                VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+                                    Text(file.name)
+                                    Text(file.size).font(.caption).foregroundStyle(.secondary)
+                                }
+                            } icon: { Image(systemName: "doc") }
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text(message.kind.displayed).textSelection(.enabled)
+                    }
                 }
                 .messageBubble(message.isOwn ? .own : .incoming)
                 .contextMenu { messageActions }
@@ -209,7 +222,7 @@ struct IskraXTextMessageRow: View {
                 Label { Text(Strings.MessageMenu.edit) } icon: { Image(systemName: "pencil") }
             }
         }
-        if case let .text(text) = message.kind {
+        if case let .text(text) = message.kind, file == nil {
             Button { copy(text) } label: {
                 Label { Text(Strings.MessageMenu.copy) } icon: { Image(systemName: "doc.on.doc") }
             }
@@ -290,6 +303,7 @@ struct IskraXTextComposer: View {
     var canSubmit = true
     var onFocusChange: ((Bool) -> Void)?
     let onSend: () -> Void
+    var onChooseAttachment: (() -> Void)?
     @FocusState private var draftFocused: Bool
 
     var body: some View {
@@ -306,6 +320,14 @@ struct IskraXTextComposer: View {
                 .padding(.horizontal, Theme.Spacing.roomy)
             }
             HStack(alignment: .bottom, spacing: Theme.Spacing.close) {
+                if let onChooseAttachment, context?.isEditing != true {
+                    Button(action: onChooseAttachment) {
+                        Image(systemName: "paperclip")
+                            .frame(width: Theme.Size.minimumTapTarget, height: Theme.Size.minimumTapTarget)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(IskraXGroupAttachmentStrings.label("Attach file")))
+                }
                 TextField(String(app: Strings.Room.messagePlaceholder), text: $draft, axis: .vertical)
                     .focused($draftFocused)
                     .textFieldStyle(.plain)

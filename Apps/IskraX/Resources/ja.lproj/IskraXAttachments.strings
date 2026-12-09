@@ -1,0 +1,12 @@
+"Attach file" = "ファイルを添付";
+"Choose a file" = "ファイルを選択";
+"Server socket address" = "サーバーのアドレスとポート";
+"Choose trusted DER certificate" = "信頼済みの DER 証明書を選択";
+"Replace trusted DER certificate" = "信頼済みの DER 証明書を置き換える";
+"Blossom upload mode" = "Blossom のアップロード方式";
+"Blossom connection" = "Blossom 接続";
+"Share verified file" = "検証済みファイルを共有";
+"Could not transfer the file. Check the Blossom connection and retry." = "ファイルを転送できませんでした。Blossom への接続を確認して再試行してください。";
+"Download attachment" = "添付ファイルをダウンロード";
+"Encrypt and queue file" = "ファイルを暗号化して送信待ちにする";
+"Verify and open file" = "ファイルを検証して開く";

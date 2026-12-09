@@ -1,0 +1,12 @@
+"Attach file" = "Прикрепить файл";
+"Choose a file" = "Выбрать файл";
+"Server socket address" = "Адрес и порт сервера";
+"Choose trusted DER certificate" = "Выбрать доверенный сертификат DER";
+"Replace trusted DER certificate" = "Заменить доверенный сертификат DER";
+"Blossom upload mode" = "Режим загрузки Blossom";
+"Blossom connection" = "Подключение Blossom";
+"Share verified file" = "Поделиться проверенным файлом";
+"Could not transfer the file. Check the Blossom connection and retry." = "Не удалось передать файл. Проверьте подключение Blossom и повторите попытку.";
+"Download attachment" = "Скачать вложение";
+"Encrypt and queue file" = "Зашифровать и поставить файл в очередь";
+"Verify and open file" = "Проверить и открыть файл";

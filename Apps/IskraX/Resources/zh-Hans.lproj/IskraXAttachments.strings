@@ -1,0 +1,12 @@
+"Attach file" = "附加文件";
+"Choose a file" = "选择文件";
+"Server socket address" = "服务器地址和端口";
+"Choose trusted DER certificate" = "选择受信任的 DER 证书";
+"Replace trusted DER certificate" = "替换受信任的 DER 证书";
+"Blossom upload mode" = "Blossom 上传模式";
+"Blossom connection" = "Blossom 连接";
+"Share verified file" = "分享已验证的文件";
+"Could not transfer the file. Check the Blossom connection and retry." = "传输文件失败。请检查 Blossom 连接后重试。";
+"Download attachment" = "下载附件";
+"Encrypt and queue file" = "加密文件并加入队列";
+"Verify and open file" = "验证并打开文件";
