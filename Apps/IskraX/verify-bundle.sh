@@ -6,10 +6,17 @@ fail() {
     exit 1
 }
 
-if [[ $# -ne 1 ]]; then
-    printf 'Usage: %s <signed IskraX.app>\n' "$0" >&2
+usage() {
+    printf 'Usage: %s [--require-apns development|production] <signed IskraX.app>\n' "$0" >&2
     exit 2
+}
+
+apns_environment=
+if [[ $# -eq 3 && "$1" == --require-apns ]]; then
+    case "$2" in development|production) apns_environment="$2" ;; *) usage ;; esac
+    shift 2
 fi
+[[ $# -eq 1 && "$1" != -* ]] || usage
 
 bundle=$(cd -- "$1" && pwd -P) || fail "cannot open bundle at $1"
 [[ "$bundle" == *.app ]] || fail "expected an .app bundle at $bundle"
@@ -35,6 +42,9 @@ case "$platform:$mac_layout" in
     iPhoneOS:0|iPhoneSimulator:0|MacOSX:1) ;;
     *) fail "unexpected platform or bundle layout $platform" ;;
 esac
+if [[ -n "$apns_environment" && "$platform" != iPhoneOS ]]; then
+    fail "APNs preflight requires an iPhoneOS build with its embedded provisioning profile, found $platform"
+fi
 microphone=$("$plist" -c 'Print :NSMicrophoneUsageDescription' "$info") || fail "missing microphone usage description"
 [[ -n "$microphone" ]] || fail "empty microphone usage description"
 executable=$("$plist" -c 'Print :CFBundleExecutable' "$info") || fail "missing executable name"
@@ -170,6 +180,38 @@ if [[ -s "$entitlements" ]]; then
     check_groups keychain-access-groups "${app_id:-$expected_id}"
 elif [[ "$platform" != iPhoneSimulator ]]; then
     fail "$platform bundle lacks signed application entitlements"
+fi
+
+if [[ -n "$apns_environment" ]]; then
+    read_profile_cms() {
+        local input="$1" output="$2"
+        /usr/bin/openssl cms -verify -purpose any -CAfile "$scratch/apple-roots.pem" -CApath "$scratch/empty-trust" \
+            -inform DER -in "$input" -out "$output" -signer "$scratch/profile-signer.pem" 2>"$scratch/profile-errors" ||
+            fail 'APNs preflight could not verify the provisioning CMS signature against system Apple roots'
+        [[ $(grep -c '^-----BEGIN CERTIFICATE-----$' "$scratch/profile-signer.pem") -eq 1 ]] ||
+            fail 'APNs preflight expected one provisioning CMS signer'
+        # A team code-signing certificate also chains to Apple. Require a provisioning signer.
+        /usr/bin/openssl x509 -in "$scratch/profile-signer.pem" -noout -text >"$scratch/profile-signer.txt" ||
+            fail 'APNs preflight could not inspect the provisioning signer'
+        grep -Eq '^[[:space:]]+1\.2\.840\.113635\.100\.(6\.58|12\.19):' "$scratch/profile-signer.txt" ||
+            fail 'APNs preflight did not recognize the Apple provisioning signer certificate'
+    }
+    profile="$bundle/embedded.mobileprovision"
+    [[ -f "$profile" && ! -L "$profile" ]] || fail 'APNs preflight requires embedded.mobileprovision'
+    mkdir "$scratch/empty-trust"
+    /usr/bin/security find-certificate -a -p -c 'Apple Root CA' /System/Library/Keychains/SystemRootCertificates.keychain \
+        >"$scratch/apple-roots.pem" 2>"$scratch/profile-errors" || fail 'APNs preflight could not read the system Apple roots'
+    [[ -s "$scratch/apple-roots.pem" ]] || fail 'APNs preflight could not find the system Apple roots'
+    read_profile_cms "$profile" "$scratch/profile.plist"
+    /usr/bin/plutil -extract DER-Encoded-Profile raw -expect data -o - "$scratch/profile.plist" 2>/dev/null |
+        /usr/bin/base64 -D >"$scratch/profile.cms" || fail 'APNs preflight requires the DER provisioning profile'
+    [[ -s "$scratch/profile.cms" ]] || fail 'APNs preflight requires the DER provisioning profile'
+    read_profile_cms "$scratch/profile.cms" "$scratch/profile.der"
+    "$codesign" --display --extract-certificates="$scratch/app-signer" "$bundle" >"$scratch/certificates" 2>&1 ||
+        fail 'APNs preflight could not read the signing certificate'
+    verifier_dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
+    /usr/bin/python3 "$verifier_dir/verify-apns-profile.py" "$team" "$apns_environment" \
+        "$entitlements" "$scratch/profile.plist" "$scratch/profile.der" "$scratch/app-signer0"
 fi
 
 printf 'Verified %s for %s — %d Mach-O images, both SDKs, IskraDesign and isolated signing\n' \
