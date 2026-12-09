@@ -164,28 +164,6 @@ impl Vault {
         Ok(Head { revision, hash })
     }
 
-    fn load(&self, hash: &Digest, mirrors: &[&dyn Mirror]) -> Result<Option<Object>, VaultError> {
-        let Some(bytes) = mirrors
-            .iter()
-            .filter_map(|mirror| mirror.get(hash, MAX_KIT_BYTES))
-            .find(|bytes| bytes.len() <= MAX_KIT_BYTES && digest(bytes) == *hash)
-        else {
-            return Ok(None);
-        };
-        let sealed: ArchiveSegment =
-            serde_json::from_slice(&bytes).map_err(|_| VaultError::Format)?;
-        let reader = ArchiveReader::for_account(self.account, *self.key);
-        let plaintext = reader
-            .read_segment(&sealed)
-            .map_err(|_| VaultError::Authentication)?;
-        if plaintext.len() > MAX_PAGE {
-            return Err(VaultError::Format);
-        }
-        Ok(Some(
-            serde_json::from_slice(&plaintext).map_err(|_| VaultError::Format)?,
-        ))
-    }
-
     /// The advertised head needs an external trust decision. A copy of the
     /// same digest on another mirror does not make an older page current.
     pub fn restore(
@@ -200,6 +178,45 @@ impl Vault {
     /// Require the new exact head to descend from the separately stored local
     /// floor. Missing pages above that floor cannot prove ancestry.
     pub fn restore_extending(
+        &self,
+        advertised: Head,
+        trusted: Head,
+        floor: Option<Head>,
+        mirrors: &[&dyn Mirror],
+    ) -> Result<Archive, VaultError> {
+        ArchiveReader::for_account(self.account, *self.key)
+            .restore_vault(advertised, trusted, floor, mirrors)
+    }
+}
+
+impl ArchiveReader {
+    fn load_vault_object(
+        &self,
+        hash: &Digest,
+        mirrors: &[&dyn Mirror],
+    ) -> Result<Option<Object>, VaultError> {
+        let Some(bytes) = mirrors
+            .iter()
+            .filter_map(|mirror| mirror.get(hash, MAX_KIT_BYTES))
+            .find(|bytes| bytes.len() <= MAX_KIT_BYTES && digest(bytes) == *hash)
+        else {
+            return Ok(None);
+        };
+        let sealed: ArchiveSegment =
+            serde_json::from_slice(&bytes).map_err(|_| VaultError::Format)?;
+        let plaintext = self
+            .read_segment(&sealed)
+            .map_err(|_| VaultError::Authentication)?;
+        if plaintext.len() > MAX_PAGE {
+            return Err(VaultError::Format);
+        }
+        Ok(Some(
+            serde_json::from_slice(&plaintext).map_err(|_| VaultError::Format)?,
+        ))
+    }
+
+    /// Recover verified history without disclosing the Vault key or authorizing a device.
+    pub fn restore_vault(
         &self,
         advertised: Head,
         trusted: Head,
@@ -225,7 +242,7 @@ impl Vault {
                 }
                 floor_pending = None;
             }
-            let Some(object) = self.load(&current.hash, mirrors)? else {
+            let Some(object) = self.load_vault_object(&current.hash, mirrors)? else {
                 archive.missing.insert(current.hash);
                 break;
             };
@@ -245,7 +262,7 @@ impl Vault {
             }
             let mut records_in_page = Vec::new();
             for hash in page.segments {
-                match self.load(&hash, mirrors)? {
+                match self.load_vault_object(&hash, mirrors)? {
                     Some(Object::Segment { records }) if complete_prefix => {
                         records_in_page.push(records)
                     }

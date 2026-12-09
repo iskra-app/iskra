@@ -1,4 +1,7 @@
-use std::path::Path;
+use std::{
+    io::{Read, Seek},
+    path::Path,
+};
 
 use iskra_x_core::accounts::{
     AccountError, Digest, HybridSecret, digest,
@@ -12,12 +15,13 @@ use iskra_x_core::accounts::{
     },
     registry::{Authority, Change, Checkpoint, Device, DeviceRole, Ledger, Observed, Update},
 };
+use iskra_x_core::vault::{Archive, Head, Mirror, VaultError};
 use nostr::prelude::{Keys, PublicKey, SecretKey, ToBech32};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
-use crate::storage::apply_key;
+use crate::{storage::apply_key, vault_store::VaultFile};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -320,6 +324,19 @@ impl Opening {
 
     pub fn read_archive(&self, segment: &ArchiveSegment) -> Result<Zeroizing<Vec<u8>>> {
         Ok(self.archive.read_segment(segment)?)
+    }
+
+    pub fn restore_vault_file<R: Read + Seek>(
+        &self,
+        file: &VaultFile<R>,
+        trusted: Head,
+        mirrors: &[&dyn Mirror],
+    ) -> std::result::Result<Archive, VaultError> {
+        let sources: Vec<&dyn Mirror> = std::iter::once(file as &dyn Mirror)
+            .chain(mirrors.iter().copied())
+            .collect();
+        self.archive
+            .restore_vault(file.advertised_head(), trusted, None, &sources)
     }
 }
 
@@ -1521,6 +1538,128 @@ mod tests {
         );
         assert!(!receiver.list().unwrap()[0].active);
         assert!(receiver.select(root).is_err());
+    }
+
+    #[test]
+    fn recovery_kit_opens_a_portable_vault_without_activating_a_device() {
+        use std::{fs::File, io::Cursor};
+
+        use iskra_x_core::vault::{MessageSnapshot, SnapshotValue};
+
+        use crate::vault_store::VaultStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let create_store = |name| AccountStore::open(&dir.path().join(name), &KEY).unwrap();
+        let mut writer = create_store("origin");
+        let kit = create(&mut writer, "Owner", None);
+        let account = writer.active().unwrap();
+        let mut journal = VaultStore::open(
+            &dir.path().join("journal"),
+            &[24; 32],
+            account.id().unwrap(),
+            account.vault_key,
+        )
+        .unwrap();
+        let text = |id, body: &str| MessageSnapshot {
+            id: [id; 32],
+            revision: 1,
+            value: SnapshotValue::Text(body.into()),
+        };
+        let first = journal
+            .append(
+                None,
+                [vec![text(41, "old revision"), text(42, "deleted history")]],
+            )
+            .unwrap();
+        let older = {
+            let mut bytes = Vec::new();
+            assert_eq!(journal.export_file(&mut bytes).unwrap(), first);
+            VaultFile::open(Cursor::new(bytes)).unwrap()
+        };
+        let second = journal
+            .append(
+                Some(first),
+                [vec![
+                    MessageSnapshot {
+                        revision: 2,
+                        ..text(41, "<script>safe export</script>")
+                    },
+                    MessageSnapshot {
+                        id: [42; 32],
+                        revision: 2,
+                        value: SnapshotValue::Deleted,
+                    },
+                    MessageSnapshot {
+                        id: [43; 32],
+                        revision: 1,
+                        value: SnapshotValue::ViewOnce,
+                    },
+                ]],
+            )
+            .unwrap();
+        let path = dir.path().join("history.iskravault");
+        let mut destination = File::create_new(&path).unwrap();
+        assert_eq!(journal.export_file(&mut destination).unwrap(), second);
+        destination.sync_all().unwrap();
+        drop(destination);
+        drop(journal);
+        drop(writer);
+
+        let reader = Opening::new(&kit.file, PASSWORD, &kit.recovery_key, None, 1).unwrap();
+        assert!(reader.request().is_none());
+        let file = VaultFile::open(File::open(&path).unwrap()).unwrap();
+        assert_eq!(file.advertised_head(), second);
+        let archive = reader.restore_vault_file(&file, second, &[]).unwrap();
+        assert!(archive.missing.is_empty());
+        assert_eq!(archive.records().count(), 2);
+        let html = archive.export_html();
+        assert!(html.contains("&lt;script&gt;safe export&lt;/script&gt;"));
+        assert!(!html.contains("<script>"));
+        let json = String::from_utf8(archive.export_json().unwrap()).unwrap();
+        assert!(!json.contains("view_once"));
+        assert!(!json.contains("deleted history"));
+        assert!(!json.contains("old revision"));
+        assert!(matches!(
+            reader.restore_vault_file(&older, second, &[]),
+            Err(VaultError::Checkpoint)
+        ));
+
+        let mut other = create_store("other");
+        let other_kit = create(&mut other, "Other", None);
+        let wrong =
+            Opening::new(&other_kit.file, PASSWORD, &other_kit.recovery_key, None, 1).unwrap();
+        assert!(matches!(
+            wrong.restore_vault_file(&file, second, &[]),
+            Err(VaultError::Authentication)
+        ));
+        let mut broken = std::fs::read(path).unwrap();
+        assert!(
+            !broken
+                .windows(html.len())
+                .any(|window| window == html.as_bytes())
+        );
+        assert!(
+            !broken
+                .windows(b"safe export".len())
+                .any(|window| window == b"safe export")
+        );
+        assert!(VaultFile::open(Cursor::new(&broken[..broken.len() - 1])).is_err());
+        *broken.last_mut().unwrap() ^= 1;
+        let damaged = VaultFile::open(Cursor::new(broken)).unwrap();
+        assert!(
+            !reader
+                .restore_vault_file(&damaged, second, &[])
+                .unwrap()
+                .missing
+                .is_empty()
+        );
+        assert!(
+            reader
+                .restore_vault_file(&damaged, second, &[&file])
+                .unwrap()
+                .missing
+                .is_empty()
+        );
     }
 
     #[test]

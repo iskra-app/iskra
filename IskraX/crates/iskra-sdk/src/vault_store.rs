@@ -1,7 +1,12 @@
 //! Durable incremental Vault pages in an account-scoped SQLCipher journal.
 //! An independently verified exact checkpoint remains a caller prerequisite.
 
-use std::{cell::OnceCell, io, path::Path, time::Duration};
+use std::{
+    cell::OnceCell,
+    io::{self, Write},
+    path::Path,
+    time::Duration,
+};
 
 use iskra_x_core::{
     accounts::{Digest, digest, recovery::MAX_KIT_BYTES},
@@ -11,6 +16,10 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use zeroize::Zeroizing;
 
 use crate::{SdkError, attachment_store::BlobUploads, blossom::Blossom, storage::apply_key};
+
+#[path = "vault_file.rs"]
+mod portable;
+pub use portable::VaultFile;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"IXVT");
 const PUBLISH_BATCH: usize = 16;
@@ -201,6 +210,50 @@ impl VaultStore {
 
     pub fn head(&self) -> Result<Option<Head>> {
         Ok(state(&self.db)?.map(|(head, _)| head))
+    }
+
+    /// Stream a complete encrypted snapshot into a new output. Publish the
+    /// bytes only after this call succeeds. Exchange the returned head separately.
+    pub fn export_file(&self, mut output: impl Write) -> Result<Head> {
+        let tx = self.db.unchecked_transaction()?;
+        let Some((head, true)) = state(&tx)? else {
+            return Err(VaultError::Checkpoint.into());
+        };
+        let count = tx.query_row("SELECT count(*) FROM vault_objects", [], |row| {
+            row.get::<_, i64>(0)
+        })?;
+        let count = u64::try_from(count).map_err(|_| SdkError::Storage)?;
+        let mut offset = portable::write_header(&mut output, head, count)?;
+        {
+            let mut query =
+                tx.prepare("SELECT hash,length(bytes) FROM vault_objects ORDER BY hash")?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                let hash = row
+                    .get::<_, Vec<u8>>(0)?
+                    .try_into()
+                    .map_err(|_| SdkError::Storage)?;
+                offset = portable::write_entry(&mut output, hash, offset, row.get(1)?)?;
+            }
+        }
+        {
+            let mut query = tx.prepare("SELECT hash,bytes FROM vault_objects ORDER BY hash")?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                let hash: Digest = row
+                    .get::<_, Vec<u8>>(0)?
+                    .try_into()
+                    .map_err(|_| SdkError::Storage)?;
+                let bytes: Vec<u8> = row.get(1)?;
+                if digest(&bytes) != hash {
+                    return Err(SdkError::Storage.into());
+                }
+                output.write_all(&bytes)?;
+            }
+        }
+        output.flush()?;
+        tx.commit()?;
+        Ok(head)
     }
 
     /// Compare-and-swap the local head with sealed incremental history. Each
