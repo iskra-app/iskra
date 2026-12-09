@@ -32,6 +32,9 @@ struct IskraXApp: App {
         if CommandLine.arguments.contains("--probe-iskra-x-vault-capture") {
             IskraXVaultCaptureProbe.runAndExit()
         }
+        if CommandLine.arguments.contains("--probe-iskra-x-view-once-image") {
+            IskraXViewOnceProbe.runAndExit()
+        }
         if IskraXSpeechProbe.wasRequested {
             IskraXSpeechProbe.runAndExit()
         }
