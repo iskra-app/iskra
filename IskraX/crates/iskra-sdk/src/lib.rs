@@ -32,3 +32,6 @@ mod fts;
 pub mod names_store;
 pub mod vault_store;
 pub mod witness_store;
+
+#[cfg(test)]
+mod view_once_research;
