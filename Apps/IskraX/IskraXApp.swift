@@ -81,6 +81,8 @@ struct IskraXApp: App {
         #if os(iOS) && !targetEnvironment(simulator)
         if IskraXPushRegistration.probeRequested {
             Color.clear.task { await IskraXPushRegistration.shared.runProbe() }
+        } else if IskraXDeliveryCheck.requested {
+            Color.clear.task { await IskraXDeliveryCheck.run() }
         } else {
             normalView
         }
@@ -110,6 +112,8 @@ private struct IskraXRoot: View {
     var body: some View {
         let emergency = IskraXEmergencyPresentation.shared
         IskraXAccountView()
+            .messageMenuLayer()
+            .chatPeekLayer()
             .id(accountViewID)
             .accessibilityIdentifier("IskraX.home")
             .tint(.primary)

@@ -1174,6 +1174,9 @@ struct IskraXGroupConversation: View {
     @State private var showingInfo = false
     @State private var showingDeliverySettings = false
     @State private var syncReport: Wire.SyncReport?
+    @State private var deliveryAttempt = 0
+    @State private var deliveryUnavailable = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var receiptAttempt: (id: String, nonce: String)?
     @State private var queuedReceipts: Set<String> = []
     #if ISKRA_X_STANDALONE
@@ -1252,10 +1255,17 @@ struct IskraXGroupConversation: View {
         }
         .safeAreaInset(edge: .bottom) {
             if let presentation {
-                if let syncReport { syncStatus(syncReport) }
+                if let syncReport, syncReport.status != .synchronized {
+                    syncStatus(syncReport)
+                } else if deliveryUnavailable && presentation.queuedCount > 0 {
+                    Button(IskraXGroupStrings.text("Could not synchronize. Try again")) { scheduleDelivery() }
+                        .font(.caption)
+                }
                 if presentation.canCompose {
                     VStack(spacing: Theme.Spacing.tight) {
-                        Text(presentation.deliveryNotice).font(.caption).foregroundStyle(.secondary)
+                        if presentation.queuedCount > 0 && syncReport == nil && !deliveryUnavailable {
+                            Text(presentation.deliveryNotice).font(.caption).foregroundStyle(.secondary)
+                        }
                         #if ISKRA_X_STANDALONE
                         standaloneComposer.disabled(busy || pendingChange != nil)
                         #else
@@ -1290,7 +1300,7 @@ struct IskraXGroupConversation: View {
                 self.presentation = IskraXGroupPresentation(room: presentation.room, lines: messages,
                                                             capabilities: presentation.capabilities)
                 replyingTo = nil
-                syncReport = nil
+                scheduleDelivery()
             }
         }
         .sheet(isPresented: $showingStickers, onDismiss: {
@@ -1308,7 +1318,7 @@ struct IskraXGroupConversation: View {
         .toolbar {
             if let presentation, presentation.canCompose, presentation.capabilities.contains("group_delivery") {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { Task { await synchronize() } } label: {
+                    Button { scheduleDelivery() } label: {
                         Image(systemName: "arrow.clockwise")
                             .accessibilityLabel(IskraXGroupStrings.text("Synchronize group"))
                     }
@@ -1331,6 +1341,13 @@ struct IskraXGroupConversation: View {
             #endif
         }
         .task { await load() }
+        .task(id: deliveryAttempt) {
+            guard deliveryAttempt > 0, scenePhase == .active else { return }
+            await deliverQueuedChanges()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, (presentation?.queuedCount ?? 0) > 0 { scheduleDelivery() }
+        }
         .onDisappear {
             drafts.focus(false, in: room.id)
             Task { await drafts.flush(room.id) }
@@ -1397,7 +1414,7 @@ struct IskraXGroupConversation: View {
             }
         }
         .pageSheet(isPresented: $showingDeliverySettings, onDismiss: {
-            syncReport = nil
+            scheduleDelivery()
             Task {
                 if storesDraft { try? await drafts.restore(room.id) }
                 await refreshOrganization()
@@ -1462,7 +1479,7 @@ struct IskraXGroupConversation: View {
             presentation = IskraXGroupPresentation(room: latest.room, lines: messages, capabilities: latest.capabilities)
             queuedReceipts.insert(id)
             receiptAttempt = nil
-            syncReport = nil
+            scheduleDelivery()
         } catch is CancellationError {
         } catch { failed = true }
     }
@@ -1511,8 +1528,8 @@ struct IskraXGroupConversation: View {
             let result = try await Wire.send(.init(command: "retry_message", room: room.id, eventId: id), via: account)
             guard let messages = result.messages else { throw Wire.Failure.invalid }
             presentation = IskraXGroupPresentation(room: current.room, lines: messages, capabilities: current.capabilities)
+            scheduleDelivery()
             busy = false
-            await synchronize()
         } catch {
             busy = false
             if !Task.isCancelled { failed = true }
@@ -1607,6 +1624,7 @@ struct IskraXGroupConversation: View {
                 if replyingTo == attempt.id { replyingTo = nil }
             }
             pendingChange = nil
+            scheduleDelivery()
         } catch { failed = true }
     }
 
@@ -1617,6 +1635,9 @@ struct IskraXGroupConversation: View {
             Text(report.heading).font(.caption.weight(.medium))
             if report.status == .routeRequired || report.status == .waitingForContact {
                 Button(IskraXGroupStrings.text("Group delivery settings")) { showingDeliverySettings = true }
+                    .font(.caption)
+            } else if report.status == .waitingForRelay {
+                Button(String(app: Strings.Room.tryAgain)) { scheduleDelivery() }
                     .font(.caption)
             }
         }
@@ -1650,6 +1671,7 @@ struct IskraXGroupConversation: View {
             presentation = latest
             if latest.canCompose, storesDraft { try? await drafts.restore(room.id) }
             await refreshOrganization()
+            if latest.queuedCount > 0 { scheduleDelivery() }
         } catch is CancellationError {
         } catch {
             if !Task.isCancelled {
@@ -1682,7 +1704,7 @@ struct IskraXGroupConversation: View {
             guard let messages = result.messages else { throw Wire.Failure.invalid }
             self.presentation = IskraXGroupPresentation(room: presentation.room, lines: messages,
                                                         capabilities: presentation.capabilities)
-            syncReport = nil
+            scheduleDelivery()
             attempt = nil
             if currentDraft.utf8.elementsEqual(text.utf8), replyingTo == reply,
                !storesDraft || drafts.rooms[room.id]?.revision == draftRevision {
@@ -1693,12 +1715,30 @@ struct IskraXGroupConversation: View {
         } catch { failed = true }
     }
 
-    private func synchronize() async {
-        guard let presentation, presentation.canCompose, presentation.capabilities.contains("group_delivery"), !busy else { return }
+    private func scheduleDelivery() {
+        syncReport = nil
+        deliveryUnavailable = false
+        deliveryAttempt += 1
+    }
+
+    private func deliverQueuedChanges() async {
+        for delay in [0, 3, 10, 25] {
+            do {
+                try await Task.sleep(for: .seconds(delay))
+                while busy { try await Task.sleep(for: .milliseconds(150)) }
+            } catch { return }
+            guard !Task.isCancelled, scenePhase == .active else { return }
+            guard await synchronize() == .waitingForRelay else { return }
+        }
+    }
+
+    private func synchronize() async -> Wire.SyncReport.Status? {
+        guard let presentation, presentation.canCompose, presentation.capabilities.contains("group_delivery"), !busy else { return nil }
         busy = true
         defer { busy = false }
         do {
             let snapshot = try await Wire.send(.init(command: "sync", room: room.id), via: account)
+            try Task.checkCancellation()
             guard let updated = snapshot.room, updated.id == room.id, let messages = snapshot.messages,
                   let report = snapshot.sync, report.published >= 0, report.received >= 0, report.queued >= 0 else {
                 throw Wire.Failure.invalid
@@ -1707,8 +1747,13 @@ struct IskraXGroupConversation: View {
             syncReport = report
             if updated.status == .active, storesDraft { try? await drafts.restore(room.id) }
             await refreshOrganization()
+            return report.status
         } catch is CancellationError {
-        } catch { failed = true }
+            return nil
+        } catch {
+            if !Task.isCancelled { deliveryUnavailable = true }
+            return nil
+        }
     }
 }
 

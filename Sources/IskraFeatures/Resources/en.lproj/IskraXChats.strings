@@ -158,3 +158,5 @@
 "Set a direct IP and port for each relay before switching." = "Set a direct IP and port for each relay before switching.";
 "Applies to native relay, witness and attachment requests." = "Applies to native relay, witness and attachment requests.";
 "Optional direct relay IP and port" = "Optional direct relay IP and port";
+
+"Could not synchronize. Try again" = "Could not synchronize. Try again";

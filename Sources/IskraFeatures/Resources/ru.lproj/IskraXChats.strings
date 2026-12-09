@@ -158,3 +158,5 @@
 "Set a direct IP and port for each relay before switching." = "Перед переключением укажите прямой IP и порт каждого реле.";
 "Applies to native relay, witness and attachment requests." = "Для реле, свидетелей и вложений нативных чатов.";
 "Optional direct relay IP and port" = "Прямой IP и порт реле, если нужен";
+
+"Could not synchronize. Try again" = "Не удалось синхронизировать. Повторить";
