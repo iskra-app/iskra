@@ -3,6 +3,9 @@ import CryptoKit
 import Darwin
 import Foundation
 import Security
+#if ISKRA_X_STANDALONE
+import UserNotifications
+#endif
 
 /// Separate database and key service for the account SDK. Never opens Matrix or fixture state.
 public actor IskraXAccountClient {
@@ -675,6 +678,13 @@ public actor IskraXAccountClient {
         let keychain = AppEnvironment.iskraXAccountKeychain
         let keyRemoval = Result { try keychain.removeItem(for: scope.keyName) }
         let pinRemoval = Result { try keychain.removeItem(for: scope.pinKey) }
+        #if ISKRA_X_STANDALONE
+        if scope.probeID == nil {
+            let notifications = UNUserNotificationCenter.current()
+            notifications.removeAllPendingNotificationRequests()
+            notifications.removeAllDeliveredNotifications()
+        }
+        #endif
         // Attempt both erasures even if the Keychain is temporarily unavailable.
         // Keep the marker in .erasing if any step failed so startup can resume.
         try removeErasureLocations()
