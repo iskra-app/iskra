@@ -125,17 +125,17 @@ struct NewChatView: View {
             // Not on the Mac: nobody holds a laptop up to somebody's phone.
             #if os(iOS)
             NavigationLink(value: Destination.scan) {
-                ActionRow(title: Strings.QR.scan, systemImage: "qrcode.viewfinder")
+                NewChatActionRow(title: Text(Strings.QR.scan), systemImage: "qrcode.viewfinder")
             }
             #endif
             NavigationLink(value: Destination.newRoom) {
-                ActionRow(title: Strings.RoomList.New.createRoom, systemImage: "person.3")
+                NewChatActionRow(title: Text(Strings.RoomList.New.createRoom), systemImage: "person.3")
             }
             NavigationLink(value: Destination.publicRooms) {
-                ActionRow(title: Strings.RoomList.New.publicRooms, systemImage: "globe")
+                NewChatActionRow(title: Text(Strings.RoomList.New.publicRooms), systemImage: "globe")
             }
             NavigationLink(value: Destination.joinByAddress) {
-                ActionRow(title: Strings.RoomList.New.joinByAddress, systemImage: "link")
+                NewChatActionRow(title: Text(Strings.RoomList.New.joinByAddress), systemImage: "link")
             }
         }
     }
@@ -318,76 +318,6 @@ struct NewChatView: View {
         opening = nil
     }
 }
-
-/// One of the three ways into a room at the top of "New chat": an icon in the accent, and words.
-private struct ActionRow: View {
-    let title: LocalizedStringResource
-    let systemImage: String
-
-    var body: some View {
-        #if os(macOS)
-        // By hand rather than a `Label`: a Mac list lays a label's symbol out at its own width,
-        // and `person.3`, the widest, pushed its words past the others'. One column for the
-        // symbols, so the words start in one place.
-        //
-        // And larger than a Mac list's own line of small print — the phone's row, near enough:
-        // these are the three things the sheet is for.
-        HStack(spacing: Theme.Spacing.normal) {
-            Image(systemName: systemImage)
-                .foregroundStyle(.tint)
-                .frame(width: Theme.Size.actionRowIcon)
-            Text(title)
-        }
-        .font(.title3)
-        .padding(.vertical, Theme.Spacing.close)
-        #else
-        Label {
-            Text(title)
-        } icon: {
-            Image(systemName: systemImage)
-                .foregroundStyle(.tint)
-        }
-        #endif
-    }
-}
-
-#if os(macOS)
-/// The search field the phone draws under a title, drawn by hand for a Mac sheet.
-private struct SheetSearchField: View {
-    @Binding var text: String
-    let prompt: LocalizedStringResource
-
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-        HStack(spacing: Theme.Spacing.close) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-            TextField(text: $text, prompt: Text(prompt)) {
-                Text(prompt)
-            }
-            .textFieldStyle(.plain)
-            .focused($isFocused)
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(Strings.RoomList.clearSearch))
-            }
-        }
-        .font(.title3)
-        .padding(.horizontal, Theme.Spacing.normal)
-        .padding(.vertical, Theme.Spacing.close)
-        .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
-        // Typing straight away, as the toolbar's field let you.
-        .onAppear { isFocused = true }
-    }
-}
-#endif
 
 /// A person: their face, their name, and a grey line under it.
 struct PersonRow: View {

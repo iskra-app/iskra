@@ -195,3 +195,73 @@ struct FolderTabStrip: View {
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
+
+/// One of the three ways into a room at the top of "New chat": an icon in the accent, and words.
+struct NewChatActionRow: View {
+    let title: Text
+    let systemImage: String
+
+    var body: some View {
+        #if os(macOS)
+        // By hand rather than a `Label`: a Mac list lays a label's symbol out at its own width,
+        // and `person.3`, the widest, pushed its words past the others'. One column for the
+        // symbols, so the words start in one place.
+        //
+        // And larger than a Mac list's own line of small print — the phone's row, near enough:
+        // these are the three things the sheet is for.
+        HStack(spacing: Theme.Spacing.normal) {
+            Image(systemName: systemImage)
+                .foregroundStyle(.tint)
+                .frame(width: Theme.Size.actionRowIcon)
+            title
+        }
+        .font(.title3)
+        .padding(.vertical, Theme.Spacing.close)
+        #else
+        Label {
+            title
+        } icon: {
+            Image(systemName: systemImage)
+                .foregroundStyle(.tint)
+        }
+        #endif
+    }
+}
+
+#if os(macOS)
+/// The search field the phone draws under a title, drawn by hand for a Mac sheet.
+struct SheetSearchField: View {
+    @Binding var text: String
+    let prompt: LocalizedStringResource
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.close) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField(text: $text, prompt: Text(prompt)) {
+                Text(prompt)
+            }
+            .textFieldStyle(.plain)
+            .focused($isFocused)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(Strings.RoomList.clearSearch))
+            }
+        }
+        .font(.title3)
+        .padding(.horizontal, Theme.Spacing.normal)
+        .padding(.vertical, Theme.Spacing.close)
+        .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
+        // Typing straight away, as the toolbar's field let you.
+        .onAppear { isFocused = true }
+    }
+}
+#endif

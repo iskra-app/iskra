@@ -1,5 +1,7 @@
 import SwiftUI
+#if !ISKRA_X_STANDALONE
 import IskraCore
+#endif
 import IskraDesign
 
 /// One of the buttons under a person's portrait — Telegram's row of actions, drawn as a round piece

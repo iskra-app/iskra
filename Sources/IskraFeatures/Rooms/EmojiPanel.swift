@@ -85,12 +85,14 @@ struct EmojiPanel: View {
     var body: some View {
         if isFloating {
             grid
-                .clipShape(MessageMenuOverlay.panel)
-                .navigationGlass(in: MessageMenuOverlay.panel)
+                .clipShape(Self.panel)
+                .navigationGlass(in: Self.panel)
         } else {
             grid
         }
     }
+
+    static let panel = RoundedRectangle(cornerRadius: Theme.Radius.menu, style: .continuous)
 
     private var grid: some View {
         VStack(spacing: 0) {

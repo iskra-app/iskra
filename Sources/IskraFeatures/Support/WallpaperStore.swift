@@ -1,5 +1,7 @@
 import SwiftUI
+#if !ISKRA_X_STANDALONE
 import IskraCore
+#endif
 import IskraDesign
 
 /// The one picture the user chose to sit behind their conversations, and where it is kept.
@@ -31,11 +33,16 @@ final class WallpaperStore {
     /// Whether the disk has already been asked. The file is read once per launch: it does not
     /// change except through `store(_:)`, which updates `photo` itself.
     private var hasLoaded = false
+    private var photoRevision = 0
 
     private init() {}
 
     private var directory: URL {
+        #if ISKRA_X_STANDALONE
+        AppEnvironment.iskraXAppearanceDirectory
+        #else
         URL.applicationSupportDirectory.appending(component: "Iskra")
+        #endif
     }
 
     private var fileURL: URL {
@@ -51,13 +58,14 @@ final class WallpaperStore {
         guard !hasLoaded else { return }
         hasLoaded = true
 
+        let revision = photoRevision
         let url = fileURL
         let read = await Task.detached(priority: .userInitiated) { () -> (Data, Double?)? in
             guard let data = try? Data(contentsOf: url) else { return nil }
             return (data, Self.measure(data))
         }.value
 
-        guard let read, let image = Image(mediaData: read.0) else { return }
+        guard revision == photoRevision, let read, let image = Image(mediaData: read.0) else { return }
         photo = image
         luminance = read.1
     }
@@ -107,6 +115,7 @@ final class WallpaperStore {
             Log.media.error("the wallpaper would not be written: \(Log.describe(error), privacy: .public)")
         }
 
+        photoRevision += 1
         hasLoaded = true
         photo = image
         luminance = Self.measure(data)
@@ -125,6 +134,7 @@ final class WallpaperStore {
 
     /// Forgets it — signing out, or choosing a different wallpaper after having used one's own.
     func forget() {
+        photoRevision += 1
         photo = nil
         luminance = nil
         hasLoaded = true

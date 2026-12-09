@@ -80,6 +80,13 @@ struct Licence: Identifiable, Hashable {
         file: "licence-iskra-exception", fileExtension: "md",
         project: URL(string: "https://github.com/iskra-app/iskra")!)
 
+    private static let blobatar = Licence(name: "blobatar", kind: "MIT © 2026 Alain",
+                                          file: "licence-blobatar", fileExtension: "txt",
+                                          project: URL(string: "https://blobatar.dev")!)
+
+    #if ISKRA_X_STANDALONE
+    static let builtOn: [Licence] = [blobatar]
+    #else
     static let builtOn: [Licence] = [
         Licence(name: "matrix-rust-sdk", kind: "Apache 2.0",
                 file: "licence-matrix-rust-sdk", fileExtension: "txt",
@@ -96,10 +103,9 @@ struct Licence: Identifiable, Hashable {
         Licence(name: "libsecp256k1", kind: "MIT",
                 file: "licence-libsecp256k1", fileExtension: "txt",
                 project: URL(string: "https://github.com/bitcoin-core/secp256k1")!),
-        Licence(name: "blobatar", kind: "MIT © 2026 Alain",
-                file: "licence-blobatar", fileExtension: "txt",
-                project: URL(string: "https://blobatar.dev")!),
+        blobatar,
     ]
+    #endif
 
     /// Where the text is, or `nil` if it is not in the bundle. Loaded from its file URL, as the
     /// icon previews are — a SwiftPM resource directory has no catalog to look a name up in.

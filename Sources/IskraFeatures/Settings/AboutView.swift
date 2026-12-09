@@ -16,7 +16,9 @@ struct AboutView: View {
 
     /// Whether the beta features are pushed — by three taps on the spark, which is the only way
     /// to them. See `BetaView`.
+    #if !ISKRA_X_STANDALONE
     @State private var isShowingBeta = false
+    #endif
     /// The licences, pushed by a flag so Escape can take them back — see `escapeKey`.
     @State private var isShowingLicences = false
 
@@ -92,9 +94,11 @@ struct AboutView: View {
         // Bound to a flag rather than a value, because nothing on this screen is a row that leads
         // there: the way in is a gesture on the icon. `BetaView` reads no `dismiss` — this stack
         // can be the sidebar's, see CLAUDE.md.
+        #if !ISKRA_X_STANDALONE
         .navigationDestination(isPresented: $isShowingBeta) {
             BetaView(homeserver: homeserver)
         }
+        #endif
         .navigationDestination(isPresented: $isShowingLicences) {
             LicensesView()
         }
@@ -107,13 +111,13 @@ struct AboutView: View {
     private var header: some View {
         VStack(spacing: Theme.Spacing.close) {
             AppIconView(size: Theme.Size.avatarProfile)
+                #if !ISKRA_X_STANDALONE
                 .contentShape(.rect)
                 .onTapGesture(count: 3) { isShowingBeta = true }
+                #endif
 
-            Text(Strings.Settings.appName)
-                .font(.title2.weight(.semibold))
-
-            Text(Strings.About.tagline)
+            appName.font(.title2.weight(.semibold))
+            tagline
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -122,7 +126,25 @@ struct AboutView: View {
         .padding(.vertical, Theme.Spacing.roomy)
         .accessibilityElement(children: .combine)
         // Three taps on a picture do not exist for VoiceOver; this is the same door.
+        #if !ISKRA_X_STANDALONE
         .accessibilityAction(named: Text(Strings.Beta.title)) { isShowingBeta = true }
+        #endif
+    }
+
+    private var appName: Text {
+        #if ISKRA_X_STANDALONE
+        Text(verbatim: "Iskra X")
+        #else
+        Text(Strings.Settings.appName)
+        #endif
+    }
+
+    private var tagline: Text {
+        #if ISKRA_X_STANDALONE
+        Text(Strings.SignIn.tagline)
+        #else
+        Text(Strings.About.tagline)
+        #endif
     }
 
     /// Which OS this is running on, named rather than numbered alone: "26.0" says nothing on

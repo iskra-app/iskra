@@ -35,6 +35,7 @@ struct AppearanceView: View {
 
     /// The photograph being picked, while it is being picked.
     @State private var pickedWallpaper: PhotosPickerItem?
+    @State private var wallpaperPick: Task<Void, Never>?
 
     /// Whether the photo library is up.
     @State private var isChoosingWallpaper = false
@@ -106,7 +107,7 @@ struct AppearanceView: View {
 
             // iPhone and iPad only, and not drawn at all where the device forbids it.
             // `setAlternateIconName` is UIKit's and AppKit has no equivalent — see `HomeIcon`.
-            #if os(iOS)
+            #if os(iOS) && !ISKRA_X_STANDALONE
             if HomeIcons.areSupported {
                 Section {
                     HomeIconPicker()
@@ -132,11 +133,13 @@ struct AppearanceView: View {
                       matching: .images)
         .onChange(of: pickedWallpaper) { _, item in
             guard let item else { return }
-            Task { await setWallpaper(item) }
+            wallpaperPick?.cancel()
+            wallpaperPick = Task { await setWallpaper(item) }
             // Cleared so that picking the same photograph twice in a row is two choices and not
             // one — `onChange` fires on a change, and the second pick is not one.
             pickedWallpaper = nil
         }
+        .onDisappear { wallpaperPick?.cancel() }
         .navigationTitle(Text(Strings.Settings.appearance))
         .toolbarTitleDisplayMode(.inline)
     }
@@ -246,8 +249,12 @@ struct AppearanceView: View {
                       seed: String?) -> some View {
         HStack(alignment: .top, spacing: Theme.Spacing.close) {
             if let sender, let seed {
+                #if ISKRA_X_STANDALONE
+                IskraXAvatar(name: String(app: sender), size: Theme.Size.avatarSmall)
+                #else
                 Avatar(name: String(app: sender), url: nil,
                        size: Theme.Size.avatarSmall, seed: seed)
+                #endif
             } else {
                 Color.clear.frame(width: avatarSize, height: 0)
             }
@@ -396,7 +403,7 @@ struct AppearanceView: View {
     }
 
     private func setWallpaper(_ item: PhotosPickerItem) async {
-        guard let data = await imageData(from: item) else { return }
+        guard let data = await imageData(from: item), !Task.isCancelled else { return }
         wallpapers.store(data)
         withAnimation(.smooth(duration: Theme.Timing.reaction)) { wallpaper = .photo }
     }

@@ -72,7 +72,9 @@ struct ReactionsView: View {
             }
 
             // The other thing people send instead of words — the screen is "Stickers & reactions".
+            #if !ISKRA_X_STANDALONE
             StickerSettingsSections()
+            #endif
         }
         .formStyle(.groupedRows)
         .navigationTitle(Text(Strings.Settings.reactions))

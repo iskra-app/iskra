@@ -319,7 +319,7 @@ struct MessageMenuOverlay: View {
     /// The shape both floating panels are cut to: the list of verbs, and the grid of emoji.
     /// One constant, because two panels side by side with different corners is the sort of
     /// thing nobody can name and everybody can see.
-    static let panel = RoundedRectangle(cornerRadius: Theme.Radius.menu, style: .continuous)
+    static let panel = EmojiPanel.panel
 
     /// The one rule the menu draws, and it is drawn only between *groups* of verbs — never
     /// between two verbs of the same kind.

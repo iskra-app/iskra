@@ -1,6 +1,8 @@
 import SwiftUI
 import PhotosUI
+#if !ISKRA_X_STANDALONE
 import IskraCore
+#endif
 
 /// The bytes behind a photo the user picked, or nil if the library would not hand them over.
 ///
