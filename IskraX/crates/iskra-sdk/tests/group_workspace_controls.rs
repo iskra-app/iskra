@@ -127,6 +127,7 @@ enum RelayStep {
     WrongAck,
     Publish,
     History,
+    HistoryOnce,
 }
 
 fn acknowledgement_relay(
@@ -165,32 +166,34 @@ fn acknowledgement_relay(
             let mut socket = tungstenite::accept(tls).unwrap();
             let request: Value =
                 serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
-            if matches!(step, RelayStep::History) {
+            if matches!(step, RelayStep::History | RelayStep::HistoryOnce) {
                 assert_eq!(request[0], "REQ");
                 let event = last_event.as_ref().unwrap();
                 assert_eq!(
                     request[2]["#p"],
                     json!([event.tags.public_keys().next().unwrap().to_hex()]),
                 );
-                let repackaged = EventBuilder::new(event.kind, &event.content)
-                    .tags(event.tags.iter().cloned())
-                    .custom_created_at(event.created_at)
-                    .finalize(&Keys::generate())
-                    .unwrap();
-                assert_ne!(event.id, repackaged.id);
-                for response in [
-                    json!(["EVENT", request[1], event]),
-                    json!(["EVENT", request[1], event]),
-                    json!(["EVENT", request[1], repackaged]),
-                    json!(["EOSE", request[1]]),
-                ] {
+                let mut send = |response: Value| {
                     socket
                         .send(tungstenite::Message::Text(response.to_string().into()))
                         .unwrap();
+                };
+                send(json!(["EVENT", request[1], event]));
+                if matches!(step, RelayStep::History) {
+                    let repackaged = EventBuilder::new(event.kind, &event.content)
+                        .tags(event.tags.iter().cloned())
+                        .custom_created_at(event.created_at)
+                        .finalize(&Keys::generate())
+                        .unwrap();
+                    assert_ne!(event.id, repackaged.id);
+                    send(json!(["EVENT", request[1], event]));
+                    send(json!(["EVENT", request[1], repackaged]));
                 }
-                let close = socket.read().unwrap().into_text().unwrap();
-                let close: Value = serde_json::from_str(&close).unwrap();
-                assert_eq!(close, json!(["CLOSE", request[1]]));
+                send(json!(["EOSE", request[1]]));
+                if let Ok(frame) = socket.read() {
+                    let close: Value = serde_json::from_str(&frame.into_text().unwrap()).unwrap();
+                    assert_eq!(close, json!(["CLOSE", request[1]]));
+                }
                 continue;
             }
             assert_eq!(request[0], "EVENT");

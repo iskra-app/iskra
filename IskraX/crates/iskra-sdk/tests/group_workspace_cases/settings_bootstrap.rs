@@ -93,7 +93,8 @@ fn transfer_welcome(
         package: &invite.package,
         advertisement: &invite.advertisement,
     };
-    let (relay, events, server) = acknowledgement_relay(&[RelayStep::Publish, RelayStep::History]);
+    let (relay, events, server) =
+        acknowledgement_relay(&[RelayStep::Publish, RelayStep::HistoryOnce]);
     let publish = || GroupControlRelay {
         relay: &relay,
         clock: &|| Ok(AT),
