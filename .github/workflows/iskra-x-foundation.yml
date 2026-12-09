@@ -18,8 +18,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install 1.98.1 --profile minimal
+      - run: rustup toolchain install 1.98.1 --profile minimal --component clippy
       - run: cargo +1.98.1 test --manifest-path IskraX/Cargo.toml --workspace --locked
+      - run: cargo +1.98.1 clippy --manifest-path IskraX/Cargo.toml --workspace --all-targets --locked -- -D warnings
   wasm:
     runs-on: ubuntu-latest
     steps:

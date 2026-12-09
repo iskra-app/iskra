@@ -223,6 +223,37 @@ mod tests {
     }
 
     #[test]
+    fn compact_welcome_rejects_every_truncation_and_length_bit_change() {
+        let mut welcome = fixture();
+        welcome.control.bytes.resize(MAX_DELIVERY_BYTES / 2, 0xf5);
+        let mut frame = welcome.encode_delivery().unwrap();
+        assert!(frame.starts_with(COMPACT_V2));
+        for end in 0..frame.len() {
+            assert!(
+                matches!(
+                    WelcomeEnvelope::decode_delivery(&frame[..end]),
+                    Err(NativeMlsError::Frame)
+                ),
+                "accepted a prefix of {end} bytes"
+            );
+        }
+        for offset in COMPACT_V2.len()..COMPACT_V2.len() + LENGTHS_BYTES {
+            for bit in 0..u8::BITS {
+                frame[offset] ^= 1 << bit;
+                assert!(
+                    matches!(
+                        WelcomeEnvelope::decode_delivery(&frame),
+                        Err(NativeMlsError::Frame)
+                    ),
+                    "accepted a changed length at byte {offset}, bit {bit}"
+                );
+                frame[offset] ^= 1 << bit;
+            }
+        }
+        assert!(WelcomeEnvelope::decode_delivery(&frame).is_ok());
+    }
+
+    #[test]
     fn delivery_budget_is_exact_and_checked_before_accepting_a_frame() {
         let mut welcome = fixture();
         welcome.control.bytes.resize(MAX_DELIVERY_BYTES / 2, 0xf5);
