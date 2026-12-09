@@ -1,8 +1,10 @@
 #if DEBUG
+import AVFoundation
 import CoreGraphics
 import CryptoKit
 import Foundation
 import ImageIO
+import Synchronization
 import UniformTypeIdentifiers
 
 @MainActor
@@ -95,8 +97,16 @@ enum IskraXAttachmentProbe {
             }
             let editedCopy = try await checkEditedPhoto(client: client, room: room, stored: stored, fixtureFolder: folder)
             let library = try await checkPhotoLibrary(client: client, room: room, stored: stored, fixtureFolder: folder)
+            let voice = try await checkVoiceAttachment(client: client, room: room, stored: stored)
+            defer { voice.lease.discard() }
             let stale = try await client.reservePhotoImport()
             defer { stale.discard() }
+            let signalled = Mutex(false)
+            let observer = NotificationCenter.default.addObserver(forName: IskraXAccountClient.mediaScopeChange,
+                                                                  object: nil, queue: nil) { _ in
+                signalled.withLock { $0 = true }
+            }
+            defer { NotificationCenter.default.removeObserver(observer) }
             let second = try await IskraXClassicProbe.activate(client, kit: folder.appending(component: "second-recovery.iskra"),
                                                               name: "Other attachment probe account")
             guard first != second else { throw CheckFailure(check: "photo account scope fixture") }
@@ -104,15 +114,28 @@ enum IskraXAttachmentProbe {
                 _ = try stale.copyStillPhoto(from: folder.appending(component: "provider.jpg"))
                 throw CheckFailure(check: "stale library handoff after account switch")
             } catch IskraXFixtureClient.Failure.storage {}
+            for _ in 0..<20 where !signalled.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(50)) }
+            let attemptedAudio = voice.lease.directory.appending(component: "stale-voice.m4a")
+            let recorder = VoiceRecorder()
+            await recorder.start(output: attemptedAudio) { (try? voice.lease.validate()) != nil }
+            guard signalled.withLock({ $0 }), recorder.state == .idle,
+                  !manager.fileExists(atPath: attemptedAudio.path) else {
+                throw CheckFailure(check: "stale voice recorder opened after account switch")
+            }
             do {
-                try await client.validatePhotoImport(library.handoff, file: library.file)
+                try await client.validateMediaLease(library.handoff, file: library.file)
                 throw CheckFailure(check: "copied photo from another account")
+            } catch IskraXFixtureClient.Failure.storage {}
+            do {
+                try await client.validateMediaLease(voice.lease, file: voice.unfinished)
+                throw CheckFailure(check: "recording from another account")
             } catch IskraXFixtureClient.Failure.storage {}
             print("Iskra X attachments: stale photo transfer and re-use rejected after account switch")
             try await client.emergencyLock()
             let erased = try await client.erasureProbeState(probeID)
             guard !erased.hasKey, !manager.fileExists(atPath: root.path), !manager.fileExists(atPath: editedCopy.path),
-                  !manager.fileExists(atPath: library.file.path),
+                  !manager.fileExists(atPath: library.file.path), !manager.fileExists(atPath: voice.unfinished.path),
+                  !manager.fileExists(atPath: voice.restored.path),
                   try Data(contentsOf: source) == fixture else {
                 throw CheckFailure(check: "emergency erasure boundary")
             }
@@ -140,8 +163,53 @@ enum IskraXAttachmentProbe {
         }
     }
 
+    private static func checkVoiceAttachment(client: IskraXAccountClient, room: String, stored: URL) async throws
+        -> (lease: IskraXMediaLease, unfinished: URL, restored: URL) {
+        let lease = try await client.reserveVoiceCapture()
+        let source = lease.directory.appending(component: "voice.m4a")
+        guard lease.directory.deletingLastPathComponent() == stored,
+              try permissions(lease.directory) == 0o700,
+              try lease.directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true else {
+            throw CheckFailure(check: "voice private media lease")
+        }
+        try writeTestAudio(to: source)
+        try await client.validateMediaLease(lease, file: source)
+        let bytes = try Data(contentsOf: source)
+        let operation = try IskraXNativeConversationClient.nonce()
+        var fields: [String: Any] = ["operation": operation, "room": room, "source": source.path]
+        let staged = try await request("prepare", to: client, fields: fields)
+        guard staged["bytes"] as? Int == bytes.count else { throw CheckFailure(check: "voice encryption") }
+        try FileManager.default.removeItem(at: source)
+        fields.removeValue(forKey: "source")
+        fields["routes"] = [String]()
+        fields["filename"] = source.lastPathComponent
+        let reply = try await request("restore", to: client, fields: fields)
+        guard let path = reply["path"] as? String else { throw CheckFailure(check: "offline voice restore") }
+        let restored = URL(filePath: path)
+        let player = try AVAudioPlayer(contentsOf: restored)
+        guard try Data(contentsOf: restored) == bytes, (0.9...1.2).contains(player.duration) else {
+            throw CheckFailure(check: "verified AAC playback input")
+        }
+        try writeTestAudio(to: source)
+        print("Iskra X attachments: protected voice staging, offline encrypted restore and AAC decode verified")
+        return (lease, source, restored)
+    }
+
+    private static func writeTestAudio(to url: URL) throws {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1),
+              let signal = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 24_000),
+              let frames = signal.floatChannelData?[0] else { throw CheckFailure(check: "synthetic audio buffer") }
+        signal.frameLength = 24_000
+        for index in 0..<24_000 { frames[index] = Float(sin(Double(index) * 2 * .pi / 120)) * 0.1 }
+        let output = try AVAudioFile(forWriting: url, settings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 24_000,
+            AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 48_000
+        ])
+        try output.write(from: signal)
+    }
+
     private static func checkPhotoLibrary(client: IskraXAccountClient, room: String, stored: URL, fixtureFolder: URL) async throws
-        -> (file: URL, handoff: IskraXPhotoImport) {
+        -> (file: URL, handoff: IskraXMediaLease) {
         let manager = FileManager.default
         let fixture = try taggedPhoto()
         let original = fixtureFolder.appending(component: "provider.jpg")
@@ -159,7 +227,7 @@ enum IskraXAttachmentProbe {
                 continuation.resume(throwing: CheckFailure(check: "image file provider"))
             }
         }
-        try await client.validatePhotoImport(selected, file: file)
+        try await client.validateMediaLease(selected, file: file)
         guard file.deletingLastPathComponent().deletingLastPathComponent() == stored,
               try permissions(file) == 0o600, try permissions(selected.directory) == 0o700,
               try Data(contentsOf: file) == fixture else { throw CheckFailure(check: "private exact photo copy") }
@@ -180,7 +248,7 @@ enum IskraXAttachmentProbe {
         let oversized = fixtureFolder.appending(component: "oversized.jpg")
         guard manager.createFile(atPath: oversized.path, contents: nil) else { throw CheckFailure(check: "size fixture") }
         let writer = try FileHandle(forWritingTo: oversized)
-        try writer.truncate(atOffset: UInt64(IskraXPhotoImport.maximumBytes) + 1)
+        try writer.truncate(atOffset: UInt64(IskraXMediaLease.maximumBytes) + 1)
         try writer.close()
         let rejected = try await client.reservePhotoImport()
         defer { rejected.discard() }

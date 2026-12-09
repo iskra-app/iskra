@@ -1,6 +1,8 @@
 import AVFoundation
 import Observation
+#if !ISKRA_X_STANDALONE
 import IskraCore
+#endif
 
 /// Records a voice message.
 ///
@@ -156,12 +158,12 @@ public final class VoiceRecorder {
 
     /// Off the main thread: making the file and the encoder is the slow half of a recording
     /// starting, and on the main actor it was a frozen screen under the thumb.
-    private static func makeRecorder() async -> Warm? {
-        await Task.detached(priority: .userInitiated) { makeRecorderNow() }.value
+    private static func makeRecorder(output: URL? = nil) async -> Warm? {
+        await Task.detached(priority: .userInitiated) { makeRecorderNow(output: output) }.value
     }
 
-    nonisolated private static func makeRecorderNow() -> Warm? {
-        let url = URL.temporaryDirectory.appending(component: "\(UUID().uuidString).m4a")
+    nonisolated private static func makeRecorderNow(output: URL?) -> Warm? {
+        let url = output ?? URL.temporaryDirectory.appending(component: "\(UUID().uuidString).m4a")
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             // Voice, not music. 24 kHz mono at 48 kbps is what a phone call has always been and
@@ -176,7 +178,15 @@ public final class VoiceRecorder {
             let recorder = try AVAudioRecorder(url: url, settings: settings)
             recorder.isMeteringEnabled = true
             // The file and the encoder, made now rather than inside `record()`.
-            recorder.prepareToRecord()
+            let prepared = recorder.prepareToRecord()
+            if output != nil {
+                guard prepared else { return nil }
+                var protection: [FileAttributeKey: Any] = [.posixPermissions: 0o600]
+                #if os(iOS)
+                protection[.protectionKey] = FileProtectionType.complete
+                #endif
+                try FileManager.default.setAttributes(protection, ofItemAtPath: url.path)
+            }
             return Warm(recorder: recorder, url: url)
         } catch {
             Log.media.error("the recorder would not open: \(Log.describe(error), privacy: .public)")
@@ -184,8 +194,9 @@ public final class VoiceRecorder {
         }
     }
 
-    public func start() async {
-        guard state == .idle else { return }
+    public func start(output: URL? = nil, canStart: @escaping @Sendable () -> Bool = { true }) async {
+        guard state == .idle, canStart() else { return }
+        if output != nil { discardPrewarm() }
 
         let generation = self.generation
 
@@ -197,7 +208,7 @@ public final class VoiceRecorder {
 
         // Let go while the alert was up, or while the audio session was waking. There is nobody
         // holding this any more, and there is nothing on screen that would show it if we recorded.
-        guard generation == self.generation, state == .idle else { return }
+        guard generation == self.generation, state == .idle, canStart() else { return }
 
         // Said before the slow part rather than after it, and this is the whole of the fix for a
         // hold that appeared to do nothing for a second: everything below is the microphone being
@@ -208,12 +219,12 @@ public final class VoiceRecorder {
         // What the touch-down began, if it did — usually finished or nearly by now. Otherwise the
         // whole of it, here.
         let warm: Warm?
-        if let warming {
+        if let warming, output == nil {
             self.warming = nil
             warm = await warming.value
         } else {
             await AudioSession.prepare(for: .recording)
-            warm = await Self.makeRecorder()
+            warm = await Self.makeRecorder(output: output)
         }
 
         // And again on the other side of it. Waking the session is a round-trip to another process
@@ -235,7 +246,7 @@ public final class VoiceRecorder {
             let primed = warm
             let cap = Self.maximumDuration
             let started = await Task.detached(priority: .userInitiated) {
-                primed.recorder.record(forDuration: cap)
+                canStart() && primed.recorder.record(forDuration: cap)
             }.value
             guard generation == self.generation, state == .starting else {
                 recorder.stop()

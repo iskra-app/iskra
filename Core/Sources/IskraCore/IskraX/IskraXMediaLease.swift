@@ -4,8 +4,8 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// A single picker selection bound to the active account and its local device.
-struct IskraXPhotoImport: Sendable {
+/// A temporary local media folder bound to the active account and device.
+struct IskraXMediaLease: Sendable {
     static let maximumBytes = 64 * 1024 * 1024
     private static let chunkBytes = 256 * 1024
 

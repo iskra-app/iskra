@@ -20,3 +20,15 @@
 "Could not open this photo for editing." = "Das Foto konnte nicht zur Bearbeitung geöffnet werden.";
 "Choose from photo library" = "Aus der Fotomediathek wählen";
 "Could not import this photo." = "Dieses Foto konnte nicht importiert werden.";
+
+"Voice message" = "Sprachnachricht";
+"Recorded time" = "Aufnahmedauer";
+"Finish recording" = "Aufnahme beenden";
+"Opening microphone" = "Mikrofon wird aktiviert";
+"Record a voice message" = "Sprachnachricht aufnehmen";
+"Microphone permission is off." = "Der Mikrofonzugriff ist deaktiviert.";
+"Could not record a voice message." = "Die Sprachnachricht konnte nicht aufgenommen werden.";
+"The recording is too short." = "Die Aufnahme ist zu kurz.";
+"Play verified audio" = "Geprüftes Audio abspielen";
+"Stop playback" = "Wiedergabe stoppen";
+"Could not play this audio." = "Diese Audiodatei konnte nicht abgespielt werden.";

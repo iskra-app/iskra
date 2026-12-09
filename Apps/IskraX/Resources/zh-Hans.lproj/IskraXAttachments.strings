@@ -20,3 +20,15 @@
 "Could not open this photo for editing." = "无法打开这张照片进行编辑。";
 "Choose from photo library" = "从照片图库中选取";
 "Could not import this photo." = "无法导入这张照片。";
+
+"Voice message" = "语音消息";
+"Recorded time" = "录音时长";
+"Finish recording" = "结束录音";
+"Opening microphone" = "正在打开麦克风";
+"Record a voice message" = "录制语音消息";
+"Microphone permission is off." = "麦克风权限已关闭。";
+"Could not record a voice message." = "无法录制语音消息。";
+"The recording is too short." = "录音时间太短。";
+"Play verified audio" = "播放已验证的音频";
+"Stop playback" = "停止播放";
+"Could not play this audio." = "无法播放此音频。";

@@ -20,3 +20,15 @@
 "Could not open this photo for editing." = "Could not open this photo for editing.";
 "Choose from photo library" = "Choose from photo library";
 "Could not import this photo." = "Could not import this photo.";
+
+"Voice message" = "Voice message";
+"Recorded time" = "Recorded time";
+"Finish recording" = "Finish recording";
+"Opening microphone" = "Opening microphone";
+"Record a voice message" = "Record a voice message";
+"Microphone permission is off." = "Microphone permission is off.";
+"Could not record a voice message." = "Could not record a voice message.";
+"The recording is too short." = "The recording is too short.";
+"Play verified audio" = "Play verified audio";
+"Stop playback" = "Stop playback";
+"Could not play this audio." = "Could not play this audio.";

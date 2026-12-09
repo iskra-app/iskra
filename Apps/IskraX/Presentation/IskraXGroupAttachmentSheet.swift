@@ -1,4 +1,5 @@
 #if ISKRA_X_STANDALONE
+import AVFoundation
 import Foundation
 import IskraDesign
 import SwiftUI
@@ -73,10 +74,19 @@ struct IskraXGroupAttachmentSheet: View {
     @State private var source: URL?
     @State private var choosingFromLibrary = false
     @State private var libraryImport: UUID?
-    @State private var pendingLibraryPhoto: IskraXPhotoImport?
+    @State private var pendingLibraryPhoto: IskraXMediaLease?
     @State private var libraryProgress: Progress?
-    @State private var libraryPhoto: IskraXPhotoImport?
+    @State private var libraryPhoto: IskraXMediaLease?
     @State private var libraryFailed = false
+    @State private var recorder = VoiceRecorder()
+    @State private var recordingTask: Task<Void, Never>?
+    @State private var recordingLease: IskraXMediaLease?
+    @State private var voiceSource: IskraXMediaLease?
+    @State private var voicePrepared = false
+    @State private var voiceFailure: String.LocalizationValue?
+    @State private var audioPlayer: AVAudioPlayer?
+    @State private var playback: Task<Void, Never>?
+    @State private var playbackFailed = false
     @State private var editing: EditingAttachment?
     @State private var editedPhoto: EditedPhoto?
     @State private var photoTask: Task<Void, Never>?
@@ -101,15 +111,18 @@ struct IskraXGroupAttachmentSheet: View {
                     Button { pick(.file) } label: {
                         if editedPhoto != nil {
                             Label { Text(IskraXGroupAttachmentStrings.label("Edited photo")) } icon: { Image(systemName: "photo") }
+                        } else if voiceSource != nil || voicePrepared {
+                            Label { Text(IskraXGroupAttachmentStrings.label("Voice message")) } icon: { Image(systemName: "waveform") }
                         } else if let source {
                             Label(source.lastPathComponent, systemImage: "doc")
                         } else {
                             Text(IskraXGroupAttachmentStrings.label("Choose a file"))
                         }
                     }
-                    .disabled(task != nil || operation != nil || photoTask != nil || libraryImport != nil)
+                    .disabled(task != nil || operation != nil || photoTask != nil || libraryImport != nil || recording)
                     photoLibraryActions
                     if mayEditPhoto { photoActions }
+                    voiceActions
                 case .download(_, let file):
                     LabeledContent(file.filename,
                                    value: ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file))
@@ -133,7 +146,10 @@ struct IskraXGroupAttachmentSheet: View {
 
                 if let savedFile {
                     ShareLink(item: savedFile) { Text(IskraXGroupAttachmentStrings.label("Share verified file")) }
-                    if mayTranscribe(savedFile) { transcription }
+                    if mayTranscribe(savedFile) {
+                        audioPlayback
+                        transcription
+                    }
                 } else {
                     Button { start() } label: {
                         Text(IskraXGroupAttachmentStrings.label(primary))
@@ -173,6 +189,8 @@ struct IskraXGroupAttachmentSheet: View {
         .onChange(of: phase) { _, next in
             if next == .background {
                 clearSpeech()
+                stopPlayback()
+                clearUnsealedVoice()
                 closePhotoEditor()
                 cancelLibraryImport()
             }
@@ -180,13 +198,25 @@ struct IskraXGroupAttachmentSheet: View {
         .onChange(of: speechLocked) { _, locked in
             if locked {
                 clearSpeech()
+                stopPlayback()
+                clearUnsealedVoice()
                 closePhotoEditor()
                 cancelLibraryImport()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: IskraXAccountClient.mediaScopeChange)) { _ in
+            task?.cancel()
+            stopPlayback()
+            clearSpeech()
+            clearUnsealedVoice()
+            savedFile = nil
+            dismiss()
+        }
         .onDisappear {
             task?.cancel()
             clearSpeech()
+            stopPlayback()
+            clearUnsealedVoice()
             closePhotoEditor()
             cancelLibraryImport()
             libraryPhoto?.discard()
@@ -207,7 +237,7 @@ struct IskraXGroupAttachmentSheet: View {
             Button { choosingFromLibrary = true } label: {
                 Label { Text(IskraXGroupAttachmentStrings.label("Choose from photo library")) } icon: { Image(systemName: "photo.on.rectangle") }
             }
-            .disabled(speechLocked || task != nil || operation != nil || photoTask != nil || libraryImport != nil)
+            .disabled(speechLocked || task != nil || operation != nil || photoTask != nil || libraryImport != nil || recording)
             if libraryImport != nil {
                 ProgressView()
                 Button(role: .cancel, action: cancelLibraryImport) { Text(Strings.PhotoEditor.cancel) }
@@ -247,14 +277,14 @@ struct IskraXGroupAttachmentSheet: View {
         }
     }
 
-    private func finishLibraryImport(_ result: Result<URL, any Error>, handoff: IskraXPhotoImport, token: UUID) async {
+    private func finishLibraryImport(_ result: Result<URL, any Error>, handoff: IskraXMediaLease, token: UUID) async {
         guard libraryImport == token else {
             handoff.discard()
             return
         }
         do {
             let file = try result.get()
-            try await account.validatePhotoImport(handoff, file: file)
+            try await account.validateMediaLease(handoff, file: file)
             guard libraryImport == token, !speechLocked else {
                 handoff.discard()
                 if libraryImport == token { cancelLibraryImport() }
@@ -283,13 +313,100 @@ struct IskraXGroupAttachmentSheet: View {
         libraryProgress = nil
     }
 
-    private func selectSource(_ file: URL, handoff: IskraXPhotoImport? = nil) {
+    private func selectSource(_ file: URL, handoff: IskraXMediaLease? = nil) {
+        voiceSource?.discard()
+        voiceSource = nil
+        voicePrepared = false
         libraryPhoto?.discard()
         libraryPhoto = handoff
         source = file
         editedPhoto = nil
         photoFailed = false
         libraryFailed = false
+    }
+
+    private var recording: Bool { recordingTask != nil || recordingLease != nil }
+
+    private var voiceActions: some View {
+        Group {
+            if recording {
+                if recorder.state == .recording || recorder.state == .stopped {
+                    LabeledContent {
+                        Text(Duration.seconds(recorder.elapsed).formatted(.time(pattern: .minuteSecond)))
+                            .monospacedDigit()
+                    } label: { Text(IskraXGroupAttachmentStrings.label("Recorded time")) }
+                    Button {
+                        finishRecording()
+                    } label: { Text(IskraXGroupAttachmentStrings.label("Finish recording")) }
+                } else {
+                    ProgressView { Text(IskraXGroupAttachmentStrings.label("Opening microphone")) }
+                }
+                Button(role: .cancel, action: cancelRecording) { Text(Strings.Folders.cancel) }
+            } else {
+                Button(action: record) {
+                    Label { Text(IskraXGroupAttachmentStrings.label("Record a voice message")) } icon: { Image(systemName: "mic") }
+                }
+                .disabled(speechLocked || task != nil || operation != nil || photoTask != nil || libraryImport != nil)
+            }
+            if let voiceFailure {
+                Text(IskraXGroupAttachmentStrings.label(voiceFailure)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func record() {
+        guard !recording, !speechLocked else { return }
+        voiceFailure = nil
+        recordingTask = Task {
+            defer { recordingTask = nil }
+            do {
+                let lease = try await account.reserveVoiceCapture()
+                guard !Task.isCancelled, !speechLocked else { lease.discard(); return }
+                recordingLease = lease
+                let output = lease.directory.appending(component: "voice.m4a")
+                await recorder.start(output: output) { (try? lease.validate()) != nil }
+                try Task.checkCancellation()
+                try lease.validate()
+                if recorder.state != .recording && recorder.state != .stopped {
+                    voiceFailure = recorder.state == .denied ? "Microphone permission is off." : "Could not record a voice message."
+                    cancelRecording()
+                }
+            } catch is CancellationError {
+            } catch {
+                voiceFailure = "Could not record a voice message."
+                cancelRecording()
+            }
+        }
+    }
+
+    private func finishRecording() {
+        guard !speechLocked else { cancelRecording(); return }
+        guard let lease = recordingLease else { return }
+        recordingLease = nil
+        guard let finished = recorder.finish() else {
+            lease.discard()
+            voiceFailure = "The recording is too short."
+            return
+        }
+        selectSource(finished.url)
+        voiceSource = lease
+    }
+
+    private func cancelRecording() {
+        guard recording || recorder.state != .idle else { return }
+        recordingTask?.cancel()
+        recorder.cancel()
+        recordingLease?.discard()
+        recordingLease = nil
+    }
+
+    private func clearUnsealedVoice() {
+        cancelRecording()
+        if voiceSource != nil || voicePrepared { task?.cancel() }
+        guard let voiceSource else { return }
+        voiceSource.discard()
+        self.voiceSource = nil
+        source = nil
     }
 
     private var photoActions: some View {
@@ -306,7 +423,7 @@ struct IskraXGroupAttachmentSheet: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .disabled(task != nil || operation != nil || photoTask != nil || libraryImport != nil)
+        .disabled(task != nil || operation != nil || photoTask != nil || libraryImport != nil || recording)
     }
 
     private func openPhotoEditor() {
@@ -317,7 +434,7 @@ struct IskraXGroupAttachmentSheet: View {
         photoTask = Task {
             defer { photoTask = nil }
             do {
-                if let handoff { try await account.validatePhotoImport(handoff, file: source) }
+                if let handoff { try await account.validateMediaLease(handoff, file: source) }
                 let bytes: Data
                 if let currentEdit {
                     bytes = currentEdit.bytes
@@ -328,7 +445,7 @@ struct IskraXGroupAttachmentSheet: View {
                     } onCancel: { reader.cancel() }
                 }
                 try Task.checkCancellation()
-                if let handoff { try await account.validatePhotoImport(handoff, file: source) }
+                if let handoff { try await account.validateMediaLease(handoff, file: source) }
                 guard !speechLocked, self.source == source else { return }
                 guard let photo = EditablePhoto(attachmentData: bytes) else { throw IskraXGroupWire.Failure.invalid }
                 editing = EditingAttachment(photo: photo)
@@ -380,7 +497,7 @@ struct IskraXGroupAttachmentSheet: View {
                     Image(systemName: "text.bubble")
                 }
             }
-            .disabled(task != nil || speechTask != nil)
+            .disabled(task != nil || speechTask != nil || playback != nil)
             if speechTask != nil {
                 ProgressView { Text(IskraXGroupAttachmentStrings.label("Transcribing")) }
                 Button(role: .cancel) { clearSpeech() } label: { Text(Strings.Folders.cancel) }
@@ -392,6 +509,55 @@ struct IskraXGroupAttachmentSheet: View {
                 Text(IskraXGroupAttachmentStrings.label(speechProblem)).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var audioPlayback: some View {
+        Group {
+            Button {
+                if playback == nil { playAudio() } else { stopPlayback() }
+            } label: {
+                Label {
+                    Text(IskraXGroupAttachmentStrings.label(playback == nil ? "Play verified audio" : "Stop playback"))
+                } icon: { Image(systemName: playback == nil ? "play.fill" : "stop.fill") }
+            }
+            .disabled(task != nil || speechTask != nil)
+            if playbackFailed {
+                Text(IskraXGroupAttachmentStrings.label("Could not play this audio.")).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func playAudio() {
+        guard playback == nil, task == nil, !speechLocked, case .download(let event, let file) = mode else { return }
+        playbackFailed = false
+        playback = Task {
+            defer {
+                audioPlayer?.stop()
+                if audioPlayer != nil { AudioSession.release() }
+                audioPlayer = nil
+                playback = nil
+            }
+            do {
+                let identity = try await account.activeMediaIdentity()
+                let url = try await restoreCachedAudio(event: event, expectedBytes: file.bytes)
+                try Task.checkCancellation()
+                guard !speechLocked else { return }
+                let player = try AVAudioPlayer(contentsOf: url)
+                audioPlayer = player
+                await AudioSession.prepare(for: .playback)
+                let current = try await account.activeMediaIdentity()
+                try Task.checkCancellation()
+                guard !speechLocked, current == identity else { return }
+                if !player.play() { playbackFailed = true; return }
+                while player.isPlaying { try await Task.sleep(for: .milliseconds(150)) }
+            } catch is CancellationError {
+            } catch { if !speechLocked { playbackFailed = true } }
+        }
+    }
+
+    private func stopPlayback() {
+        playback?.cancel()
+        audioPlayer?.stop()
     }
 
     private func clearSpeech() {
@@ -407,7 +573,7 @@ struct IskraXGroupAttachmentSheet: View {
         speechTask = Task {
             defer { speechTask = nil }
             do {
-                let url = try await restoreForTranscription(event: event, expectedBytes: file.bytes)
+                let url = try await restoreCachedAudio(event: event, expectedBytes: file.bytes)
                 try Task.checkCancellation()
                 guard !speechLocked else { return }
                 let words = try await OnDeviceSpeech.transcribeLocalAudio(at: url, authorization: .userRequested)
@@ -430,7 +596,7 @@ struct IskraXGroupAttachmentSheet: View {
         }
     }
 
-    private func restoreForTranscription(event: String, expectedBytes: Int64) async throws -> URL {
+    private func restoreCachedAudio(event: String, expectedBytes: Int64) async throws -> URL {
         try await account.openAttachmentWorkspace()
         let response: Reply.Payload
         do {
@@ -463,7 +629,7 @@ struct IskraXGroupAttachmentSheet: View {
 
     private var mayStart: Bool {
         switch mode {
-        case .send: source != nil && route.configured && photoTask == nil && editing == nil && libraryImport == nil
+        case .send: (source != nil || voicePrepared) && !speechLocked && !recording && route.configured && photoTask == nil && editing == nil && libraryImport == nil
         case .download: true
         }
     }
@@ -525,23 +691,34 @@ struct IskraXGroupAttachmentSheet: View {
     }
 
     private func stage(reply: String?, route: Any) async throws -> [IskraXGroupWire.Line] {
-        guard let source else { throw IskraXGroupWire.Failure.invalid }
-        if let libraryPhoto { try await account.validatePhotoImport(libraryPhoto, file: source) }
+        if let source, let libraryPhoto { try await account.validateMediaLease(libraryPhoto, file: source) }
         let operation = try operation ?? IskraXNativeConversationClient.nonce()
         let nonce = try nonce ?? IskraXNativeConversationClient.nonce()
         self.operation = operation
         self.nonce = nonce
         let filename: String
-        if let editedPhoto {
+        if voicePrepared {
+            filename = "voice.m4a"
+        } else if let source, let voiceSource {
+            try await account.validateMediaLease(voiceSource, file: source)
+            _ = try await request(["command":"prepare", "room":room, "operation":operation, "source":source.path])
+            voiceSource.discard()
+            self.voiceSource = nil
+            self.source = nil
+            voicePrepared = true
+            filename = "voice.m4a"
+        } else if let source, let editedPhoto {
             let prepared = try await account.prepareEditedPhoto(editedPhoto.bytes, room: room, operation: operation)
             guard prepared.fileExtension == editedPhoto.fileExtension else { throw IskraXGroupWire.Failure.invalid }
             _ = try payload(prepared.reply)
             filename = "\(source.deletingPathExtension().lastPathComponent).\(prepared.fileExtension)"
-        } else {
+        } else if let source {
             let scoped = source.startAccessingSecurityScopedResource()
             defer { if scoped { source.stopAccessingSecurityScopedResource() } }
             _ = try await request(["command":"prepare", "room":room, "operation":operation, "source":source.path])
             filename = source.lastPathComponent
+        } else {
+            throw IskraXGroupWire.Failure.invalid
         }
         let published = try await request(["command":"publish_mls", "room":room, "operation":operation,
                                            "filename":filename, "route":route])

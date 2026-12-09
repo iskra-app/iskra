@@ -20,3 +20,15 @@
 "Could not open this photo for editing." = "この写真を編集用に開けませんでした。";
 "Choose from photo library" = "フォトライブラリから選択";
 "Could not import this photo." = "この写真を読み込めませんでした。";
+
+"Voice message" = "音声メッセージ";
+"Recorded time" = "録音時間";
+"Finish recording" = "録音を終了";
+"Opening microphone" = "マイクを準備中";
+"Record a voice message" = "音声メッセージを録音";
+"Microphone permission is off." = "マイクへのアクセスが無効です。";
+"Could not record a voice message." = "音声メッセージを録音できませんでした。";
+"The recording is too short." = "録音が短すぎます。";
+"Play verified audio" = "検証済みの音声を再生";
+"Stop playback" = "再生を停止";
+"Could not play this audio." = "この音声を再生できませんでした。";

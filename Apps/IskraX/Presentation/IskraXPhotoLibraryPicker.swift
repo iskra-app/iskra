@@ -46,7 +46,7 @@ struct IskraXPhotoLibraryPicker: PhotoLibraryRepresentable {
     }
 
     static func copySelection(
-        _ provider: NSItemProvider, into handoff: IskraXPhotoImport,
+        _ provider: NSItemProvider, into handoff: IskraXMediaLease,
         completion: @escaping @MainActor (Result<URL, any Error>) -> Void
     ) -> Progress? {
         let supported: [UTType] = [.jpeg, .png, .heic, .heif]

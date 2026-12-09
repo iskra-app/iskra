@@ -1,5 +1,7 @@
 import AVFoundation
+#if !ISKRA_X_STANDALONE
 import IskraCore
+#endif
 
 /// Makes the phone willing to make a noise, and does it off the main thread.
 ///
@@ -99,7 +101,11 @@ enum AudioSession {
             case .playback:
                 try session.setCategory(.playback, mode: .moviePlayback)
             case .recording:
+                #if ISKRA_X_STANDALONE
+                try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+                #else
                 try session.setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker])
+                #endif
             }
             try session.setActive(true)
         } catch {

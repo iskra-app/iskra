@@ -40,6 +40,7 @@ targets:
       - path: ../../Core/Sources/IskraCore/Media/OnDeviceSpeech.swift
       - path: ../../Core/Sources/IskraCore/Media/PhotoMetadata.swift
       - path: ../../Core/Sources/IskraCore/Support/Timeout.swift
+      - path: ../../Core/Sources/IskraCore/Support/Log.swift
       - path: ../../Core/Sources/IskraCore/Security/Keychain.swift
       - path: ../../Core/Sources/IskraCore/Security/AppLock.swift
       - path: ../../Core/Sources/IskraCore/Transport/Nostr/Bech32.swift
@@ -47,6 +48,8 @@ targets:
       - path: ../../Sources/IskraFeatures/Settings/LockScreen.swift
       - path: ../../Sources/IskraFeatures/Settings/LockShield.swift
       - path: ../../Sources/IskraFeatures/Media/PhotoEditor.swift
+      - path: ../../Sources/IskraFeatures/Media/VoiceRecorder.swift
+      - path: ../../Sources/IskraFeatures/Support/AudioSession.swift
       - path: ../../Sources/IskraFeatures/Support/PageSheet.swift
       - path: ../../Sources/IskraFeatures/Support/InterfaceWash.swift
       - path: ../../Sources/IskraFeatures/Support/QRCode.swift
@@ -98,6 +101,7 @@ targets:
         NSCameraUsageDescription: Scan a QR code to link a device or verify a contact in Iskra X.
         NSFaceIDUsageDescription: Use Face ID to unlock Iskra X.
         NSSpeechRecognitionUsageDescription: Iskra X turns selected audio into text on this device when you ask.
+        NSMicrophoneUsageDescription: Record a voice message in Iskra X when you ask.
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -168,12 +172,15 @@ targets:
         CFBundleVersion: "1"
         CFBundleDevelopmentRegion: en
         NSSpeechRecognitionUsageDescription: Iskra X turns selected audio into text on this device when you ask.
+        NSMicrophoneUsageDescription: Record a voice message in Iskra X when you ask.
     entitlements:
       path: IskraXMac.entitlements
       properties:
         com.apple.security.app-sandbox: true
         com.apple.security.network.client: true
         com.apple.security.files.user-selected.read-write: true
+        com.apple.security.device.audio-input: true
+        com.apple.security.device.microphone: true
         com.apple.application-identifier: "$(AppIdentifierPrefix)wtf.iskra.x"
         keychain-access-groups:
           - "$(AppIdentifierPrefix)wtf.iskra.x"

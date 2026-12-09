@@ -20,3 +20,15 @@
 "Could not open this photo for editing." = "Не удалось открыть фото для редактирования.";
 "Choose from photo library" = "Выбрать из медиатеки";
 "Could not import this photo." = "Не удалось импортировать это фото.";
+
+"Voice message" = "Голосовое сообщение";
+"Recorded time" = "Длительность записи";
+"Finish recording" = "Завершить запись";
+"Opening microphone" = "Подключение микрофона";
+"Record a voice message" = "Записать голосовое сообщение";
+"Microphone permission is off." = "Доступ к микрофону отключён.";
+"Could not record a voice message." = "Не удалось записать голосовое сообщение.";
+"The recording is too short." = "Запись слишком короткая.";
+"Play verified audio" = "Воспроизвести проверенное аудио";
+"Stop playback" = "Остановить воспроизведение";
+"Could not play this audio." = "Не удалось воспроизвести аудио.";

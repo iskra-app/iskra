@@ -139,7 +139,17 @@ public actor IskraXAccountClient {
             guard id != 0, scope.state == (recoveryOnly ? .recoveryOnly : nil) else {
                 throw IskraXFixtureClient.Failure.storage
             }
-            return try accountRequest(body)
+            #if ISKRA_X_STANDALONE
+            struct Command: Decodable { let command: String }
+            let changesSelection = (try? JSONDecoder().decode(Command.self, from: body))
+                .map { Self.accountSelectionCommands.contains($0.command) } == true
+            let before = changesSelection ? try? selectedWorkspaceIdentity() : nil
+            #endif
+            let response = try accountRequest(body)
+            #if ISKRA_X_STANDALONE
+            if changesSelection, before != (try? selectedWorkspaceIdentity()) { Self.mediaScopeChanged() }
+            #endif
+            return response
         }
     }
 
@@ -314,6 +324,22 @@ public actor IskraXAccountClient {
     }
 
     #if ISKRA_X_STANDALONE
+    static let mediaScopeChange = Notification.Name("IskraX.mediaScopeChange")
+    private static let accountSelectionCommands: Set<String> = [
+        "select", "confirm_export", "confirm_witness", "recover", "pair_finish", "sync_ledger", "observe"
+    ]
+
+    private static func mediaScopeChanged() {
+        Task { @MainActor in NotificationCenter.default.post(name: mediaScopeChange, object: nil) }
+    }
+
+    func activeMediaIdentity() throws -> String {
+        try Self.lifecycle.withLock {
+            guard id != 0, !recoveryOnly, scope.state == nil else { throw IskraXFixtureClient.Failure.storage }
+            return try selectedWorkspaceIdentity()
+        }
+    }
+
     func supportsVaultCapture() -> Bool {
         Self.lifecycle.withLock {
             id != 0 && !recoveryOnly && scope.state == nil && library.symbol("iskra_x_vault_capture_open") != nil
@@ -405,15 +431,31 @@ public actor IskraXAccountClient {
     }
 
     #if ISKRA_X_STANDALONE
-    func reservePhotoImport() throws -> IskraXPhotoImport {
+    func reservePhotoImport() throws -> IskraXMediaLease {
+        try reservePrivateMedia(prefix: "Photo-Pick")
+    }
+
+    func reserveVoiceCapture() throws -> IskraXMediaLease {
+        try reservePrivateMedia(prefix: "Voice-Record")
+    }
+
+    private func reservePrivateMedia(prefix: String) throws -> IskraXMediaLease {
         try Task.checkCancellation()
         return try Self.lifecycle.withLock {
             guard id != 0, !recoveryOnly, scope.state == nil else { throw IskraXFixtureClient.Failure.storage }
             let identity = try selectedWorkspaceIdentity()
-            let directory = scope.accountDirectory.appending(component: "Photo-Pick-\(UUID())", directoryHint: .isDirectory)
+            var directory = scope.accountDirectory.appending(component: "\(prefix)-\(UUID())", directoryHint: .isDirectory)
+            var protection: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+            #if os(iOS)
+            protection[.protectionKey] = FileProtectionType.complete
+            #endif
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
-                                                    attributes: [.posixPermissions: 0o700])
-            return IskraXPhotoImport(account: id, directory: directory) { [account = id, library, scope] in
+                                                    attributes: protection)
+            var backup = URLResourceValues()
+            backup.isExcludedFromBackup = true
+            do { try directory.setResourceValues(backup) }
+            catch { try? removeIfPresent(directory); throw error }
+            return IskraXMediaLease(account: id, directory: directory) { [account = id, library, scope, directory] in
                 try Self.lifecycle.withLock {
                     guard scope.state == nil, FileManager.default.fileExists(atPath: directory.path),
                           try Self.workspaceIdentity(Self.accountRequest(library, id: account, body: Self.accountList)) == identity else {
@@ -424,7 +466,7 @@ public actor IskraXAccountClient {
         }
     }
 
-    func validatePhotoImport(_ handoff: IskraXPhotoImport, file: URL) throws {
+    func validateMediaLease(_ handoff: IskraXMediaLease, file: URL) throws {
         try Task.checkCancellation()
         guard id == handoff.account, !recoveryOnly, file.deletingLastPathComponent() == handoff.directory else {
             throw IskraXFixtureClient.Failure.storage
@@ -680,6 +722,7 @@ public actor IskraXAccountClient {
         let pinRemoval = Result { try keychain.removeItem(for: scope.pinKey) }
         #if ISKRA_X_STANDALONE
         if scope.probeID == nil {
+            Self.mediaScopeChanged()
             let notifications = UNUserNotificationCenter.current()
             notifications.removeAllPendingNotificationRequests()
             notifications.removeAllDeliveredNotifications()
