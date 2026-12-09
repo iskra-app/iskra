@@ -2,7 +2,7 @@ use std::{
     ffi::{CStr, CString, c_char},
     net::TcpListener,
     path::Path,
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, MutexGuard, mpsc},
     time::Duration,
 };
 
@@ -40,6 +40,14 @@ mod attachments;
 mod settings_bootstrap;
 #[path = "group_workspace_cases/vault.rs"]
 mod vault;
+
+fn group_lab() -> MutexGuard<'static, ()> {
+    // Account registration runs Argon2 alongside the relay threads. Keep one
+    // fixture active so that the real three-second relay deadline is meaningful.
+    static LAB: Mutex<()> = Mutex::new(());
+    LAB.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 unsafe extern "C" {
     fn iskra_x_account_open(path: *const c_char, key: *const u8) -> u64;
@@ -230,6 +238,7 @@ enum GroupExercise {
 }
 
 fn exercise_selected_group(exercise: GroupExercise) {
+    let _lab = group_lab();
     let fixture = tempdir().unwrap();
     let root = fixture.path();
     let (owner, owner_ledger, _) =

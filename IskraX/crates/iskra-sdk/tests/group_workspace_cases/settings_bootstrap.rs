@@ -123,6 +123,7 @@ fn transfer_welcome(
 
 #[test]
 fn selected_settings_invitation_assigns_only_the_verified_welcome_and_snapshot() {
+    let _lab = super::group_lab();
     let scratch = tempdir().unwrap();
     let base = scratch.path();
     let (owner, initial, _) = Account::register(&base.join("owner"), &[81; 32], "Settings owner");
