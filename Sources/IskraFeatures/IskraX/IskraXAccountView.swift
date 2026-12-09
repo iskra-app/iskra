@@ -392,7 +392,7 @@ struct IskraXAccountView: View {
                 if !displayedKey.isEmpty {
                     label("Save this recovery key separately from the kit. You will need the key and password to open it.")
                         .font(.callout).foregroundStyle(.secondary)
-                    Text(displayedKey).font(.body.monospaced()).privacySensitive()
+                    Text(displayedKey).font(.body.monospaced()).textSelection(.enabled).privacySensitive()
                     action("Save recovery kit") {
                         guard let generatedKit else { return }
                         save(generatedKit, "recovery.iskra", type: .data)
