@@ -2,7 +2,10 @@
 //! Inputs are history projections accepted by the messaging engine. Archive
 //! data is not an authority for joining chats or creating message events.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+};
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -335,8 +338,19 @@ impl Archive {
     }
 
     pub fn export_html(&self) -> String {
-        let mut html =
-            String::from("<!doctype html><meta charset=\"utf-8\"><title>Iskra Vault</title><ul>");
+        let mut html = String::from(
+            "<!doctype html><meta charset=\"utf-8\">\
+             <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; base-uri 'none'\">\
+             <title>Iskra Vault</title>",
+        );
+        if !self.missing.is_empty() {
+            let _ = write!(
+                html,
+                "<p>Archive incomplete. Missing encrypted objects: {}.</p>",
+                self.missing.len()
+            );
+        }
+        html.push_str("<ul>");
         for message in self.records() {
             if let SnapshotValue::Text(text) = &message.value {
                 html.push_str("<li>");
@@ -404,13 +418,14 @@ mod tests {
             archive.restore(first.head, second.head, &[&primary, &backup]),
             Err(VaultError::Checkpoint)
         ));
-        assert_eq!(
-            archive
-                .restore(second.head, second.head, &[&primary])
-                .unwrap()
-                .missing
-                .len(),
-            1
+        let partial = archive
+            .restore(second.head, second.head, &[&primary])
+            .unwrap();
+        assert_eq!(partial.missing.len(), 1);
+        assert!(
+            partial
+                .export_html()
+                .contains("Missing encrypted objects: 1.")
         );
         let recovered = archive
             .restore(second.head, second.head, &[&primary, &backup])
@@ -422,6 +437,8 @@ mod tests {
             SnapshotValue::Deleted
         );
         let html = recovered.export_html();
+        assert!(!html.contains("Archive incomplete"));
+        assert!(html.contains("default-src 'none'"));
         assert!(html.contains("&lt;script&gt;bad()&lt;/script&gt;"));
         assert!(!html.contains("<script>"));
         assert!(
