@@ -4,31 +4,34 @@ import Foundation
 @MainActor
 enum IskraXVaultCaptureProbe {
     private typealias Wire = IskraXVaultCaptureWire
+    static var wasRequested: Bool { CommandLine.arguments.contains("--probe-iskra-x-vault-capture") }
 
     private struct Failure: Error {
         let stage: String
     }
 
     nonisolated static func runAndExit() -> Never {
-        Task { @MainActor in
-            do {
-                try await run()
-                print("Iskra X Vault capture: resumed archive, verified ciphertext export and Recovery Kit after emergency erasure")
-                exit(0)
-            } catch let failure as Failure {
-                print("Iskra X Vault capture: verification failed at \(failure.stage)")
-                exit(1)
-            } catch {
-                print("Iskra X Vault capture: verification failed")
-                exit(1)
-            }
-        }
+        Task { @MainActor in await runInScene() }
+        while true { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1)) }
+    }
+
+    static func runInScene() async -> Never {
         Task.detached {
             try? await Task.sleep(for: .seconds(90))
             print("Iskra X Vault capture: verification timed out")
             exit(2)
         }
-        while true { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1)) }
+        do {
+            try await run()
+            print("Iskra X Vault capture: resumed archive, verified ciphertext export and Recovery Kit after emergency erasure")
+            exit(0)
+        } catch let failure as Failure {
+            print("Iskra X Vault capture: verification failed at \(failure.stage)")
+            exit(1)
+        } catch {
+            print("Iskra X Vault capture: verification failed")
+            exit(1)
+        }
     }
 
     private static func run() async throws {

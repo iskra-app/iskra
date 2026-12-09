@@ -34,9 +34,11 @@ struct IskraXApp: App {
         if CommandLine.arguments.contains("--probe-iskra-x-attachments") {
             IskraXAttachmentProbe.runAndExit()
         }
-        if CommandLine.arguments.contains("--probe-iskra-x-vault-capture") {
+        #if !targetEnvironment(simulator)
+        if IskraXVaultCaptureProbe.wasRequested {
             IskraXVaultCaptureProbe.runAndExit()
         }
+        #endif
         if CommandLine.arguments.contains("--probe-iskra-x-view-once-image") {
             IskraXViewOnceProbe.runAndExit()
         }
@@ -56,6 +58,8 @@ struct IskraXApp: App {
             #if DEBUG && targetEnvironment(simulator)
             if IskraXNotificationProbe.wasRequested {
                 Color.clear.task { await IskraXNotificationProbe.run() }
+            } else if IskraXVaultCaptureProbe.wasRequested {
+                Color.clear.task { await IskraXVaultCaptureProbe.runInScene() }
             } else if IskraXVideoNoteWriterProbe.wasRequested {
                 Color.clear.task { await IskraXVideoNoteWriterProbe.runInScene() }
             } else if IskraXInvitationVisualProbe.wasRequested { IskraXInvitationVisualProbe() }
