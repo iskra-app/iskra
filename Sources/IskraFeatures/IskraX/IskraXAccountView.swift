@@ -5,11 +5,14 @@ import IskraCore
 import IskraDesign
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(iOS)
+import UIKit
+#endif
 
 /// This account runtime uses the existing sign-in and recovery form styles.
 struct IskraXAccountView: View {
     private enum Page: Hashable {
-        case register, recover, verify, devices, pairing, witness, trust, emergency, classic, groups
+        case register, existingAccount, recover, verify, devices, pairing, pairingApproval, witness, trust, emergency, classic, groups
     }
 
     private enum Input {
@@ -49,6 +52,7 @@ struct IskraXAccountView: View {
         let document: IskraXAccountsDocument
         let name: String
         let type: UTType
+        let verifiesRecoveryKit: Bool
     }
 
     @State private var client: IskraXAccountClient?
@@ -96,6 +100,7 @@ struct IskraXAccountView: View {
     @State private var pairApproval: [String: Any]?
     @State private var pairSession = ""
     @State private var displayedQR = ""
+    @State private var outgoingPairingFile: SaveItem?
     @State private var enteredQR = ""
     @State private var revokeDevice: Device?
     @State private var askingRevocation = false
@@ -134,7 +139,7 @@ struct IskraXAccountView: View {
         }
         #endif
         .onChange(of: path) { _, pages in
-            if pages.isEmpty {
+            if pages.isEmpty || pages == [.existingAccount] {
                 clearInputs()
                 if openedArchive {
                     openedArchive = false
@@ -147,7 +152,15 @@ struct IskraXAccountView: View {
                       onCompletion: receive)
         .fileExporter(isPresented: $exporting, document: saveItem?.document,
                       contentType: saveItem?.type ?? .data, defaultFilename: saveItem?.name) { result in
-            if case let .failure(error) = result, !Self.cancelled(error) { problem = "Couldn't save the file" }
+            switch result {
+            case .success(let url) where saveItem?.verifiesRecoveryKit == true && path.last == .verify:
+                // Reopen the exported file from its destination. Some providers
+                // require picking the saved file explicitly to grant read access.
+                inputKit = try? IskraXAccountsWire.read(url)
+            case .failure(let error) where !Self.cancelled(error):
+                problem = "Couldn't save the file"
+            default: break
+            }
             saveItem = nil
         }
         #if os(iOS)
@@ -256,13 +269,14 @@ struct IskraXAccountView: View {
                 Button { path.append(.register) } label: { Text(Strings.SignIn.createAccount) }
                     .buttonStyle(.glassAction)
                     .disabled(!ready || pending)
-                link("Restore from a recovery kit", .recover, icon: "arrow.counterclockwise")
-                link("Link a device", .pairing, icon: "qrcode")
-                NavigationLink(value: Page.emergency) {
-                    Label { emergencyLabel("Emergency lock") } icon: { Image(systemName: "lock.fill") }
+                link("I already have an account", .existingAccount, icon: "person.crop.circle")
+                if !accounts.isEmpty || pending {
+                    NavigationLink(value: Page.emergency) {
+                        Label { emergencyLabel("Emergency lock") } icon: { Image(systemName: "lock.fill") }
+                    }
+                    .buttonStyle(.glassSecondary)
+                    .disabled(!ready)
                 }
-                .buttonStyle(.glassSecondary)
-                .disabled(!ready)
             }
         }
     }
@@ -328,11 +342,17 @@ struct IskraXAccountView: View {
     @ViewBuilder
     private func destination(_ page: Page) -> some View {
         switch page {
-        case .register: form("Set up an account") { registration }
+        case .register:
+            form("Set up an account") { registration }
+                .onAppear(perform: suggestDeviceName)
+        case .existingAccount: form("I already have an account") { existingAccount }
         case .recover: form("Restore from a recovery kit") { recovery }
         case .verify: form("Verify a recovery kit") { verification }
         case .devices: form("Devices") { devices }
-        case .pairing: form("Link a device") { pairing }
+        case .pairing:
+            form("Transfer from another device") { pairing }
+                .onAppear(perform: suggestDeviceName)
+        case .pairingApproval: form("Approve a new device") { pairingApproval }
         case .witness: form("Recovery checkpoint") { witness }
         case .trust: form("Verify a contact") { trust }
         case .classic:
@@ -355,6 +375,28 @@ struct IskraXAccountView: View {
         }
     }
 
+    private var existingAccount: some View {
+        VStack(spacing: Theme.Spacing.generous) {
+            VStack(spacing: Theme.Spacing.close) {
+                link("Transfer from another device", .pairing, icon: "qrcode")
+                hint("Choose this if Iskra X is still open on one of your devices.")
+            }
+            VStack(spacing: Theme.Spacing.close) {
+                link("Restore from a recovery kit", .recover, icon: "arrow.counterclockwise")
+                hint("Use your saved recovery file, recovery key and password.")
+            }
+        }
+    }
+
+    private func suggestDeviceName() {
+        guard deviceName.isEmpty else { return }
+        #if os(iOS)
+        deviceName = UIDevice.current.localizedModel
+        #else
+        deviceName = "Mac"
+        #endif
+    }
+
     private var registration: some View {
         let accountName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let device = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -362,11 +404,10 @@ struct IskraXAccountView: View {
         return VStack(spacing: Theme.Spacing.roomy) {
             field("Account name", $name)
             field("Device name", $deviceName)
-            Toggle(isOn: $importsNsec) { label("Import a Nostr account") }
-            if importsNsec { secret("Nostr secret key", $nsec) }
             secret("Recovery password", $password)
+            hint("Choose a password you can save with your recovery information.")
             if let issue {
-                label(issue).font(.callout).foregroundStyle(.secondary)
+                hint(issue)
             }
             action("Create recovery kit") {
                 var fields: [String: Any] = ["name": accountName, "device": device, "password": password]
@@ -374,6 +415,10 @@ struct IskraXAccountView: View {
                 startExport("register", fields)
             }
             .disabled(accountName.isEmpty || device.isEmpty || password.isEmpty || issue != nil || (importsNsec && nsec.isEmpty))
+            if busy { ProgressView() }
+            DisclosureGroup(isExpanded: $importsNsec) {
+                secret("Nostr secret key", $nsec)
+            } label: { label("Import a Nostr account") }
         }
     }
 
@@ -390,20 +435,23 @@ struct IskraXAccountView: View {
                 checkpointExchange
             } else {
                 if !displayedKey.isEmpty {
-                    label("Save this recovery key separately from the kit. You will need the key and password to open it.")
-                        .font(.callout).foregroundStyle(.secondary)
+                    label("Recovery key").font(.headline).accessibilityAddTraits(.isHeader)
                     Text(displayedKey).font(.body.monospaced()).textSelection(.enabled).privacySensitive()
+                    hint("Save this recovery key separately from the kit. You will need the key and password to open it.")
                     action("Save recovery kit") {
                         guard let generatedKit else { return }
-                        save(generatedKit, "recovery.iskra", type: .data)
+                        save(generatedKit, "recovery.iskra", type: .data, verifiesRecoveryKit: true)
                     }
                 }
                 secondary("Open the saved recovery kit", icon: "folder") { choose(.recoveryKit) }
-                if inputKit != nil { label("Recovery kit selected").font(.caption) }
-                secret("Recovery key", $recoveryKey)
-                secret("Recovery password", $password)
-                action("Verify saved kit") { confirmExport() }
-                    .disabled(inputKit == nil || recoveryKey.isEmpty || password.isEmpty)
+                if inputKit != nil {
+                    label("Recovery kit selected").font(.caption)
+                    hint("Enter the key you saved and your password to make sure you can restore this account.")
+                    secret("Recovery key", $recoveryKey)
+                    secret("Recovery password", $password)
+                    action("Verify saved kit") { confirmExport() }
+                        .disabled(recoveryKey.isEmpty || password.isEmpty)
+                }
                 secondary("Cancel recovery kit setup", icon: "xmark") {
                     run {
                         _ = try await command("cancel_export")
@@ -420,11 +468,14 @@ struct IskraXAccountView: View {
             if !openedArchive {
                 secondary("Open the saved recovery kit", icon: "folder") { choose(.recoveryKit) }
                 if inputKit != nil { label("Recovery kit selected").font(.caption) }
-                pinPicker
                 secret("Recovery key", $recoveryKey)
                 secret("Recovery password", $password)
                 action("Open recovery kit") { openRecovery() }
                     .disabled(inputKit == nil || recoveryKey.isEmpty || password.isEmpty)
+                DisclosureGroup {
+                    hint("A verification file is needed to activate the account. You can open an archive without it.")
+                    pinPicker
+                } label: { label("Full account recovery") }
             } else {
                 label("Archive access is read-only until the latest recovery kit is confirmed.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -592,7 +643,7 @@ struct IskraXAccountView: View {
                     }
                 }
                 if selected.canManage || selected.conflicted { management(selected) }
-                link("Link a device", .pairing, icon: "qrcode")
+                link("Approve a new device", .pairingApproval, icon: "qrcode")
             }
         }
     }
@@ -701,52 +752,27 @@ struct IskraXAccountView: View {
 
     private var pairing: some View {
         VStack(spacing: Theme.Spacing.roomy) {
-            label("On the new device").font(.headline).accessibilityAddTraits(.isHeader)
-            fingerprintPicker
-            field("Device name", $deviceName)
-            action("Prepare a pairing request") {
-                run {
-                    let output = try await command("pair_offer", ["root": fingerprint, "label": deviceName])
-                    try showOffer(output)
-                }
-            }
-            .disabled(fingerprint.count != 64 || deviceName.isEmpty)
-            secondary("Open pairing approval", icon: "folder") { choose(.approval) }
-            if selected != nil && !emergencyLocked {
-                Divider()
-                label("On the trusted device").font(.headline).accessibilityAddTraits(.isHeader)
-                secondary("Open pairing request", icon: "folder") { choose(.offer) }
-                ForEach(approvals) { approval in
-                    Button(approval.label) {
-                        run { try showApproval(await command("pair_approval", ["session": approval.session])) }
-                    }.buttonStyle(.glassSecondary).disabled(busy)
-                }
-            }
-            if !displayedQR.isEmpty {
-                QRCodeImage(text: displayedQR).frame(width: 200, height: 200).privacySensitive()
-            }
-            secret("Pairing QR code", $enteredQR)
-            scanButton(for: .pairingImage)
-            secondary("Read pairing code from QR image", icon: "qrcode.viewfinder") { choose(.pairingImage) }
-            if let pairOffer {
-                secret("Password for the new recovery kit", $password)
-                action("Approve pairing") {
+            if pairSession.isEmpty {
+                hint("On your other device, open Devices and choose Approve a new device. Scan the fingerprint it shows.")
+                fingerprintPicker
+                field("Device name", $deviceName)
+                action("Prepare a pairing request") {
                     run {
-                        var fields: [String: Any] = ["offer": pairOffer, "code": enteredQR]
-                        if !password.isEmpty { fields["password"] = password }
-                        let reply = try await command("pair_approve", fields)
-                        if reply["recovery_key"] != nil {
-                            try acceptExport(reply)
-                        } else {
-                            try showApproval(reply)
-                        }
-                        enteredQR = ""
-                        try await refresh()
+                        let output = try await command("pair_offer", ["root": fingerprint, "label": deviceName])
+                        try showOffer(output)
                     }
                 }
-                .disabled(enteredQR.isEmpty)
+                .disabled(fingerprint.count != 64 || deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            if !displayedQR.isEmpty && pairApproval == nil {
+                hint("Open the request file on your other device and scan this code there.")
+                pairingQRCode
+                secondary("Save pairing request", icon: "square.and.arrow.up") { exportPairingFile() }
+            }
+            secondary("Open pairing approval", icon: "folder") { choose(.approval) }
             if let pairApproval {
+                hint("Scan the confirmation code shown on your other device.")
+                pairingCodeInput
                 if pairSession.isEmpty { field("Pairing session", $pairSession) }
                 action("Finish pairing") {
                     run {
@@ -761,6 +787,57 @@ struct IskraXAccountView: View {
                 }
                 .disabled(enteredQR.isEmpty || pairSession.isEmpty)
             }
+        }
+    }
+
+    private var pairingApproval: some View {
+        VStack(spacing: Theme.Spacing.roomy) {
+            if let selected, displayedQR.isEmpty {
+                hint("Scan this fingerprint with the new device, then open its request file here.")
+                QRCodeImage(text: selected.id).frame(width: 180, height: 180)
+                Text(selected.id).font(.caption.monospaced()).textSelection(.enabled)
+                secondary("Open pairing request", icon: "folder") { choose(.offer) }
+                ForEach(approvals) { approval in
+                    Button(approval.label) {
+                        run { try showApproval(await command("pair_approval", ["session": approval.session])) }
+                    }.buttonStyle(.glassSecondary).disabled(busy)
+                }
+            }
+            if !displayedQR.isEmpty {
+                hint("Open the approval file on the new device and scan this confirmation code there.")
+                pairingQRCode
+                secondary("Save pairing approval", icon: "square.and.arrow.up") { exportPairingFile() }
+            } else if let pairOffer {
+                hint("Scan the code now shown on the new device.")
+                pairingCodeInput
+                if selected?.canManage == true {
+                    secret("Password for the new recovery kit", $password)
+                }
+                action("Approve pairing") {
+                    run {
+                        var fields: [String: Any] = ["offer": pairOffer, "code": enteredQR]
+                        if !password.isEmpty { fields["password"] = password }
+                        let reply = try await command("pair_approve", fields)
+                        if reply["recovery_key"] != nil { try acceptExport(reply) }
+                        else { try showApproval(reply) }
+                        enteredQR = ""
+                        try await refresh()
+                    }
+                }
+                .disabled(enteredQR.isEmpty)
+            }
+        }
+    }
+
+    private var pairingQRCode: some View {
+        QRCodeImage(text: displayedQR).frame(width: 200, height: 200).privacySensitive()
+    }
+
+    private var pairingCodeInput: some View {
+        VStack(spacing: Theme.Spacing.close) {
+            secret("Pairing QR code", $enteredQR)
+            scanButton(for: .pairingImage)
+            secondary("Read pairing code from QR image", icon: "qrcode.viewfinder") { choose(.pairingImage) }
         }
     }
 
@@ -991,24 +1068,28 @@ struct IskraXAccountView: View {
         purpose = nil
         checkpointUpdate = nil
         pending = true
-        if path.last != .verify { path.append(.verify) }
+        if path.last == .register { path = [.verify] }
+        else if path.last != .verify { path.append(.verify) }
     }
 
     private func confirmExport() {
         guard let inputKit else { return }
+        let isFirstAccount = accounts.isEmpty
         run {
             let result = try await command("confirm_export", [
                 "file": inputKit.base64EncodedString(), "password": password, "recovery_key": recoveryKey
             ])
             displayedKey = ""
             generatedKit = nil
+            self.inputKit = nil
             password = ""
             recoveryKey = ""
             if result["witness_update"] is [String: Any] {
                 try setCheckpointUpdate(result)
             } else {
                 try await refresh()
-                path = []
+                clearInputs()
+                path = isFirstAccount && selected?.active == true && groupsAvailable ? [.groups] : []
             }
         }
     }
@@ -1050,7 +1131,7 @@ struct IskraXAccountView: View {
         }
         displayedQR = code
         pairSession = session
-        saveJSON(offer, "pairing-request.json")
+        try preparePairingFile(offer, name: "pairing-request.json")
     }
 
     private func showApproval(_ reply: [String: Any]) throws {
@@ -1060,7 +1141,20 @@ struct IskraXAccountView: View {
             throw IskraXAccountsWire.Failure.invalid
         }
         displayedQR = try JSONSerialization.data(withJSONObject: confirmation).base64EncodedString()
-        saveJSON(["session": session, "approval": approval], "pairing-approval.json")
+        try preparePairingFile(["session": session, "approval": approval], name: "pairing-approval.json")
+    }
+
+    private func preparePairingFile(_ object: [String: Any], name: String) throws {
+        let data = try JSONSerialization.data(withJSONObject: object)
+        outgoingPairingFile = SaveItem(document: IskraXAccountsDocument(data: data), name: name, type: .json,
+                                       verifiesRecoveryKit: false)
+        exportPairingFile()
+    }
+
+    private func exportPairingFile() {
+        guard let outgoingPairingFile else { return }
+        saveItem = outgoingPairingFile
+        exporting = true
     }
 
     private func choose(_ input: Input) {
@@ -1142,8 +1236,9 @@ struct IskraXAccountView: View {
         catch { show(error) }
     }
 
-    private func save(_ data: Data, _ name: String, type: UTType) {
-        saveItem = SaveItem(document: IskraXAccountsDocument(data: data), name: name, type: type)
+    private func save(_ data: Data, _ name: String, type: UTType, verifiesRecoveryKit: Bool = false) {
+        saveItem = SaveItem(document: IskraXAccountsDocument(data: data), name: name, type: type,
+                            verifiesRecoveryKit: verifiesRecoveryKit)
         exporting = true
     }
 
@@ -1166,6 +1261,7 @@ struct IskraXAccountView: View {
         displayedKey = ""
         enteredQR = ""
         displayedQR = ""
+        outgoingPairingFile = nil
         archiveText = ""
         vaultRevision = ""
         vaultHash = ""
@@ -1212,6 +1308,10 @@ struct IskraXAccountView: View {
 
     private func label(_ key: LocalizedStringKey) -> Text {
         Text(key, tableName: "IskraXAccounts", bundle: .module)
+    }
+
+    private func hint(_ key: LocalizedStringKey) -> some View {
+        label(key).font(.callout).foregroundStyle(.secondary)
     }
 
     private func emergencyLabel(_ key: LocalizedStringKey) -> Text {
