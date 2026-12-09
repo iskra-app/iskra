@@ -1,5 +1,6 @@
 #if ISKRA_X_STANDALONE
 import AVFoundation
+import AVKit
 import Foundation
 import IskraDesign
 import SwiftUI
@@ -87,6 +88,9 @@ struct IskraXGroupAttachmentSheet: View {
     @State private var audioPlayer: AVAudioPlayer?
     @State private var playback: Task<Void, Never>?
     @State private var playbackFailed = false
+    @State private var videoTask: Task<Void, Never>?
+    @State private var video: AVPlayer?
+    @State private var videoFailed = false
     @State private var editing: EditingAttachment?
     @State private var editedPhoto: EditedPhoto?
     @State private var photoTask: Task<Void, Never>?
@@ -150,6 +154,7 @@ struct IskraXGroupAttachmentSheet: View {
                         audioPlayback
                         transcription
                     }
+                    if IskraXLocalVideo.supports(savedFile) { videoPlayback }
                 } else {
                     Button { start() } label: {
                         Text(IskraXGroupAttachmentStrings.label(primary))
@@ -190,6 +195,7 @@ struct IskraXGroupAttachmentSheet: View {
             if next == .background {
                 clearSpeech()
                 stopPlayback()
+                stopVideo()
                 clearUnsealedVoice()
                 closePhotoEditor()
                 cancelLibraryImport()
@@ -199,6 +205,7 @@ struct IskraXGroupAttachmentSheet: View {
             if locked {
                 clearSpeech()
                 stopPlayback()
+                stopVideo()
                 clearUnsealedVoice()
                 closePhotoEditor()
                 cancelLibraryImport()
@@ -207,6 +214,7 @@ struct IskraXGroupAttachmentSheet: View {
         .onReceive(NotificationCenter.default.publisher(for: IskraXAccountClient.mediaScopeChange)) { _ in
             task?.cancel()
             stopPlayback()
+            stopVideo()
             clearSpeech()
             clearUnsealedVoice()
             savedFile = nil
@@ -216,6 +224,7 @@ struct IskraXGroupAttachmentSheet: View {
             task?.cancel()
             clearSpeech()
             stopPlayback()
+            stopVideo()
             clearUnsealedVoice()
             closePhotoEditor()
             cancelLibraryImport()
@@ -539,7 +548,7 @@ struct IskraXGroupAttachmentSheet: View {
             }
             do {
                 let identity = try await account.activeMediaIdentity()
-                let url = try await restoreCachedAudio(event: event, expectedBytes: file.bytes)
+                let url = try await restoreCachedMedia(event: event, expectedBytes: file.bytes)
                 try Task.checkCancellation()
                 guard !speechLocked else { return }
                 let player = try AVAudioPlayer(contentsOf: url)
@@ -560,6 +569,58 @@ struct IskraXGroupAttachmentSheet: View {
         audioPlayer?.stop()
     }
 
+    private var videoPlayback: some View {
+        Group {
+            if let video {
+                VideoPlayer(player: video)
+                    .frame(minHeight: 160, idealHeight: 220)
+                    .privacySensitive()
+                Button(IskraXGroupAttachmentStrings.label("Close video"), action: stopVideo)
+            } else {
+                Button(action: openVideo) {
+                    Label { Text(IskraXGroupAttachmentStrings.label("Open verified video")) } icon: { Image(systemName: "play.rectangle") }
+                }
+                .disabled(task != nil || videoTask != nil || speechLocked)
+            }
+            if videoTask != nil { ProgressView() }
+            if videoFailed { Text(IskraXGroupAttachmentStrings.label("Could not play this video.")).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func openVideo() {
+        guard videoTask == nil, task == nil, !speechLocked, case .download(let event, let file) = mode else { return }
+        videoFailed = false
+        videoTask = Task {
+            defer { videoTask = nil }
+            do {
+                let identity = try await account.activeMediaIdentity()
+                let url = try await restoreCachedMedia(event: event, expectedBytes: file.bytes)
+                let asset = try await IskraXLocalVideo.open(url)
+                let current = try await account.activeMediaIdentity()
+                try Task.checkCancellation()
+                guard !speechLocked, current == identity else { return }
+                await AudioSession.prepare(for: .playback)
+                guard !Task.isCancelled, !speechLocked else { AudioSession.release(); return }
+                let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                #if os(iOS)
+                player.allowsExternalPlayback = false
+                #endif
+                video = player
+            } catch is CancellationError {
+            } catch { if !speechLocked { videoFailed = true } }
+        }
+    }
+
+    private func stopVideo() {
+        videoTask?.cancel()
+        if let video {
+            video.pause()
+            video.replaceCurrentItem(with: nil)
+            self.video = nil
+            AudioSession.release()
+        }
+    }
+
     private func clearSpeech() {
         speechTask?.cancel()
         transcript = nil
@@ -573,7 +634,7 @@ struct IskraXGroupAttachmentSheet: View {
         speechTask = Task {
             defer { speechTask = nil }
             do {
-                let url = try await restoreCachedAudio(event: event, expectedBytes: file.bytes)
+                let url = try await restoreCachedMedia(event: event, expectedBytes: file.bytes)
                 try Task.checkCancellation()
                 guard !speechLocked else { return }
                 let words = try await OnDeviceSpeech.transcribeLocalAudio(at: url, authorization: .userRequested)
@@ -596,7 +657,7 @@ struct IskraXGroupAttachmentSheet: View {
         }
     }
 
-    private func restoreCachedAudio(event: String, expectedBytes: Int64) async throws -> URL {
+    private func restoreCachedMedia(event: String, expectedBytes: Int64) async throws -> URL {
         try await account.openAttachmentWorkspace()
         let response: Reply.Payload
         do {

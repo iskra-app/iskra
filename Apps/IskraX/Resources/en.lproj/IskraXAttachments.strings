@@ -32,3 +32,7 @@
 "Play verified audio" = "Play verified audio";
 "Stop playback" = "Stop playback";
 "Could not play this audio." = "Could not play this audio.";
+
+"Close video" = "Close video";
+"Open verified video" = "Open verified video";
+"Could not play this video." = "Could not play this video.";

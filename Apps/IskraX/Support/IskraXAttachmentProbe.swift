@@ -99,6 +99,7 @@ enum IskraXAttachmentProbe {
             let library = try await checkPhotoLibrary(client: client, room: room, stored: stored, fixtureFolder: folder)
             let voice = try await checkVoiceAttachment(client: client, room: room, stored: stored)
             defer { voice.lease.discard() }
+            let video = try await checkVideoAttachment(client: client, room: room, folder: folder)
             let stale = try await client.reservePhotoImport()
             defer { stale.discard() }
             let signalled = Mutex(false)
@@ -135,7 +136,7 @@ enum IskraXAttachmentProbe {
             let erased = try await client.erasureProbeState(probeID)
             guard !erased.hasKey, !manager.fileExists(atPath: root.path), !manager.fileExists(atPath: editedCopy.path),
                   !manager.fileExists(atPath: library.file.path), !manager.fileExists(atPath: voice.unfinished.path),
-                  !manager.fileExists(atPath: voice.restored.path),
+                  !manager.fileExists(atPath: voice.restored.path), !manager.fileExists(atPath: video.path),
                   try Data(contentsOf: source) == fixture else {
                 throw CheckFailure(check: "emergency erasure boundary")
             }
@@ -206,6 +207,70 @@ enum IskraXAttachmentProbe {
             AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 48_000
         ])
         try output.write(from: signal)
+    }
+
+    private static func checkVideoAttachment(client: IskraXAccountClient, room: String, folder: URL) async throws -> URL {
+        let movie = folder.appending(component: "fixture.mov")
+        try writeTestVideo(to: movie)
+        let bytes = try Data(contentsOf: movie)
+        let operation = try IskraXNativeConversationClient.nonce()
+        let staged = try await request("prepare", to: client, fields: [
+            "operation": operation, "room": room, "source": movie.path
+        ])
+        guard staged["bytes"] as? Int == bytes.count else { throw CheckFailure(check: "video encryption") }
+        let reply = try await request("restore", to: client, fields: [
+            "operation": operation, "room": room, "routes": [String](), "filename": movie.lastPathComponent
+        ])
+        guard let path = reply["path"] as? String else { throw CheckFailure(check: "offline video restore") }
+        let restored = URL(filePath: path)
+        let asset = try await IskraXLocalVideo.open(restored)
+        guard asset.referenceRestrictions == .forbidAll, try Data(contentsOf: restored) == bytes else {
+            throw CheckFailure(check: "verified local video references")
+        }
+        let external = folder.appending(component: "stream.mp4")
+        let playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nhttp://127.0.0.1:1/fixture.ts\n#EXT-X-ENDLIST\n"
+        try Data(playlist.utf8).write(to: external)
+        do {
+            _ = try await IskraXLocalVideo.open(external)
+        } catch {
+            print("Iskra X attachments: verified movie restored locally and remote stream refused")
+            return restored
+        }
+        throw CheckFailure(check: "video treated as a network playlist")
+    }
+
+    private static func writeTestVideo(to url: URL) throws {
+        // Four synthetic gray frames encoded as baseline H.264. The simulator
+        // does not always have an encoder, and this probe checks decoding.
+        let encoded = """
+        AAAAFGZ0eXBxdCAgAAACAHF0ICAAAALpbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAAAAAA
+        AAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAgAAAnV0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+gAAAAAAAAAAAAAAAAAAAAAAAEAAAAA
+        AAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAACAAAAAgAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAPo
+        AAAAAAABAAAAAAHtbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAQAB//wAAAAAALWhkbHIAAAAAbWhscnZp
+        ZGUAAAAAAAAAAAAAAAAMVmlkZW9IYW5kbGVyAAABmG1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACxoZGxyAAAA
+        AGRobHJ1cmwgAAAAAAAAAAAAAAAAC0RhdGFIYW5kbGVyAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAA
+        AAABAAABLHN0YmwAAACkc3RzZAAAAAAAAAABAAAAlGF2YzEAAAAAAAAAAQAAAABGRk1QAAACAAAAAgAAIAAgAEgA
+        AABIAAAAAAAAAAEMTGF2YyBsaWJ4MjY0AAAAAAAAAAAAAAAAAAAAAAAAAAAY//8AAAAuYXZjQwFCwAr/4QAWZ0LA
+        CtkJbARAAAADAEAAAAMCA8SJkgEABWjLg8sgAAAAEHBhc3AAAAABAAAAAQAAABhzdHRzAAAAAAAAAAEAAAAEAAAQ
+        AAAAABRzdHNzAAAAAAAAAAEAAAABAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAAEAAAAAQAAACRzdHN6AAAAAAAAAAAA
+        AAAEAAAChQAAAAoAAAAKAAAACgAAABRzdGNvAAAAAAAAAAEAAAMNAAAACHdpZGUAAAKrbWRhdAAAAnAGBf//bNxF
+        6b3m2Ui3lizYINkj7u94MjY0IC0gY29yZSAxNjUgcjMyMjIgYjM1NjA1YSAtIEguMjY0L01QRUctNCBBVkMgY29k
+        ZWMgLSBDb3B5bGVmdCAyMDAzLTIwMjUgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRp
+        b25zOiBjYWJhYz0wIHJlZj0zIGRlYmxvY2s9MTowOjAgYW5hbHlzZT0weDE6MHgxMTEgbWU9aGV4IHN1Ym1lPTcg
+        cHN5PTEgcHN5X3JkPTEuMDA6MC4wMCBtaXhlZF9yZWY9MSBtZV9yYW5nZT0xNiBjaHJvbWFfbWU9MSB0cmVsbGlz
+        PTEgOHg4ZGN0PTAgY3FtPTAgZGVhZHpvbmU9MjEsMTEgZmFzdF9wc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9LTIg
+        dGhyZWFkcz0xIGxvb2thaGVhZF90aHJlYWRzPTEgc2xpY2VkX3RocmVhZHM9MCBucj0wIGRlY2ltYXRlPTEgaW50
+        ZXJsYWNlZD0wIGJsdXJheV9jb21wYXQ9MCBjb25zdHJhaW5lZF9pbnRyYT0wIGJmcmFtZXM9MCB3ZWlnaHRwPTAg
+        a2V5aW50PTI1MCBrZXlpbnRfbWluPTQgc2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjX2xvb2thaGVhZD00
+        MCByYz1jcmYgbWJ0cmVlPTEgY3JmPTIzLjAgcWNvbXA9MC42MCBxcG1pbj0wIHFwbWF4PTY5IHFwc3RlcD00IGlw
+        X3JhdGlvPTEuNDAgYXE9MToxLjAwAIAAAAANZYiEBLyYoAAgLyddeAAAAAZBmjgJeWAAAAAGQZpUAj5YAAAABkGa
+        YBDywA==
+        """
+        guard let content = Data(base64Encoded: encoded, options: .ignoreUnknownCharacters) else {
+            throw CheckFailure(check: "synthetic video fixture")
+        }
+        try content.write(to: url)
     }
 
     private static func checkPhotoLibrary(client: IskraXAccountClient, room: String, stored: URL, fixtureFolder: URL) async throws

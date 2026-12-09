@@ -32,3 +32,7 @@
 "Play verified audio" = "検証済みの音声を再生";
 "Stop playback" = "再生を停止";
 "Could not play this audio." = "この音声を再生できませんでした。";
+
+"Close video" = "動画を閉じる";
+"Open verified video" = "検証済みの動画を開く";
+"Could not play this video." = "この動画を再生できませんでした。";

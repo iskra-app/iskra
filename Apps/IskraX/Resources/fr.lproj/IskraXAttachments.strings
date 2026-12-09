@@ -32,3 +32,7 @@
 "Play verified audio" = "Écouter l’audio vérifié";
 "Stop playback" = "Arrêter la lecture";
 "Could not play this audio." = "Impossible de lire cet audio.";
+
+"Close video" = "Fermer la vidéo";
+"Open verified video" = "Ouvrir la vidéo vérifiée";
+"Could not play this video." = "Impossible de lire cette vidéo.";

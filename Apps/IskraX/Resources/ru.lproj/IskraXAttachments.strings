@@ -32,3 +32,7 @@
 "Play verified audio" = "Воспроизвести проверенное аудио";
 "Stop playback" = "Остановить воспроизведение";
 "Could not play this audio." = "Не удалось воспроизвести аудио.";
+
+"Close video" = "Закрыть видео";
+"Open verified video" = "Открыть проверенное видео";
+"Could not play this video." = "Не удалось воспроизвести это видео.";

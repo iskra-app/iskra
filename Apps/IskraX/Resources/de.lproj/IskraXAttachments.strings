@@ -32,3 +32,7 @@
 "Play verified audio" = "Geprüftes Audio abspielen";
 "Stop playback" = "Wiedergabe stoppen";
 "Could not play this audio." = "Diese Audiodatei konnte nicht abgespielt werden.";
+
+"Close video" = "Video schließen";
+"Open verified video" = "Geprüftes Video öffnen";
+"Could not play this video." = "Dieses Video konnte nicht abgespielt werden.";

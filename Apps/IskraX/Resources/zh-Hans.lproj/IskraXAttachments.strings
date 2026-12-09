@@ -32,3 +32,7 @@
 "Play verified audio" = "播放已验证的音频";
 "Stop playback" = "停止播放";
 "Could not play this audio." = "无法播放此音频。";
+
+"Close video" = "关闭视频";
+"Open verified video" = "打开已验证的视频";
+"Could not play this video." = "无法播放此视频。";
