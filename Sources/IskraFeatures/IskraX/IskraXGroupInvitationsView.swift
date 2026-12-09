@@ -12,6 +12,7 @@ struct IskraXGroupInvitationsView: View {
     let account: IskraXAccountClient
     var describing: Wire.Room?
     @State private var drafts: IskraXGroupDrafts
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var witness = ""
     @State private var prepared: Wire.PreparedInvite?
@@ -52,7 +53,11 @@ struct IskraXGroupInvitationsView: View {
         .formStyle(.groupedRows)
         .disabled(busy || !loaded)
         .overlay { if busy && !loaded { ProgressView() } }
-        .navigationTitle(IskraXGroupStrings.text(describing == nil ? "Group invitations" : "Your group contact descriptor"))
+        .navigationTitle(IskraXGroupStrings.text(describing == nil ? (typeSize.isAccessibilitySize ? "Invitations" : "Group invitations")
+                                                                  : "Your group contact descriptor"))
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(describing == nil && typeSize.isAccessibilitySize ? .inline : .automatic)
+        #endif
         .navigationDestination(item: $joined) { room in
             IskraXGroupConversation(account: account, room: room, drafts: drafts) { joined = nil }
                 .id(room.id)
@@ -89,6 +94,7 @@ struct IskraXGroupInvitationsView: View {
             Toggle(IskraXGroupStrings.text("Allow invitations from unverified devices"), isOn: Binding(get: { allowed }, set: { allowed in
                 Task { await setPolicy(allowed) }
             }))
+            .accessibilityIdentifier("IskraX.invitations.allowUnverified")
         } footer: {
             Text(IskraXGroupStrings.text("Verify the inviter’s fingerprint before accepting an invitation."))
         }
@@ -122,6 +128,7 @@ struct IskraXGroupInvitationsView: View {
             }
             if describing == nil, allowStrangers != nil, let prepared {
                 Button(IskraXGroupStrings.text("Revoke invitation code"), role: .destructive) { revoking = prepared }
+                    .accessibilityIdentifier("IskraX.invitations.revoke")
             }
         } footer: {
             Text(IskraXGroupStrings.text(describing == nil
@@ -493,4 +500,84 @@ struct IskraXGroupContactLabel: View {
             .compactMap { $0 }.joined(separator: ", "))
     }
 }
+
+#if DEBUG && ISKRA_X_STANDALONE && targetEnvironment(simulator)
+struct IskraXInvitationVisualProbe: View {
+    private static let flag = "--iskra-x-invitation-visual"
+
+    private struct Fixture {
+        let account: IskraXAccountClient
+        let id: UUID
+    }
+
+    @State private var fixture: Fixture?
+    @State private var failed = false
+
+    static var wasRequested: Bool { CommandLine.arguments.contains(flag) }
+
+    var body: some View {
+        NavigationStack {
+            if let fixture {
+                IskraXGroupInvitationsView(account: fixture.account)
+                    .safeAreaInset(edge: .bottom) {
+                        Text("Synthetic invitation test")
+                            .font(.footnote.weight(.medium))
+                            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                            .padding(Theme.Spacing.normal)
+                            .frame(maxWidth: .infinity)
+                            .background(.regularMaterial)
+                            .accessibilityIdentifier("IskraX.invitations.synthetic")
+                    }
+            } else if failed {
+                Text("Synthetic invitation setup failed")
+            } else {
+                ProgressView("Preparing synthetic invitation")
+            }
+        }
+        .interfaceWash()
+        .task { if fixture == nil { await start() } }
+        .onDisappear {
+            if let fixture { Task { await stop(fixture) } }
+        }
+    }
+
+    private func start() async {
+        let arguments = CommandLine.arguments
+        guard let index = arguments.firstIndex(of: Self.flag), let encoded = arguments.dropFirst(index + 1).first,
+              encoded.utf8.count <= 96 * 1024, let data = Data(base64Encoded: encoded),
+              let witness = String(data: data, encoding: .utf8), let account = try? IskraXAccountClient() else {
+            failed = true
+            return
+        }
+        let fixture = Fixture(account: account, id: UUID())
+        let folder = FileManager.default.temporaryDirectory.appending(component: "Iskra-X-Invite-Visual-\(fixture.id)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                     attributes: [.posixPermissions: 0o700])
+            try await account.open(probeID: fixture.id)
+            _ = try await IskraXClassicProbe.activate(account, kit: folder.appending(component: "recovery.iskra"),
+                                                     name: "Synthetic invitation test")
+            try await account.openGroupWorkspace()
+            let offer = try await IskraXGroupWire.send(.init(command: "prepare_invite", witness: witness), via: account)
+            guard offer.invite != nil else { throw IskraXGroupWire.Failure.invalid }
+            let allowed = arguments.contains("--iskra-x-invitation-visual-allow")
+            let policy = try await IskraXGroupWire.send(.init(command: "set_invitation_policy", allowed: allowed), via: account)
+            guard policy.allowStrangers == allowed else { throw IskraXGroupWire.Failure.invalid }
+            try Task.checkCancellation()
+            self.fixture = fixture
+            FileHandle.standardOutput.write(Data("Iskra X invitation visual: synthetic code prepared\n".utf8))
+        } catch {
+            await stop(fixture)
+            failed = true
+            FileHandle.standardOutput.write(Data("Iskra X invitation visual: synthetic setup failed\n".utf8))
+        }
+    }
+
+    private func stop(_ fixture: Fixture) async {
+        await fixture.account.close()
+        try? await fixture.account.removeProbeData(fixture.id)
+    }
+}
+#endif
 #endif
