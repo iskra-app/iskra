@@ -1394,6 +1394,7 @@ struct IskraXGroupConversation: View {
     @State private var selectedMessages: Set<String>?
     @State private var confirmingSelectionDelete = false
     @State private var showingPoll = false
+    @State private var pollChangePending = false
     @State private var endingPoll: String?
     @State private var confirmingPollEnd = false
     @AppStorage(ThreadSettings.shownKey) private var threadsShown = ThreadSettings.shown()
@@ -1850,10 +1851,10 @@ struct IskraXGroupConversation: View {
                 openThread = ThreadDestination(id: line.threadRoot ?? line.id)
             } : nil,
             onSelect: supportsRichMessages && !line.deleted ? { selectedMessages = [line.id] } : nil,
-            onVote: canChange && presentation?.canCompose == true && line.poll?.ended == false ? { choices in
+            onVote: !pollChangePending && presentation?.canCompose == true && line.poll?.ended == false ? { choices in
                 Task { await changePoll(line.id, choices: choices.compactMap(Int.init)) }
             } : nil,
-            onEndPoll: canChange && presentation?.canCompose == true && line.outgoing && line.poll?.ended == false ? {
+            onEndPoll: !pollChangePending && presentation?.canCompose == true && line.outgoing && line.poll?.ended == false ? {
                 endingPoll = line.id
                 confirmingPollEnd = true
             } : nil,
@@ -1981,7 +1982,11 @@ struct IskraXGroupConversation: View {
     }
 
     private func applyPoll(_ command: Wire.Request) async throws {
-        guard !busy, let current = presentation, current.canCompose, supportsRichMessages else { throw Wire.Failure.rejected }
+        guard !pollChangePending else { throw Wire.Failure.rejected }
+        pollChangePending = true
+        defer { pollChangePending = false }
+        while busy { try await Task.sleep(for: .milliseconds(150)) }
+        guard let current = presentation, current.canCompose, supportsRichMessages else { throw Wire.Failure.rejected }
         busy = true
         defer { busy = false }
         let changed = try await Wire.send(command, via: account)
