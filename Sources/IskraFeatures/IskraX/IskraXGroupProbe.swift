@@ -19,8 +19,10 @@ public enum IskraXGroupProbe {
                 let verifyRoster = CommandLine.arguments.contains("--verify-native-group-roster")
                 let verifyOrganization = CommandLine.arguments.contains("--verify-native-group-organization")
                 let verifyDirectPolicy = CommandLine.arguments.contains("--verify-native-direct-policy")
+                let verifySearch = CommandLine.arguments.contains("--verify-native-group-search")
                 try await run(verifyDelivery: verifyDelivery, verifyActions: verifyActions, verifyDrafts: verifyDrafts,
-                              verifyRoster: verifyRoster, verifyOrganization: verifyOrganization, verifyDirectPolicy: verifyDirectPolicy)
+                              verifyRoster: verifyRoster, verifyOrganization: verifyOrganization,
+                              verifyDirectPolicy: verifyDirectPolicy, verifySearch: verifySearch)
                 FileHandle.standardOutput.write(Data("Iskra X native groups: queued text, reopen and group database erasure verified\n".utf8))
                 if verifyDelivery {
                     FileHandle.standardOutput.write(Data("Iskra X native groups: missing relay kept queued text unchanged\n".utf8))
@@ -39,6 +41,9 @@ public enum IskraXGroupProbe {
                 }
                 if verifyDirectPolicy {
                     FileHandle.standardOutput.write(Data("Iskra X native direct: unverified peer refused; group receipt and block refused\n".utf8))
+                }
+                if verifySearch {
+                    FileHandle.standardOutput.write(Data("Iskra X native groups: local search survived reopen, edit and deletion\n".utf8))
                 }
                 if CommandLine.arguments.contains("--verify-emergency-pin") {
                     try await IskraXAccountsWire.probeEmergency()
@@ -59,7 +64,7 @@ public enum IskraXGroupProbe {
     }
 
     private static func run(verifyDelivery: Bool, verifyActions: Bool, verifyDrafts: Bool, verifyRoster: Bool,
-                            verifyOrganization: Bool, verifyDirectPolicy: Bool) async throws {
+                            verifyOrganization: Bool, verifyDirectPolicy: Bool, verifySearch: Bool) async throws {
         typealias Wire = IskraXGroupWire
         let client = try IskraXAccountClient()
         let probeID = UUID()
@@ -116,6 +121,7 @@ public enum IskraXGroupProbe {
             if verifyDrafts { try await checkDrafts(in: room, via: client, probeID: probeID) }
             if verifyRoster { try await checkRoster(via: client) }
             if verifyOrganization { try await checkOrganization(in: room, via: client, probeID: probeID) }
+            if verifySearch { try await checkSearch(via: client, probeID: probeID) }
             let draft = "Synthetic draft to erase"
             let saved = try await Wire.send(.init(command: "set_draft", room: room.id,
                                                   nonce: IskraXNativeConversationClient.nonce(), text: draft), via: client)
@@ -141,6 +147,37 @@ public enum IskraXGroupProbe {
             try? await client.removeProbeData(probeID)
             throw error
         }
+    }
+
+    private static func checkSearch(via client: IskraXAccountClient, probeID: UUID) async throws {
+        typealias Wire = IskraXGroupWire
+        let list = try await Wire.send(.init(command: "list"), via: client)
+        guard list.capabilities?.contains("group_search") == true else { throw Wire.Failure.invalid }
+        let created = try await Wire.send(.init(command: "create", name: "Synthetic search group"), via: client)
+        guard let room = created.room else { throw Wire.Failure.invalid }
+        let original = "Searchable synthetic achillea"
+        let sent = try await Wire.send(.init(command: "send", room: room.id, nonce: IskraXNativeConversationClient.nonce(),
+                                             text: original), via: client)
+        guard let message = sent.messages?.first(where: { $0.text == original }) else { throw Wire.Failure.invalid }
+        await client.close()
+        try await client.open(probeID: probeID)
+        try await client.openGroupWorkspace()
+        let found = try await Wire.send(.init(command: "search", query: "achill"), via: client)
+        guard let hits = found.hits, hits.count == 1, let hit = hits.first,
+              hit.room == room.id, hit.message == message.id, hit.text == original else { throw Wire.Failure.invalid }
+
+        let edited = "Searchable synthetic magnolia"
+        _ = try await Wire.send(.init(command: "change_message", room: room.id, nonce: IskraXNativeConversationClient.nonce(),
+                                       eventId: message.id, change: .edit(edited)), via: client)
+        let originalHits = try await Wire.send(.init(command: "search", query: "achill"), via: client)
+        let editedHits = try await Wire.send(.init(command: "search", query: "magnol"), via: client)
+        guard originalHits.hits?.isEmpty == true, editedHits.hits?.map(\.message) == [message.id] else {
+            throw Wire.Failure.invalid
+        }
+        _ = try await Wire.send(.init(command: "change_message", room: room.id, nonce: IskraXNativeConversationClient.nonce(),
+                                       eventId: message.id, change: .delete), via: client)
+        let deletedHits = try await Wire.send(.init(command: "search", query: "magnol"), via: client)
+        guard deletedHits.hits?.isEmpty == true else { throw Wire.Failure.invalid }
     }
 
     private static func checkDirectPolicy(group: IskraXGroupWire.Room, message: String, via client: IskraXAccountClient) async throws {
