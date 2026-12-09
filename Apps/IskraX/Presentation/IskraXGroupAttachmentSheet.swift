@@ -75,9 +75,9 @@ struct IskraXGroupAttachmentSheet: View {
     @State private var source: URL?
     @State private var choosingFromLibrary = false
     @State private var libraryImport: UUID?
-    @State private var pendingLibraryPhoto: IskraXMediaLease?
+    @State private var pendingLibrarySelection: IskraXMediaLease?
     @State private var libraryProgress: Progress?
-    @State private var libraryPhoto: IskraXMediaLease?
+    @State private var librarySelection: IskraXMediaLease?
     @State private var libraryFailed = false
     @State private var recorder = VoiceRecorder()
     @State private var recordingTask: Task<Void, Never>?
@@ -186,7 +186,7 @@ struct IskraXGroupAttachmentSheet: View {
                 .privacySensitive()
         }
         .sheet(isPresented: $choosingFromLibrary) {
-            IskraXPhotoLibraryPicker(didPick: importLibraryPhoto)
+            IskraXPhotoLibraryPicker(didPick: importLibraryMedia)
                 #if os(macOS)
                 .frame(minWidth: 480, minHeight: 480)
                 #endif
@@ -228,7 +228,7 @@ struct IskraXGroupAttachmentSheet: View {
             clearUnsealedVoice()
             closePhotoEditor()
             cancelLibraryImport()
-            libraryPhoto?.discard()
+            librarySelection?.discard()
         }
     }
 
@@ -252,13 +252,13 @@ struct IskraXGroupAttachmentSheet: View {
                 Button(role: .cancel, action: cancelLibraryImport) { Text(Strings.PhotoEditor.cancel) }
             }
             if libraryFailed {
-                Text(IskraXGroupAttachmentStrings.label("Could not import this photo."))
+                Text(IskraXGroupAttachmentStrings.label("Could not import this photo or video."))
                     .foregroundStyle(.secondary)
             }
         }
     }
 
-    private func importLibraryPhoto(_ provider: NSItemProvider?) {
+    private func importLibraryMedia(_ provider: NSItemProvider?) {
         guard choosingFromLibrary else { return }
         choosingFromLibrary = false
         guard let provider, !speechLocked, libraryImport == nil else { return }
@@ -267,13 +267,13 @@ struct IskraXGroupAttachmentSheet: View {
         libraryFailed = false
         Task {
             do {
-                let handoff = try await account.reservePhotoImport()
+                let handoff = try await account.reserveLibraryImport()
                 guard libraryImport == token, !speechLocked else {
                     handoff.discard()
                     if libraryImport == token { cancelLibraryImport() }
                     return
                 }
-                pendingLibraryPhoto = handoff
+                pendingLibrarySelection = handoff
                 libraryProgress = IskraXPhotoLibraryPicker.copySelection(provider, into: handoff) { result in
                     Task { await finishLibraryImport(result, handoff: handoff, token: token) }
                 }
@@ -299,7 +299,7 @@ struct IskraXGroupAttachmentSheet: View {
                 if libraryImport == token { cancelLibraryImport() }
                 return
             }
-            pendingLibraryPhoto = nil
+            pendingLibrarySelection = nil
             libraryImport = nil
             libraryProgress = nil
             selectSource(file, handoff: handoff)
@@ -316,8 +316,8 @@ struct IskraXGroupAttachmentSheet: View {
     private func cancelLibraryImport() {
         choosingFromLibrary = false
         libraryImport = nil
-        pendingLibraryPhoto?.discard()
-        pendingLibraryPhoto = nil
+        pendingLibrarySelection?.discard()
+        pendingLibrarySelection = nil
         libraryProgress?.cancel()
         libraryProgress = nil
     }
@@ -326,8 +326,8 @@ struct IskraXGroupAttachmentSheet: View {
         voiceSource?.discard()
         voiceSource = nil
         voicePrepared = false
-        libraryPhoto?.discard()
-        libraryPhoto = handoff
+        librarySelection?.discard()
+        librarySelection = handoff
         source = file
         editedPhoto = nil
         photoFailed = false
@@ -439,7 +439,7 @@ struct IskraXGroupAttachmentSheet: View {
         guard mayEditPhoto, task == nil, operation == nil, photoTask == nil, let source else { return }
         photoFailed = false
         let currentEdit = editedPhoto
-        let handoff = libraryPhoto
+        let handoff = librarySelection
         photoTask = Task {
             defer { photoTask = nil }
             do {
@@ -752,7 +752,7 @@ struct IskraXGroupAttachmentSheet: View {
     }
 
     private func stage(reply: String?, route: Any) async throws -> [IskraXGroupWire.Line] {
-        if let source, let libraryPhoto { try await account.validateMediaLease(libraryPhoto, file: source) }
+        if let source, let librarySelection { try await account.validateMediaLease(librarySelection, file: source) }
         let operation = try operation ?? IskraXNativeConversationClient.nonce()
         let nonce = try nonce ?? IskraXNativeConversationClient.nonce()
         self.operation = operation

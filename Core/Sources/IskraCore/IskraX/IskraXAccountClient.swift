@@ -431,8 +431,8 @@ public actor IskraXAccountClient {
     }
 
     #if ISKRA_X_STANDALONE
-    func reservePhotoImport() throws -> IskraXMediaLease {
-        try reservePrivateMedia(prefix: "Photo-Pick")
+    func reserveLibraryImport() throws -> IskraXMediaLease {
+        try reservePrivateMedia(prefix: "Media-Pick")
     }
 
     func reserveVoiceCapture() throws -> IskraXMediaLease {

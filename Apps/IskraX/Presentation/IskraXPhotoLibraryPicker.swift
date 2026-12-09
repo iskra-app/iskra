@@ -25,7 +25,7 @@ struct IskraXPhotoLibraryPicker: PhotoLibraryRepresentable {
 
     private func makePicker(_ delegate: Coordinator) -> PHPickerViewController {
         var configuration = PHPickerConfiguration()
-        configuration.filter = .all(of: [.images, .not(.livePhotos)])
+        configuration.filter = .any(of: [.all(of: [.images, .not(.livePhotos)]), .videos])
         configuration.selectionLimit = 1
         configuration.preferredAssetRepresentationMode = .current
         let picker = PHPickerViewController(configuration: configuration)
@@ -49,17 +49,24 @@ struct IskraXPhotoLibraryPicker: PhotoLibraryRepresentable {
         _ provider: NSItemProvider, into handoff: IskraXMediaLease,
         completion: @escaping @MainActor (Result<URL, any Error>) -> Void
     ) -> Progress? {
-        let supported: [UTType] = [.jpeg, .png, .heic, .heif]
+        let stillFormats: [UTType] = [.jpeg, .png, .heic, .heif]
+        let movieFormats = [UTType.quickTimeMovie.identifier: "mov", UTType.mpeg4Movie.identifier: "mp4"]
         let preferred = provider.registeredTypeIdentifiers.first { identifier in
             guard let type = UTType(identifier) else { return false }
-            return supported.contains(type)
+            return stillFormats.contains(type) || movieFormats[identifier] != nil
         }
-        guard let identifier = preferred ?? (provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
-                                             ? UTType.image.identifier : nil) else { return nil }
+        let fallback = [UTType.movie, .image].first { provider.hasItemConformingToTypeIdentifier($0.identifier) }
+        guard let identifier = preferred ?? fallback?.identifier else { return nil }
         return provider.loadFileRepresentation(forTypeIdentifier: identifier) { file, error in
             let result = Result {
                 if let error { throw error }
                 guard let file else { throw IskraXFixtureClient.Failure.invalidResponse }
+                if let suffix = movieFormats[identifier] {
+                    return try handoff.copyMovie(from: file, suffix: suffix)
+                }
+                if identifier == UTType.movie.identifier {
+                    return try handoff.copyMovie(from: file, suffix: file.pathExtension.lowercased())
+                }
                 return try handoff.copyStillPhoto(from: file)
             }
             Task { @MainActor in completion(result) }

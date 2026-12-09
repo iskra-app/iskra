@@ -19,7 +19,7 @@
 "Use original photo" = "Utiliser la photo d’origine";
 "Could not open this photo for editing." = "Impossible d’ouvrir cette photo pour la retoucher.";
 "Choose from photo library" = "Choisir dans la photothèque";
-"Could not import this photo." = "Impossible d’importer cette photo.";
+"Could not import this photo or video." = "Impossible d’importer cette photo ou cette vidéo.";
 
 "Voice message" = "Message vocal";
 "Recorded time" = "Durée enregistrée";

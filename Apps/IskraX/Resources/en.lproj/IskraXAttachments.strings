@@ -19,7 +19,7 @@
 "Use original photo" = "Use original photo";
 "Could not open this photo for editing." = "Could not open this photo for editing.";
 "Choose from photo library" = "Choose from photo library";
-"Could not import this photo." = "Could not import this photo.";
+"Could not import this photo or video." = "Could not import this photo or video.";
 
 "Voice message" = "Voice message";
 "Recorded time" = "Recorded time";

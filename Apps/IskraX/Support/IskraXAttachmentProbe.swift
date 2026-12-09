@@ -100,7 +100,7 @@ enum IskraXAttachmentProbe {
             let voice = try await checkVoiceAttachment(client: client, room: room, stored: stored)
             defer { voice.lease.discard() }
             let video = try await checkVideoAttachment(client: client, room: room, folder: folder)
-            let stale = try await client.reservePhotoImport()
+            let stale = try await client.reserveLibraryImport()
             defer { stale.discard() }
             let signalled = Mutex(false)
             let observer = NotificationCenter.default.addObserver(forName: IskraXAccountClient.mediaScopeChange,
@@ -213,9 +213,15 @@ enum IskraXAttachmentProbe {
         let movie = folder.appending(component: "fixture.mov")
         try writeTestVideo(to: movie)
         let bytes = try Data(contentsOf: movie)
+        let selection = try await client.reserveLibraryImport()
+        defer { selection.discard() }
+        let imported = try await selectFixture(movie, as: .quickTimeMovie, into: selection)
+        try await client.validateMediaLease(selection, file: imported)
+        guard imported.pathExtension == "mov", try Data(contentsOf: imported) == bytes,
+              try permissions(imported) == 0o600 else { throw CheckFailure(check: "private original movie import") }
         let operation = try IskraXNativeConversationClient.nonce()
         let staged = try await request("prepare", to: client, fields: [
-            "operation": operation, "room": room, "source": movie.path
+            "operation": operation, "room": room, "source": imported.path
         ])
         guard staged["bytes"] as? Int == bytes.count else { throw CheckFailure(check: "video encryption") }
         let reply = try await request("restore", to: client, fields: [
@@ -230,6 +236,12 @@ enum IskraXAttachmentProbe {
         let external = folder.appending(component: "stream.mp4")
         let playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nhttp://127.0.0.1:1/fixture.ts\n#EXT-X-ENDLIST\n"
         try Data(playlist.utf8).write(to: external)
+        let invalid = try await client.reserveLibraryImport()
+        defer { invalid.discard() }
+        do {
+            _ = try await selectFixture(external, as: .mpeg4Movie, into: invalid)
+            throw CheckFailure(check: "movie picker accepted a playlist")
+        } catch IskraXFixtureClient.Failure.invalidResponse {}
         do {
             _ = try await IskraXLocalVideo.open(external)
         } catch {
@@ -279,19 +291,8 @@ enum IskraXAttachmentProbe {
         let fixture = try taggedPhoto()
         let original = fixtureFolder.appending(component: "provider.jpg")
         try fixture.write(to: original)
-        let provider = NSItemProvider()
-        provider.registerFileRepresentation(forTypeIdentifier: UTType.jpeg.identifier, fileOptions: [], visibility: .all) { completion in
-            completion(original, false, nil)
-            return nil
-        }
-        let selected = try await client.reservePhotoImport()
-        let file = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, any Error>) in
-            if IskraXPhotoLibraryPicker.copySelection(provider, into: selected, completion: {
-                continuation.resume(with: $0)
-            }) == nil {
-                continuation.resume(throwing: CheckFailure(check: "image file provider"))
-            }
-        }
+        let selected = try await client.reserveLibraryImport()
+        let file = try await selectFixture(original, as: .jpeg, into: selected)
         try await client.validateMediaLease(selected, file: file)
         guard file.deletingLastPathComponent().deletingLastPathComponent() == stored,
               try permissions(file) == 0o600, try permissions(selected.directory) == 0o700,
@@ -303,7 +304,7 @@ enum IskraXAttachmentProbe {
         ])
         guard result["bytes"] as? Int == fixture.count else { throw CheckFailure(check: "library file encrypted in SDK") }
 
-        let canceled = try await client.reservePhotoImport()
+        let canceled = try await client.reserveLibraryImport()
         canceled.discard()
         do {
             _ = try canceled.copyStillPhoto(from: original)
@@ -315,7 +316,7 @@ enum IskraXAttachmentProbe {
         let writer = try FileHandle(forWritingTo: oversized)
         try writer.truncate(atOffset: UInt64(IskraXMediaLease.maximumBytes) + 1)
         try writer.close()
-        let rejected = try await client.reservePhotoImport()
+        let rejected = try await client.reserveLibraryImport()
         defer { rejected.discard() }
         do {
             _ = try rejected.copyStillPhoto(from: oversized)
@@ -331,6 +332,21 @@ enum IskraXAttachmentProbe {
               try Data(contentsOf: original) == fixture else { throw CheckFailure(check: "temporary library cleanup") }
         print("Iskra X attachments: system file representation, private bounded still copy, type refusal and cancel verified")
         return (file, selected)
+    }
+
+    private static func selectFixture(_ file: URL, as type: UTType, into lease: IskraXMediaLease) async throws -> URL {
+        let provider = NSItemProvider()
+        provider.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: [], visibility: .all) { completion in
+            completion(file, false, nil)
+            return nil
+        }
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, any Error>) in
+            if IskraXPhotoLibraryPicker.copySelection(provider, into: lease, completion: {
+                continuation.resume(with: $0)
+            }) == nil {
+                continuation.resume(throwing: CheckFailure(check: "media file provider"))
+            }
+        }
     }
 
     private static func checkEditedPhoto(client: IskraXAccountClient, room: String, stored: URL,

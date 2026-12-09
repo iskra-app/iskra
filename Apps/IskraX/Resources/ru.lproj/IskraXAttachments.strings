@@ -19,7 +19,7 @@
 "Use original photo" = "Использовать оригинал";
 "Could not open this photo for editing." = "Не удалось открыть фото для редактирования.";
 "Choose from photo library" = "Выбрать из медиатеки";
-"Could not import this photo." = "Не удалось импортировать это фото.";
+"Could not import this photo or video." = "Не удалось импортировать это фото или видео.";
 
 "Voice message" = "Голосовое сообщение";
 "Recorded time" = "Длительность записи";

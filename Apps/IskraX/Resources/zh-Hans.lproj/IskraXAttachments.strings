@@ -19,7 +19,7 @@
 "Use original photo" = "使用原始照片";
 "Could not open this photo for editing." = "无法打开这张照片进行编辑。";
 "Choose from photo library" = "从照片图库中选取";
-"Could not import this photo." = "无法导入这张照片。";
+"Could not import this photo or video." = "无法导入此照片或视频。";
 
 "Voice message" = "语音消息";
 "Recorded time" = "录音时长";

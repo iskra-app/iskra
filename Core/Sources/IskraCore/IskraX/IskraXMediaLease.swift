@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 /// A temporary local media folder bound to the active account and device.
 struct IskraXMediaLease: Sendable {
     static let maximumBytes = 64 * 1024 * 1024
+    private static let maximumMovieBytes: Int64 = 10 * 1024 * 1024 * 1024
     private static let chunkBytes = 256 * 1024
 
     let account: UInt64
@@ -15,6 +16,32 @@ struct IskraXMediaLease: Sendable {
 
     /// NSItemProvider's borrowed URL is valid only until its callback returns.
     func copyStillPhoto(from source: URL) throws -> URL {
+        try copy(from: source, maximumBytes: Int64(Self.maximumBytes), basename: "photo") { pending in
+            guard let image = CGImageSourceCreateWithURL(pending as CFURL, nil),
+                  CGImageSourceGetCount(image) == 1, CGImageSourceGetStatus(image) == .statusComplete,
+                  let identifier = CGImageSourceGetType(image) as String?, let type = UTType(identifier),
+                  [.jpeg, .png, .heic, .heif].contains(type), let suffix = type.preferredFilenameExtension else {
+                throw IskraXFixtureClient.Failure.invalidResponse
+            }
+            return suffix
+        }
+    }
+
+    func copyMovie(from source: URL, suffix: String) throws -> URL {
+        guard ["mov", "mp4", "m4v"].contains(suffix) else { throw IskraXFixtureClient.Failure.invalidResponse }
+        return try copy(from: source, maximumBytes: Self.maximumMovieBytes, basename: "video") { pending in
+            let file = try FileHandle(forReadingFrom: pending)
+            defer { try? file.close() }
+            guard let header = try file.read(upToCount: 8), header.count == 8,
+                  ["ftyp", "moov", "mdat", "wide", "free", "skip"].contains(String(decoding: header.suffix(4), as: UTF8.self)) else {
+                throw IskraXFixtureClient.Failure.invalidResponse
+            }
+            return suffix
+        }
+    }
+
+    private func copy(from source: URL, maximumBytes: Int64, basename: String,
+                      suffix: (URL) throws -> String) throws -> URL {
         try validate()
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
@@ -26,7 +53,7 @@ struct IskraXMediaLease: Sendable {
         defer { try? input.close() }
         var attributes = stat()
         guard fstat(descriptor, &attributes) == 0, attributes.st_mode & S_IFMT == S_IFREG,
-              (1...Int64(Self.maximumBytes)).contains(attributes.st_size) else {
+              (1...maximumBytes).contains(attributes.st_size) else {
             throw IskraXFixtureClient.Failure.invalidResponse
         }
 
@@ -57,14 +84,9 @@ struct IskraXMediaLease: Sendable {
         }
         try output.close()
 
-        guard let image = CGImageSourceCreateWithURL(pending as CFURL, nil),
-              CGImageSourceGetCount(image) == 1, CGImageSourceGetStatus(image) == .statusComplete,
-              let identifier = CGImageSourceGetType(image) as String?, let type = UTType(identifier),
-              [.jpeg, .png, .heic, .heif].contains(type), let suffix = type.preferredFilenameExtension else {
-            throw IskraXFixtureClient.Failure.invalidResponse
-        }
+        let extensionForFile = try suffix(pending)
         try validate()
-        let file = directory.appending(component: "photo.\(suffix)")
+        let file = directory.appending(component: "\(basename).\(extensionForFile)")
         try manager.moveItem(at: pending, to: file)
         return file
     }
