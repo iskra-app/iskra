@@ -23,6 +23,9 @@ use crate::{
     },
 };
 
+#[path = "organization_snapshot.rs"]
+mod snapshot_transfer;
+
 const VERSION: u8 = 1;
 const MAX_FRAME: usize = 96 * 1024;
 const MAX_FOLDER_NAME: usize = 256;
@@ -173,12 +176,12 @@ enum Purpose {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Frame {
+struct Frame<C = Change> {
     version: u8,
     purpose: Purpose,
     anchor: GroupAnchor,
     counter: u64,
-    change: Change,
+    change: C,
 }
 
 impl Frame {
@@ -188,7 +191,9 @@ impl Frame {
         }
         self.change.check()
     }
+}
 
+impl<C: Serialize> Frame<C> {
     fn bytes(&self) -> Result<Zeroizing<Vec<u8>>> {
         let bytes = Zeroizing::new(serde_json::to_vec(self).map_err(|_| SyncError::Format)?);
         if bytes.len() > MAX_FRAME {
@@ -378,17 +383,21 @@ impl OrganizationSync {
 
     fn apply(&mut self, frame: Frame, device: Digest, canonical: Digest) -> Merged {
         let change = frame.change;
-        let key = change.slot();
         let stamp = Stamp {
             counter: frame.counter,
             clear: change.clears(),
             device,
             canonical,
         };
-        self.clock = self.clock.max(frame.counter);
+        self.merge_register(Register { stamp, change })
+    }
+
+    fn merge_register(&mut self, row: Register) -> Merged {
+        let key = row.change.slot();
+        self.clock = self.clock.max(row.stamp.counter);
         if let Some(prior) = self.values.get(&key) {
             let old = (prior.change.folder_tombstone(), prior.stamp);
-            let new = (change.folder_tombstone(), stamp);
+            let new = (row.change.folder_tombstone(), row.stamp);
             if old == new {
                 return Merged::Duplicate;
             }
@@ -396,7 +405,7 @@ impl OrganizationSync {
                 return Merged::Superseded;
             }
         }
-        self.values.insert(key, Register { stamp, change });
+        self.values.insert(key, row);
         Merged::Applied
     }
 

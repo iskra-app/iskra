@@ -229,6 +229,44 @@ impl GroupStore<'_> {
         intent: Digest,
         change: impl FnOnce(&Connection, &OrganizationSync) -> Result<Change>,
     ) -> Result<OrganizationPacket> {
+        self.stage_organization_frame(room, local, operation, intent, |db, group, sync| {
+            let change = change(db, sync)?;
+            sync.seal(group, local, change).map_err(sync_error)
+        })
+    }
+
+    /// Explicit SDK transfer. The app does not schedule a snapshot or adopt a
+    /// settings room merely by receiving an invitation.
+    pub fn stage_organization_snapshot(
+        &mut self,
+        room: ConversationId,
+        local: TrustedLeaf<'_>,
+        target: MemberIdentity,
+        request: Digest,
+    ) -> Result<OrganizationPacket> {
+        let intent = digest(&encode(&(
+            "account_organization_snapshot_v1",
+            target,
+            request,
+        ))?);
+        self.stage_organization_frame(room, local, request, intent, |_, group, sync| {
+            sync.seal_replica_snapshot(group, local, target, request)
+                .map_err(sync_error)
+        })
+    }
+
+    fn stage_organization_frame(
+        &mut self,
+        room: ConversationId,
+        local: TrustedLeaf<'_>,
+        operation: Digest,
+        intent: Digest,
+        seal: impl FnOnce(
+            &Connection,
+            &mut NativeGroup,
+            &mut OrganizationSync,
+        ) -> Result<ApplicationEnvelope>,
+    ) -> Result<OrganizationPacket> {
         if operation == [0; 32] {
             return Err(SdkError::InvalidRequest);
         }
@@ -263,8 +301,7 @@ impl GroupStore<'_> {
             }
             return read_packet(room, epoch, cipher, packet);
         }
-        let change = change(&tx, &sync)?;
-        let envelope = sync.seal(&mut group, local, change).map_err(sync_error)?;
+        let envelope = seal(&tx, &mut group, &mut sync)?;
         let ciphertext = digest(envelope.ciphertext());
         let bytes = encode(&envelope)?;
         save_pair(&tx, &group, &sync)?;
@@ -313,6 +350,41 @@ impl GroupStore<'_> {
         sender: TrustedLeaf<'_>,
         envelope: &ApplicationEnvelope,
     ) -> Result<Merged> {
+        let receipt = digest(envelope.ciphertext());
+        self.receive_organization_frame(local, sender, envelope, receipt, |group, sync| {
+            sync.open(group, local, sender, envelope)
+                .map_err(sync_error)
+        })
+    }
+
+    /// Apply a snapshot only at the explicit request boundary. Normal v1 delta
+    /// polling continues to accept delta frames alone.
+    pub fn receive_organization_snapshot(
+        &mut self,
+        local: TrustedLeaf<'_>,
+        sender: TrustedLeaf<'_>,
+        request: Digest,
+        envelope: &ApplicationEnvelope,
+    ) -> Result<Merged> {
+        let receipt = digest(&encode(&(
+            "account_organization_snapshot_receipt_v1",
+            request,
+            digest(envelope.ciphertext()),
+        ))?);
+        self.receive_organization_frame(local, sender, envelope, receipt, |group, sync| {
+            sync.open_replica_snapshot(group, local, sender, request, envelope)
+                .map_err(sync_error)
+        })
+    }
+
+    fn receive_organization_frame(
+        &mut self,
+        local: TrustedLeaf<'_>,
+        sender: TrustedLeaf<'_>,
+        envelope: &ApplicationEnvelope,
+        receipt: Digest,
+        open: impl FnOnce(&mut NativeGroup, &mut OrganizationSync) -> Result<Merged>,
+    ) -> Result<Merged> {
         if sender.identity() != envelope.sender || sender.checkpoint != local.checkpoint {
             return Err(SdkError::Policy);
         }
@@ -323,11 +395,10 @@ impl GroupStore<'_> {
         let mut group = row(&tx, room)?.active()?;
         let mut sync = load_sync(&tx, &group)?;
         sync.validate_context(&group, local).map_err(sync_error)?;
-        let ciphertext = digest(envelope.ciphertext());
         let known = tx
             .query_row(
                 "SELECT 1 FROM native_organization_sync_inbox WHERE room=?1 AND ciphertext=?2",
-                params![&room.0[..], &ciphertext[..]],
+                params![&room.0[..], &receipt[..]],
                 |_| Ok(()),
             )
             .optional()?
@@ -335,13 +406,11 @@ impl GroupStore<'_> {
         if known {
             return Ok(Merged::Duplicate);
         }
-        let received = sync
-            .open(&mut group, local, sender, envelope)
-            .map_err(sync_error)?;
+        let received = open(&mut group, &mut sync)?;
         save_pair(&tx, &group, &sync)?;
         tx.execute(
             "INSERT INTO native_organization_sync_inbox(room,ciphertext) VALUES(?1,?2)",
-            params![&room.0[..], &ciphertext[..]],
+            params![&room.0[..], &receipt[..]],
         )?;
         tx.commit()?;
         Ok(received)

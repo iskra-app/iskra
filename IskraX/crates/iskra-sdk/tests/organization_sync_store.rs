@@ -512,6 +512,230 @@ fn designated_settings_rooms_reject_foreign_adds_and_rejoins_without_blocking_or
     assert_eq!(b_db.members(room).unwrap().len(), 2);
 }
 
+#[test]
+fn second_device_merges_settings_written_before_its_admission_without_reissuing_winners() {
+    let dir = tempdir().unwrap();
+    let root = HybridSecret::generate().unwrap();
+    let desktop = HybridSecret::generate().unwrap();
+    let phone = HybridSecret::generate().unwrap();
+    let mut ledger = Ledger::new(
+        &root,
+        [100; 32],
+        device("Desktop", &desktop, DeviceRole::Manager),
+    )
+    .unwrap();
+    let add = ledger
+        .propose(
+            AccountChange::Add(device("Phone", &phone, DeviceRole::Member)),
+            Authority::Root,
+            &root,
+            None,
+        )
+        .unwrap();
+    ledger.observe(add).unwrap();
+    let checkpoint = ledger.state().unwrap().checkpoint;
+    let (a_prep, _, a_leaf) = prepared(&desktop, &ledger);
+    let (b_prep, b_wire, b_leaf) = prepared(&phone, &ledger);
+    let leaf = |leaf| TrustedLeaf {
+        leaf,
+        checkpoint,
+        ledger: &ledger,
+    };
+    let (a, b) = (leaf(&a_leaf), leaf(&b_leaf));
+    let desktop_path = dir.path().join("desktop");
+    let phone_path = dir.path().join("phone");
+    let mut desktop_store = Store::open(&desktop_path, &KEY, SystemClock).unwrap();
+    let mut phone_store = Store::open(&phone_path, &KEY, SystemClock).unwrap();
+    let mut a_db = desktop_store.native_groups();
+    let group = NativeGroup::create(a_prep, a).unwrap();
+    let room = a_db.install(&group).unwrap().room;
+    a_db.enable_organization_sync(room, a).unwrap();
+    let folder = [109; 32];
+    let event = EventId([110; 32]);
+    let changes = [
+        draft("Pre-admission draft"),
+        Change::Favorite {
+            room: UNRESOLVED,
+            message: event,
+            present: true,
+        },
+        Change::Favorite {
+            room: UNRESOLVED,
+            message: event,
+            present: false,
+        },
+        Change::Folder {
+            id: folder,
+            name: None,
+        },
+        Change::Folder {
+            id: folder,
+            name: Some("Retired forever".into()),
+        },
+    ];
+    let mut first = None;
+    for (token, change) in (101..).zip(changes) {
+        let packet = a_db
+            .stage_organization_sync(room, a, [token; 32], change)
+            .unwrap();
+        if first.is_none() {
+            first = Some(packet.envelope().unwrap());
+        }
+    }
+    let staged = GroupAction::Add {
+        leaf: b,
+        package: &b_wire,
+    };
+    let join = a_db.stage(room, a, &desktop, staged).unwrap();
+    a_db.confirm_local(room, join.id(), a, staged).unwrap();
+    let welcome = join.welcome_envelope().unwrap();
+    let phone_group = NativeGroup::join(
+        b_prep,
+        b,
+        Invitation {
+            welcome: &welcome,
+            roster: &[a, b],
+        },
+    )
+    .unwrap();
+    let mut b_db = phone_store.native_groups();
+    b_db.install(&phone_group).unwrap();
+    b_db.enable_organization_sync(room, b).unwrap();
+    assert_eq!(
+        b_db.receive_organization_sync(b, a, &first.unwrap()),
+        Err(SdkError::Policy)
+    );
+
+    let local_room = ConversationId([111; 32]);
+    b_db.stage_organization_sync(
+        room,
+        b,
+        [112; 32],
+        Change::Archive {
+            room: local_room,
+            archived: true,
+        },
+    )
+    .unwrap();
+    let request = [113; 32];
+    let packet = a_db
+        .stage_organization_snapshot(room, a, b.identity(), request)
+        .unwrap();
+    assert_eq!(packet.epoch, 1);
+    let envelope = packet.envelope().unwrap();
+    assert_eq!(
+        b_db.receive_organization_sync(b, a, &envelope),
+        Err(SdkError::InvalidRequest)
+    );
+    assert_eq!(
+        b_db.receive_organization_snapshot(b, a, [114; 32], &envelope),
+        Err(SdkError::InvalidRequest)
+    );
+    assert_eq!(
+        b_db.organization_sync(room, b)
+            .unwrap()
+            .preferences(UNRESOLVED)
+            .draft,
+        None
+    );
+    assert_eq!(
+        b_db.receive_organization_snapshot(b, a, request, &envelope),
+        Ok(Merged::Applied)
+    );
+
+    drop(desktop_store);
+    drop(phone_store);
+    let mut desktop_store = Store::open(&desktop_path, &KEY, SystemClock).unwrap();
+    let mut phone_store = Store::open(&phone_path, &KEY, SystemClock).unwrap();
+    let mut a_db = desktop_store.native_groups();
+    let mut b_db = phone_store.native_groups();
+    assert_eq!(
+        a_db.stage_organization_snapshot(room, a, b.identity(), request)
+            .unwrap()
+            .bytes(),
+        packet.bytes()
+    );
+    assert_eq!(
+        b_db.receive_organization_snapshot(b, a, request, &envelope),
+        Ok(Merged::Duplicate)
+    );
+    assert!(
+        b_db.receive_organization_snapshot(b, a, [114; 32], &envelope)
+            .is_err()
+    );
+    let a_state = a_db.organization_sync(room, a).unwrap();
+    let b_state = b_db.organization_sync(room, b).unwrap();
+    assert_eq!(
+        b_state.preferences(UNRESOLVED).draft,
+        Some("Pre-admission draft")
+    );
+    assert!(b_state.preferences(local_room).archived);
+    assert!(!b_state.favorite(UNRESOLVED, event));
+    assert!(b_state.folder_name(folder).is_none());
+    let a_rows: Value = serde_json::from_slice(&a_state.snapshot().unwrap()).unwrap();
+    let b_rows: Value = serde_json::from_slice(&b_state.snapshot().unwrap()).unwrap();
+    assert_eq!(a_rows["clock"], 5);
+    assert_eq!(b_rows["clock"], a_rows["clock"]);
+    for original in a_rows["values"].as_array().unwrap() {
+        assert!(b_rows["values"].as_array().unwrap().contains(original));
+    }
+
+    let clear = b_db
+        .stage_organization_sync(
+            room,
+            b,
+            [115; 32],
+            Change::Draft {
+                room: UNRESOLVED,
+                text: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        a_db.receive_organization_sync(a, b, &clear.envelope().unwrap()),
+        Ok(Merged::Applied)
+    );
+    assert_eq!(
+        a_db.organization_sync(room, a)
+            .unwrap()
+            .preferences(UNRESOLVED)
+            .draft,
+        None
+    );
+
+    for token in [116, 117] {
+        a_db.stage_organization_sync(
+            room,
+            a,
+            [token; 32],
+            Change::Draft {
+                room: ConversationId([token; 32]),
+                text: Some("x".repeat(16 * 1024)),
+            },
+        )
+        .unwrap();
+    }
+    let large_request = [118; 32];
+    assert!(matches!(
+        a_db.stage_organization_snapshot(room, a, b.identity(), large_request),
+        Err(SdkError::InvalidRequest)
+    ));
+    a_db.stage_organization_sync(
+        room,
+        a,
+        [119; 32],
+        Change::Draft {
+            room: ConversationId([117; 32]),
+            text: None,
+        },
+    )
+    .unwrap();
+    assert!(
+        a_db.stage_organization_snapshot(room, a, b.identity(), large_request)
+            .is_ok()
+    );
+}
+
 fn relay_socket(
     listener: &TcpListener,
     config: &Arc<ServerConfig>,
