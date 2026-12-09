@@ -1,6 +1,11 @@
 //! Durable, pinned mirror reader for public Iskra Names records.
 
-use std::{collections::BTreeMap, net::SocketAddr, path::Path};
+use std::{
+    collections::BTreeMap,
+    io::{self, BufRead, BufReader, Read, Write},
+    net::SocketAddr,
+    path::Path,
+};
 
 use iskra_x_core::accounts::{
     AccountError, Digest, HybridPublic, HybridSecret,
@@ -17,6 +22,7 @@ use crate::{PinnedTls, PrivateProxy, RelayFailure, SdkError, storage::apply_key}
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"IXNM");
 const MAX_RECORD_BYTES: usize = 32 * 1024;
 const MAX_MIRRORS: usize = 4;
+const MAX_HTTP_HEADER: u64 = 4096;
 
 type Result<T> = std::result::Result<T, NamesError>;
 
@@ -205,6 +211,53 @@ impl NamesStore {
         Ok(Nip05Names { names })
     }
 
+    /// Serve one read-only request on an already authenticated TLS stream or
+    /// from a trusted local reverse proxy. The caller sets connection deadlines.
+    pub fn serve_http(&self, stream: &mut (impl Read + Write), now: u64) -> io::Result<()> {
+        let target = read_target(stream)?;
+        let result = match target.as_deref() {
+            Some(target) => self.public_document(target, now),
+            None => Err(AccountError::Format.into()),
+        };
+        let (status, body) = match result {
+            Ok(Some(bytes)) => ("200 OK", bytes),
+            Ok(None) => ("404 Not Found", Vec::new()),
+            Err(NamesError::Account(AccountError::Checkpoint | AccountError::Conflict)) => {
+                ("409 Conflict", Vec::new())
+            }
+            Err(NamesError::Account(AccountError::Format)) => ("400 Bad Request", Vec::new()),
+            Err(_) => ("503 Service Unavailable", Vec::new()),
+        };
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )?;
+        stream.write_all(&body)?;
+        stream.flush()
+    }
+
+    fn public_document(&self, target: &str, now: u64) -> Result<Option<Vec<u8>>> {
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let bytes = match path {
+            "/iskra-x/names" => {
+                let revision = query.strip_prefix("after=").ok_or(AccountError::Format)?;
+                if revision.is_empty() || !revision.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(AccountError::Format.into());
+                }
+                let after = revision.parse().map_err(|_| AccountError::Format)?;
+                serde_json::to_vec(&self.records_after(after)?)
+            }
+            "/.well-known/nostr.json" => {
+                let name = query.strip_prefix("name=").ok_or(AccountError::Format)?;
+                serde_json::to_vec(&self.nip05(name, now)?)
+            }
+            _ => return Ok(None),
+        }
+        .map_err(|_| SdkError::Storage)?;
+        Ok(Some(bytes))
+    }
+
     pub fn install_page(
         &mut self,
         records: &[SignedNameRecord],
@@ -314,10 +367,150 @@ impl NamesStore {
     }
 }
 
+fn read_target(stream: &mut impl Read) -> io::Result<Option<String>> {
+    let mut reader = BufReader::new(stream).take(MAX_HTTP_HEADER + 1);
+    let mut header = Vec::new();
+    while reader.read_until(b'\n', &mut header)? != 0 {
+        if header.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    if header.len() as u64 > MAX_HTTP_HEADER || !header.ends_with(b"\r\n\r\n") {
+        return Ok(None);
+    }
+    let Ok(header) = std::str::from_utf8(&header) else {
+        return Ok(None);
+    };
+    let mut lines = header.trim_end_matches("\r\n").split("\r\n");
+    let mut request = lines.next().unwrap_or_default().split(' ');
+    let (Some("GET"), Some(target), Some("HTTP/1.1"), None) = (
+        request.next(),
+        request.next(),
+        request.next(),
+        request.next(),
+    ) else {
+        return Ok(None);
+    };
+    if !target.starts_with('/') || !target.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Ok(None);
+    }
+    let mut has_length = false;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            return Ok(None);
+        };
+        if name.trim() != name || name.eq_ignore_ascii_case("transfer-encoding") {
+            return Ok(None);
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            if has_length || value.trim() != "0" {
+                return Ok(None);
+            }
+            has_length = true;
+        }
+    }
+    Ok(Some(target.to_owned()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use iskra_x_core::accounts::names::registrar_fingerprint;
+
+    struct HttpExchange {
+        request: io::Cursor<Vec<u8>>,
+        response: Vec<u8>,
+    }
+
+    impl Read for HttpExchange {
+        fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+            self.request.read(data)
+        }
+    }
+
+    impl Write for HttpExchange {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.response.write(data)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn public_requests_serve_signed_pages_and_only_current_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let signer = HybridSecret::generate().unwrap();
+        let public = signer.public_key().clone();
+        let pin = registrar_fingerprint(&public).unwrap();
+        let mut names = NamesStore::open(
+            &directory.path().join("registry"),
+            &[55; 32],
+            public,
+            pin,
+            20,
+        )
+        .unwrap();
+        let npub = nostr::prelude::Keys::generate().public_key().to_bytes();
+        names
+            .issue(
+                &signer,
+                NamesCheckpoint::default(),
+                NameChange::Claim {
+                    account: [1; 32],
+                    npub,
+                    name: "aurora".into(),
+                },
+                20,
+            )
+            .unwrap();
+
+        let request = |line: &str, headers: &str, now| {
+            let mut exchange = HttpExchange {
+                request: io::Cursor::new(
+                    format!("{line}\r\nHost: fixture.invalid\r\n{headers}\r\n").into_bytes(),
+                ),
+                response: Vec::new(),
+            };
+            names.serve_http(&mut exchange, now).unwrap();
+            String::from_utf8(exchange.response).unwrap()
+        };
+        let current = request("GET /.well-known/nostr.json?name=aurora HTTP/1.1", "", 20);
+        assert!(current.starts_with("HTTP/1.1 200 OK"));
+        assert!(current.contains("Access-Control-Allow-Origin: *\r\n"));
+        assert!(current.ends_with(&format!(
+            r#"{{"names":{{"aurora":"{}"}}}}"#,
+            hex::encode(npub)
+        )));
+        let stale = request("GET /.well-known/nostr.json?name=aurora HTTP/1.1", "", 4000);
+        assert!(stale.ends_with(r#"{"names":{}}"#));
+        let page = request("GET /iskra-x/names?after=0 HTTP/1.1", "", 4000);
+        let records: Vec<SignedNameRecord> =
+            serde_json::from_str(page.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].revision(), 1);
+        assert!(request("GET /iskra-x/names?after=2 HTTP/1.1", "", 20).starts_with("HTTP/1.1 409"));
+        assert!(
+            request(
+                "GET /iskra-x/names?after=0 HTTP/1.1",
+                "Transfer-Encoding: chunked\r\n",
+                20
+            )
+            .starts_with("HTTP/1.1 400")
+        );
+        assert!(
+            request(
+                "GET /.well-known/nostr.json?name=aurora&other=1 HTTP/1.1",
+                "",
+                20
+            )
+            .starts_with("HTTP/1.1 400")
+        );
+        assert!(
+            request("POST /iskra-x/names?after=0 HTTP/1.1", "", 20).starts_with("HTTP/1.1 400")
+        );
+    }
 
     #[test]
     fn a_valid_earlier_fork_freezes_the_durable_registry() {
