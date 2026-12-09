@@ -31,6 +31,8 @@ mod contacts;
 
 #[path = "native_group_cases/fork.rs"]
 mod fork_cases;
+#[path = "native_group_cases/capacity.rs"]
+mod capacity;
 
 struct Member {
     root: HybridSecret,
