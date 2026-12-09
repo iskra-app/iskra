@@ -36,8 +36,11 @@ use crate::{
 mod publication;
 #[path = "channel_reader.rs"]
 mod reader;
+#[path = "channel_relay.rs"]
+mod relay;
+pub use relay::{ChannelDelivery, ChannelRelay, ChannelSync};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const REQUEST_LIFETIME: u64 = 30;
 const MAX_CLEAR_BYTES: usize = 96 * 1024;
 type Result<T> = std::result::Result<T, ChannelStoreError>;
@@ -50,6 +53,8 @@ pub enum ChannelStoreError {
     Channel(#[from] ChannelError),
     #[error(transparent)]
     Store(#[from] SdkError),
+    #[error(transparent)]
+    Relay(#[from] crate::RelayFailure),
 }
 
 impl From<rusqlite::Error> for ChannelStoreError {
@@ -241,13 +246,16 @@ impl ChannelStore {
             PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;",
         )?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? {
-            0 => {
-                tx.execute_batch(include_str!("channel_store.sql"))?;
-                tx.pragma_update(None, "user_version", VERSION)?;
-            }
+        let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
+        match version {
+            0 => tx.execute_batch(include_str!("channel_store.sql"))?,
+            1 => {}
             VERSION => {}
             _ => return Err(SdkError::StorageVersion.into()),
+        }
+        if version < VERSION {
+            tx.execute_batch(include_str!("channel_relay.sql"))?;
+            tx.pragma_update(None, "user_version", VERSION)?;
         }
         tx.commit()?;
         Ok(Self { db })

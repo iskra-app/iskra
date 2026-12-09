@@ -149,7 +149,7 @@ fn visible_target(id: PostId, action: PostAction) -> Option<PostId> {
     }
 }
 
-fn stored_packet(
+pub(super) fn stored_packet(
     db: &Connection,
     channel: ChannelId,
     id: PostId,
@@ -164,7 +164,7 @@ fn stored_packet(
     .transpose()
 }
 
-fn check_packet_id(
+pub(super) fn check_packet_id(
     state: &ChannelState,
     packet: &ClosedPublication,
     expected: PostId,
@@ -181,7 +181,7 @@ fn check_packet_id(
     Ok(verified.action())
 }
 
-fn check_retry(
+pub(super) fn check_retry(
     state: &ChannelState,
     packet: &ClosedPublication,
     id: PostId,
@@ -220,7 +220,7 @@ fn check_body(action: PostAction, clear: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn apply(
+pub(super) fn apply(
     db: &Connection,
     state: &mut ChannelState,
     packet: &ClosedPublication,

@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     ffi::{CStr, CString, c_char},
     path::Path,
 };
@@ -12,13 +13,18 @@ use iskra_x_core::{
 };
 use iskra_x_sdk::{
     Store, SystemClock,
-    channel_store::{AdminGrant, ChannelStore, ChannelTime, ClosedPublication},
+    channel_store::{
+        AdminGrant, ChannelDelivery, ChannelRelay, ChannelStore, ChannelTime, ClosedPublication,
+    },
     group_workspace::{PreparedGroupJoin, prepare_selected_group_join},
     native_contacts::CurrentContact,
     witness_store::WitnessStore,
 };
 use serde_json::{Value, json};
 use tempfile::tempdir;
+
+#[path = "channel_cases/relay.rs"]
+mod relay;
 
 unsafe extern "C" {
     fn iskra_x_account_open(path: *const c_char, key: *const u8) -> u64;
@@ -219,6 +225,15 @@ fn revoked_writer_and_reader_cannot_join_new_epoch_and_broadcast_has_no_audience
         current
     );
 
+    let (pool, relay_fixture) = relay::pinned_relay();
+    let clock = Cell::new(START);
+    let now = || clock.get();
+    let route = ChannelRelay {
+        relay: &pool,
+        now: &now,
+        cancelled: &|| false,
+    };
+
     let (notice, packet) = owned
         .publish(
             owner.0,
@@ -236,10 +251,36 @@ fn revoked_writer_and_reader_cannot_join_new_epoch_and_broadcast_has_no_audience
     let grant_wire = serde_json::to_value(&reader_grant).unwrap();
     assert_eq!(grant_wire.as_object().unwrap().len(), 2);
     assert!(!grant_wire["manifest"].to_string().contains("recipient"));
-    assert_eq!(
-        received.ingest(reader.0, channel, &packet, START).unwrap(),
-        Observed::Accepted
+    assert!(
+        owned
+            .deliver_publication(owner.0, channel, notice, route)
+            .is_err()
     );
+    drop(owned);
+    let mut owned = ChannelStore::open(&owner_path, &[4; 32]).unwrap();
+    assert_eq!(
+        owned
+            .deliver_publication(owner.0, channel, notice, route)
+            .unwrap(),
+        ChannelDelivery::Published
+    );
+    assert_eq!(
+        owned
+            .deliver_publication(owner.0, channel, notice, route)
+            .unwrap(),
+        ChannelDelivery::AlreadyAcknowledged
+    );
+    clock.set(stale_clock);
+    assert!(
+        received
+            .sync_publications(reader.0, channel, 0, route)
+            .is_err()
+    );
+    clock.set(START);
+    let first = received
+        .sync_publications(reader.0, channel, 0, route)
+        .unwrap();
+    assert_eq!((first.accepted, first.rejected), (1, 1));
     assert_eq!(
         written.ingest(writer.0, channel, &packet, START).unwrap(),
         Observed::Accepted
@@ -275,6 +316,11 @@ fn revoked_writer_and_reader_cannot_join_new_epoch_and_broadcast_has_no_audience
     );
     drop(written);
     let mut written = ChannelStore::open(&writer_path, &[5; 32]).unwrap();
+    assert!(
+        written
+            .deliver_publication(writer.0, channel, published, route)
+            .is_err()
+    );
     let repeated = written
         .publication(writer.0, channel, published, START)
         .unwrap();
@@ -300,10 +346,17 @@ fn revoked_writer_and_reader_cannot_join_new_epoch_and_broadcast_has_no_audience
         serde_json::to_vec(&activity).unwrap()
     );
     assert_eq!(
-        received
-            .ingest(reader.0, channel, &activity, START)
+        owned
+            .deliver_publication(owner.0, channel, published, route)
             .unwrap(),
-        Observed::Accepted
+        ChannelDelivery::Published
+    );
+    let updated = received
+        .sync_publications(reader.0, channel, 0, route)
+        .unwrap();
+    assert_eq!(
+        (updated.accepted, updated.known, updated.rejected),
+        (1, 1, 0)
     );
     assert_eq!(
         received
@@ -340,6 +393,12 @@ fn revoked_writer_and_reader_cannot_join_new_epoch_and_broadcast_has_no_audience
         unix: START.unix + 5,
         monotonic: START.monotonic + 5,
     };
+    clock.set(later);
+    assert!(
+        owned
+            .deliver_publication(owner.0, channel, published, route)
+            .is_err()
+    );
     let stale = received
         .prepare_reader(reader.0, current, &reader_leaf.package, later)
         .unwrap();
@@ -377,9 +436,20 @@ fn revoked_writer_and_reader_cannot_join_new_epoch_and_broadcast_has_no_audience
             .is_err()
     );
 
+    let largest_post = vec![b'X'; 96 * 1024];
     let (new_id, new_post) = owned
-        .publish(owner.0, channel, PostAction::Publish, b"new epoch", later)
+        .publish(owner.0, channel, PostAction::Publish, &largest_post, later)
         .unwrap();
+    assert_eq!(
+        owned
+            .deliver_publication(owner.0, channel, new_id, route)
+            .unwrap(),
+        ChannelDelivery::Published
+    );
+    let prior_epoch = received
+        .sync_publications(reader.0, channel, 0, route)
+        .unwrap();
+    assert_eq!((prior_epoch.accepted, prior_epoch.known), (0, 2));
     assert!(
         received
             .ingest(reader.0, channel, &new_post, later)
@@ -398,10 +468,21 @@ fn revoked_writer_and_reader_cannot_join_new_epoch_and_broadcast_has_no_audience
             .is_some()
     );
     assert_eq!(
-        written.ingest(writer.0, channel, &new_post, later).unwrap(),
-        Observed::Accepted
+        written
+            .sync_publications(writer.0, channel, 0, route)
+            .unwrap()
+            .accepted,
+        1
     );
-    let (_, tombstone) = owned
+    assert_eq!(
+        written
+            .read_cached(writer.0, channel, new_id)
+            .unwrap()
+            .unwrap()
+            .as_slice(),
+        largest_post
+    );
+    let (removed, _) = owned
         .publish(
             owner.0,
             channel,
@@ -411,10 +492,17 @@ fn revoked_writer_and_reader_cannot_join_new_epoch_and_broadcast_has_no_audience
         )
         .unwrap();
     assert_eq!(
-        written
-            .ingest(writer.0, channel, &tombstone, later)
+        owned
+            .deliver_publication(owner.0, channel, removed, route)
             .unwrap(),
-        Observed::Accepted
+        ChannelDelivery::Published
+    );
+    assert_eq!(
+        written
+            .sync_publications(writer.0, channel, 0, route)
+            .unwrap()
+            .accepted,
+        1
     );
     assert!(owned.publication(owner.0, channel, new_id, later).is_err());
     drop(written);
@@ -435,4 +523,5 @@ fn revoked_writer_and_reader_cannot_join_new_epoch_and_broadcast_has_no_audience
             .unwrap()
             .is_none()
     );
+    relay_fixture.join().unwrap();
 }

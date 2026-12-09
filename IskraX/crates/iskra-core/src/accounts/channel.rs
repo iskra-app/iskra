@@ -14,6 +14,9 @@ use super::{
 #[path = "channel_handoff.rs"]
 mod handoff;
 pub use handoff::{AdminOffer, PublicationEndorsement, ReaderChallenge, SignedReaderGrant};
+#[path = "channel_transport.rs"]
+mod transport;
+pub use transport::PublicationMailbox;
 
 const VERSION: u8 = 1;
 const MAX_ADMINS: usize = 256;
