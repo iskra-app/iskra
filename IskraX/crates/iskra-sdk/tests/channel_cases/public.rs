@@ -1,5 +1,5 @@
 use std::{
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     sync::Arc,
     thread::{self, JoinHandle},
     time::Duration,
@@ -7,24 +7,24 @@ use std::{
 
 use iskra_x_core::accounts::{
     HybridSecret,
-    channel::{Change, EpochCommitment, Manifest, Signer},
+    channel::{Change, ChannelError, EpochCommitment, Manifest, Signer},
 };
 use iskra_x_sdk::{
     PinnedTls,
     channel_store::{ChannelDelivery, ChannelStoreError, PublicCandidate},
 };
-use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys};
+use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Timestamp};
 use rustls::{
     RootCertStore, ServerConfig, ServerConnection, StreamOwned, pki_types::PrivatePkcs8KeyDer,
 };
-use tungstenite::Message;
+use tungstenite::{Message, WebSocket};
 
 use super::*;
 
 const TEXT: &str = "Synthetic public owner notice";
 const ADMIN_TEXT: &str = "Synthetic public admin post";
 
-fn local_relay(label: String) -> (PinnedTls, JoinHandle<()>) {
+fn pinned_listener() -> (PinnedTls, TcpListener, Arc<ServerConfig>) {
     let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
     let mut roots = RootCertStore::empty();
     roots.add(certificate.cert.der().clone()).unwrap();
@@ -41,19 +41,31 @@ fn local_relay(label: String) -> (PinnedTls, JoinHandle<()>) {
     );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let route = PinnedTls::loopback(listener.local_addr().unwrap(), "localhost", roots).unwrap();
+    (route, listener, tls)
+}
+
+fn accept(
+    listener: &TcpListener,
+    tls: &Arc<ServerConfig>,
+) -> WebSocket<StreamOwned<ServerConnection, TcpStream>> {
+    let (socket, _) = listener.accept().unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(8)))
+        .unwrap();
+    socket
+        .set_write_timeout(Some(Duration::from_secs(8)))
+        .unwrap();
+    let stream = StreamOwned::new(ServerConnection::new(tls.clone()).unwrap(), socket);
+    tungstenite::accept(stream).unwrap()
+}
+
+fn local_relay(label: String) -> (PinnedTls, JoinHandle<()>) {
+    let (route, listener, tls) = pinned_listener();
     let runner = thread::spawn(move || {
         let mut frames = Vec::<Event>::new();
         let mut original = None;
         for index in 0..9 {
-            let (socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(8)))
-                .unwrap();
-            socket
-                .set_write_timeout(Some(Duration::from_secs(8)))
-                .unwrap();
-            let stream = StreamOwned::new(ServerConnection::new(tls.clone()).unwrap(), socket);
-            let mut socket = tungstenite::accept(stream).unwrap();
+            let mut socket = accept(&listener, &tls);
             let Message::Text(frame) = socket.read().unwrap() else {
                 panic!("expected Nostr JSON")
             };
@@ -134,6 +146,64 @@ fn local_relay(label: String) -> (PinnedTls, JoinHandle<()>) {
     (route, runner)
 }
 
+fn manifest_relay() -> (PinnedTls, JoinHandle<()>) {
+    let (route, listener, tls) = pinned_listener();
+    let runner = thread::spawn(move || {
+        let mut frames = Vec::<Event>::new();
+        for index in 0..5 {
+            let mut socket = accept(&listener, &tls);
+            let Message::Text(frame) = socket.read().unwrap() else {
+                panic!("expected Nostr JSON")
+            };
+            let request: Value = serde_json::from_str(&frame).unwrap();
+            if index < 2 {
+                assert_eq!(request[0], "EVENT");
+                let event: Event = serde_json::from_value(request[1].clone()).unwrap();
+                event.verify().unwrap();
+                assert_eq!(event.kind.as_u16(), 9108);
+                let frame: Value = serde_json::from_str(&event.content).unwrap();
+                assert_eq!(frame["version"], 1);
+                assert!(frame["manifest"].is_object());
+                socket
+                    .send(Message::Text(
+                        json!(["OK", event.id, true, ""]).to_string().into(),
+                    ))
+                    .unwrap();
+                frames.push(event);
+                continue;
+            }
+            assert_ne!(frames[0].tags, frames[1].tags);
+            let expected = &frames[usize::from(index != 4)];
+            let tag = expected.tags.iter().next().unwrap();
+            assert_eq!(request[0], "REQ");
+            assert_eq!(request[2]["#g"], json!([tag.as_slice()[1]]));
+            assert_eq!(request[2]["kinds"], json!([9108]));
+            let sub = &request[1];
+            if index != 4 {
+                let old = EventBuilder::new(expected.kind, &frames[0].content)
+                    .tag(tag.clone())
+                    .custom_created_at(Timestamp::from(START.unix + 60))
+                    .finalize(&Keys::generate())
+                    .unwrap();
+                socket
+                    .send(Message::Text(json!(["EVENT", sub, old]).to_string().into()))
+                    .unwrap();
+            }
+            if index != 2 {
+                socket
+                    .send(Message::Text(
+                        json!(["EVENT", sub, expected]).to_string().into(),
+                    ))
+                    .unwrap();
+            }
+            socket
+                .send(Message::Text(json!(["EOSE", sub]).to_string().into()))
+                .unwrap();
+        }
+    });
+    (route, runner)
+}
+
 #[test]
 fn public_channel_checks_hybrid_roles_current_head_and_tombstones_over_wss() {
     let temporary = tempdir().unwrap();
@@ -152,6 +222,15 @@ fn public_channel_checks_hybrid_roles_current_head_and_tombstones_over_wss() {
     let (_, writer_proof) = contact(&mut contacts, &mut witness, &ledger, &leaf);
     let initial = owned.create_public(owner.0).unwrap();
     let channel = initial.checkpoint.channel;
+    let (manifest_route, manifest_runner) = manifest_relay();
+    let manifest_io = ChannelRelay {
+        relay: &manifest_route,
+        now: &|| START,
+        cancelled: &|| false,
+    };
+    owned
+        .publish_public_manifest(owner.0, channel, manifest_io)
+        .unwrap();
     assert!(owned.checkpoint(owner.0, channel).is_err());
     let closed_owner = HybridSecret::generate().unwrap();
     let (closed_id, closed) =
@@ -187,6 +266,37 @@ fn public_channel_checks_hybrid_roles_current_head_and_tombstones_over_wss() {
         )
         .unwrap();
     let first = owned.public_descriptor(owner.0, channel).unwrap();
+    owned
+        .publish_public_manifest(owner.0, channel, manifest_io)
+        .unwrap();
+    let cache_path = path.join("reader-manifests.sqlite3");
+    let mut manifests = ChannelStore::open(&cache_path, &[38; 32]).unwrap();
+    assert!(matches!(
+        manifests.fetch_public_manifest(reader.0, first.checkpoint, manifest_io),
+        Err(ChannelStoreError::Channel(ChannelError::Checkpoint))
+    ));
+    assert!(manifests.public_descriptor(reader.0, channel).is_err());
+    assert_eq!(
+        manifests
+            .fetch_public_manifest(reader.0, first.checkpoint, manifest_io)
+            .unwrap(),
+        first.checkpoint
+    );
+    drop(manifests);
+    let mut manifests = ChannelStore::open(&cache_path, &[38; 32]).unwrap();
+    assert!(
+        manifests
+            .fetch_public_manifest(reader.0, initial.checkpoint, manifest_io)
+            .is_err()
+    );
+    assert_eq!(
+        manifests
+            .public_descriptor(reader.0, channel)
+            .unwrap()
+            .checkpoint,
+        first.checkpoint
+    );
+    manifest_runner.join().unwrap();
     assert!(
         received
             .follow_public(reader.0, initial.checkpoint, first.manifest.clone())

@@ -2,7 +2,7 @@
 //! outer frame. A separate hybrid proof and owner endorsement authorize
 //! the exact public UTF-8 bytes and action under an installed checkpoint.
 
-use iskra_x_core::accounts::channel::VerifiedPublication;
+use iskra_x_core::accounts::{channel::VerifiedPublication, digest};
 use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Kind, Tag, Timestamp};
 
 use super::*;
@@ -18,6 +18,13 @@ struct Release<C, E> {
     version: u8,
     candidate: C,
     endorsement: E,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ManifestFrame {
+    version: u8,
+    manifest: Manifest,
 }
 
 #[derive(Clone, Copy)]
@@ -43,6 +50,106 @@ impl Scope {
 }
 
 impl ChannelStore {
+    /// Publish the current public manifest under a locator derived from its exact
+    /// checkpoint. A subscriber needs that checkpoint from a trusted source.
+    pub fn publish_public_manifest(
+        &mut self,
+        account: u64,
+        channel: ChannelId,
+        io: ChannelRelay<'_>,
+    ) -> Result<()> {
+        if (io.cancelled)() {
+            return Err(RelayFailure::Cancelled.into());
+        }
+        let (scope, event) = self.selected(account, |db, _, member| {
+            let state = existing(db, channel)?;
+            state.active()?;
+            let owner = state.owner.as_ref().ok_or(ChannelError::Authority)?;
+            let head = state.head.checkpoint();
+            let content = serde_json::to_string(&ManifestFrame {
+                version: FORMAT,
+                manifest: state.manifest,
+            })
+            .map_err(|_| SdkError::Storage)?;
+            if content.len() > MAX_PAYLOAD {
+                return Err(ChannelError::Limit.into());
+            }
+            let tag = Tag::parse(["g", &hex::encode(manifest_locator(head))])
+                .map_err(|_| SdkError::Storage)?;
+            let event = EventBuilder::new(KIND, content)
+                .tag(tag)
+                .custom_created_at(Timestamp::from((io.now)().unix))
+                .finalize(&owner.relay)
+                .map_err(|_| SdkError::Storage)?;
+            Ok((Scope { member, head }, event))
+        })?;
+        // The signed descriptor is public. Rechecking SQLCipher and the account
+        // registry on every TLS poll can stall the socket behind another account.
+        io.relay.publish_event(&event, io.cancelled)?;
+        if (io.cancelled)() {
+            return Err(RelayFailure::Cancelled.into());
+        }
+        self.selected(account, |db, _, member| {
+            scope.require(&existing(db, channel)?, member)
+        })
+    }
+
+    /// Fetch only the independently confirmed public checkpoint. Relay order
+    /// and timestamps never advance the local authorization floor.
+    pub fn fetch_public_manifest(
+        &mut self,
+        account: u64,
+        confirmed: Checkpoint,
+        io: ChannelRelay<'_>,
+    ) -> Result<Checkpoint> {
+        let scope = self.selected(account, |_, _, member| {
+            Ok(Scope {
+                member,
+                head: confirmed,
+            })
+        })?;
+        if (io.cancelled)() {
+            return Err(RelayFailure::Cancelled.into());
+        }
+        let locator = manifest_locator(confirmed);
+        let label = hex::encode(locator);
+        let events = io
+            .relay
+            .group_history(&locator, KIND, Timestamp::from(0), io.cancelled)?;
+        for event in events {
+            if (io.cancelled)() {
+                return Err(RelayFailure::Cancelled.into());
+            }
+            if !matches_frame(&label, &event) {
+                continue;
+            }
+            let Ok(frame) = serde_json::from_str::<ManifestFrame>(&event.content) else {
+                continue;
+            };
+            if frame.version != FORMAT {
+                continue;
+            }
+            if !scope.active(account) {
+                return Err(RelayFailure::Cancelled.into());
+            }
+            match self.follow_public(account, confirmed, frame.manifest) {
+                Ok(checkpoint) => return Ok(checkpoint),
+                Err(ChannelStoreError::Channel(
+                    ChannelError::Authority
+                    | ChannelError::Authentication
+                    | ChannelError::Checkpoint
+                    | ChannelError::Format
+                    | ChannelError::Limit,
+                )) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        if (io.cancelled)() || !scope.active(account) {
+            return Err(RelayFailure::Cancelled.into());
+        }
+        Err(ChannelError::Checkpoint.into())
+    }
+
     /// Authorize a publication and persist the exact Nostr frame before I/O.
     pub fn approve_public_post(
         &mut self,
@@ -238,16 +345,7 @@ fn read_event(
     channel: ChannelId,
     event: &Event,
 ) -> Result<Release<PublicCandidate, PublicationEndorsement>> {
-    let expected = hex::encode(channel.0);
-    if event.kind != KIND
-        || event.content.len() > MAX_PAYLOAD
-        || event.tags.len() != 1
-        || !event
-            .tags
-            .iter()
-            .any(|tag| matches!(tag.as_slice(), [name, value] if name == "g" && value == &expected))
-        || event.verify().is_err()
-    {
+    if !matches_frame(&hex::encode(channel.0), event) {
         return Err(ChannelError::Authentication.into());
     }
     let body: Release<PublicCandidate, PublicationEndorsement> =
@@ -257,6 +355,25 @@ fn read_event(
     }
     validate_text(&body.candidate.text)?;
     Ok(body)
+}
+
+fn manifest_locator(checkpoint: Checkpoint) -> Digest {
+    let mut bytes = b"Iskra X public channel manifest locator v1\0".to_vec();
+    bytes.extend_from_slice(&checkpoint.channel.0);
+    bytes.extend_from_slice(&checkpoint.revision.to_be_bytes());
+    bytes.extend_from_slice(&checkpoint.head);
+    digest(&bytes)
+}
+
+fn matches_frame(locator: &str, event: &Event) -> bool {
+    event.kind == KIND
+        && event.content.len() <= MAX_PAYLOAD
+        && event.tags.len() == 1
+        && event
+            .tags
+            .iter()
+            .any(|tag| matches!(tag.as_slice(), [name, value] if name == "g" && value == locator))
+        && event.verify().is_ok()
 }
 
 fn authenticate(
