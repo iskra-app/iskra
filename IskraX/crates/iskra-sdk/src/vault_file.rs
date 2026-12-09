@@ -159,3 +159,61 @@ impl<R: Read + Seek> Mirror for VaultFile<R> {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    fn two_objects() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let head = Head {
+            revision: 1,
+            hash: [1; 32],
+        };
+        let start = write_header(&mut bytes, head, 2).unwrap();
+        let second = write_entry(&mut bytes, [1; 32], start, 3).unwrap();
+        write_entry(&mut bytes, [2; 32], second, 2).unwrap();
+        bytes.extend_from_slice(b"abcde");
+        bytes
+    }
+
+    #[test]
+    fn validates_the_index_and_rejects_all_truncated_prefixes() {
+        let fixture = two_objects();
+        let file = VaultFile::open(Cursor::new(&fixture)).unwrap();
+        assert_eq!(file.advertised_head().hash, [1; 32]);
+        assert_eq!(file.get(&[1; 32], 3).as_deref(), Some(&b"abc"[..]));
+        assert_eq!(file.get(&[2; 32], 2).as_deref(), Some(&b"de"[..]));
+        assert!(file.get(&[1; 32], 2).is_none());
+        assert!(file.get(&[3; 32], 2).is_none());
+
+        for end in 0..fixture.len() {
+            assert!(
+                VaultFile::open(Cursor::new(&fixture[..end])).is_err(),
+                "{end}"
+            );
+        }
+        let index = HEADER_BYTES as usize;
+        let next = index + ENTRY_BYTES as usize;
+        let edits = [
+            (7, vec![b'2']),
+            (8, vec![0; 8]),
+            (16, vec![3; 32]),
+            (48, u64::MAX.to_be_bytes().to_vec()),
+            (index + 32, 0u64.to_be_bytes().to_vec()),
+            (index + 40, u32::MAX.to_be_bytes().to_vec()),
+            (next, vec![1; 32]),
+            (next, vec![0; 32]),
+        ];
+        for (start, replacement) in edits {
+            let mut mutated = fixture.clone();
+            mutated[start..start + replacement.len()].copy_from_slice(&replacement);
+            assert!(VaultFile::open(Cursor::new(mutated)).is_err(), "{start}");
+        }
+        let mut extended = fixture;
+        extended.push(0);
+        assert!(VaultFile::open(Cursor::new(extended)).is_err());
+    }
+}
