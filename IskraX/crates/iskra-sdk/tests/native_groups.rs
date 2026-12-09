@@ -29,10 +29,10 @@ mod fts;
 #[path = "../src/contacts.rs"]
 mod contacts;
 
-#[path = "native_group_cases/fork.rs"]
-mod fork_cases;
 #[path = "native_group_cases/capacity.rs"]
 mod capacity;
+#[path = "native_group_cases/fork.rs"]
+mod fork_cases;
 
 struct Member {
     root: HybridSecret,
