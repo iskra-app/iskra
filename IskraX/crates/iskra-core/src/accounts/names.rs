@@ -143,6 +143,26 @@ impl NamesRegistry {
         self.forked
     }
 
+    /// Authenticate one statement for comparison with the durable history.
+    /// Installing it still requires continuity and valid registry changes.
+    pub fn authenticate_record(&self, signed: &SignedNameRecord, now: u64) -> Result<Digest> {
+        let record = &signed.record;
+        if record.version != VERSION
+            || record.revision == 0
+            || record.issued_at == 0
+            || record.issued_at > now.saturating_add(MAX_CLOCK_SKEW)
+            || !record
+                .valid_until
+                .checked_sub(record.issued_at)
+                .is_some_and(|age| (1..=LEASE_SECONDS).contains(&age))
+        {
+            return Err(AccountError::Format);
+        }
+        let message = statement(DOMAIN, record)?;
+        self.key.verify(&message, &signed.signature)?;
+        Ok(digest(&message))
+    }
+
     /// Used by the trusted registrar after authenticating the account or
     /// authorizing an operator action. The service must persist and publish
     /// each record atomically before issuing another record.
@@ -186,20 +206,7 @@ impl NamesRegistry {
         let mut next = self.clone();
         for signed in records {
             let record = &signed.record;
-            if record.version != VERSION
-                || record.revision == 0
-                || record.issued_at == 0
-                || record.issued_at > now.saturating_add(MAX_CLOCK_SKEW)
-                || !record
-                    .valid_until
-                    .checked_sub(record.issued_at)
-                    .is_some_and(|age| (1..=LEASE_SECONDS).contains(&age))
-            {
-                return Err(AccountError::Format);
-            }
-            let message = statement(DOMAIN, record)?;
-            next.key.verify(&message, &signed.signature)?;
-            let head = digest(&message);
+            let head = self.authenticate_record(signed, now)?;
             if (record.revision == self.checkpoint.revision && head != self.checkpoint.head)
                 || (record.revision == next.checkpoint.revision && head != next.checkpoint.head)
             {

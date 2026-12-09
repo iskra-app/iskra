@@ -211,12 +211,32 @@ impl NamesStore {
         now: u64,
     ) -> Result<NamesCheckpoint> {
         let previous = self.checkpoint()?.revision;
+        if records.is_empty() || records.len() > MAX_PAGE_RECORDS {
+            return Err(AccountError::Format.into());
+        }
+        for signed in records.iter().filter(|record| record.revision() < previous) {
+            let incoming = self.registry.authenticate_record(signed, now)?;
+            let revision = i64::try_from(signed.revision()).map_err(|_| SdkError::Storage)?;
+            let encoded: Vec<u8> = self.db.query_row(
+                "SELECT record FROM records WHERE revision=?1",
+                [revision],
+                |row| row.get(0),
+            )?;
+            if encoded.len() > MAX_RECORD_BYTES {
+                return Err(SdkError::Storage.into());
+            }
+            let stored: SignedNameRecord =
+                serde_json::from_slice(&encoded).map_err(|_| SdkError::Storage)?;
+            let stored = self.registry.authenticate_record(&stored, now)?;
+            if incoming != stored {
+                self.freeze()?;
+                return Err(AccountError::Conflict.into());
+            }
+        }
         let mut next = self.registry.clone();
         if let Err(error) = next.install(records, now) {
             if next.conflicted() {
-                self.db
-                    .execute("UPDATE registrar SET fork=1 WHERE slot=1", [])?;
-                self.forked = true;
+                self.freeze()?;
             }
             return Err(error.into());
         }
@@ -239,6 +259,13 @@ impl NamesStore {
         tx.commit()?;
         self.registry = next;
         self.checkpoint()
+    }
+
+    fn freeze(&mut self) -> Result<()> {
+        self.forked = true;
+        self.db
+            .execute("UPDATE registrar SET fork=1 WHERE slot=1", [])?;
+        Ok(())
     }
 
     /// Fetch one bounded page from an explicitly configured mirror pool.
@@ -284,5 +311,70 @@ impl NamesStore {
             }
         }
         Err(NamesError::Mirror)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iskra_x_core::accounts::names::registrar_fingerprint;
+
+    #[test]
+    fn a_valid_earlier_fork_freezes_the_durable_registry() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("names.sqlite3");
+        let key = [47; 32];
+        let signer = HybridSecret::generate().unwrap();
+        let public = signer.public_key().clone();
+        let pin = registrar_fingerprint(&public).unwrap();
+        let mut names = NamesStore::open(&path, &key, public.clone(), pin, 10).unwrap();
+        let first = NameChange::Reserve {
+            name: "support".into(),
+            reserved: true,
+        };
+        let revision = names
+            .issue(&signer, NamesCheckpoint::default(), first.clone(), 10)
+            .unwrap();
+        let current = names
+            .issue(&signer, revision, NameChange::Renew, 11)
+            .unwrap();
+
+        let equivalent = NamesRegistry::from_pin(public.clone(), pin)
+            .unwrap()
+            .issue(&signer, first, 10)
+            .unwrap();
+        assert!(matches!(
+            names.install_page(&[equivalent], 12),
+            Err(NamesError::Account(AccountError::Checkpoint))
+        ));
+        assert_eq!(names.checkpoint().unwrap(), current);
+
+        let other_signer = HybridSecret::generate().unwrap();
+        let other_key = other_signer.public_key().clone();
+        let other_pin = registrar_fingerprint(&other_key).unwrap();
+        let forged = NamesRegistry::from_pin(other_key, other_pin)
+            .unwrap()
+            .issue(&other_signer, NameChange::Renew, 10)
+            .unwrap();
+        assert!(matches!(
+            names.install_page(&[forged], 12),
+            Err(NamesError::Account(AccountError::Authentication))
+        ));
+        assert_eq!(names.checkpoint().unwrap(), current);
+
+        let fork = NamesRegistry::from_pin(public.clone(), pin)
+            .unwrap()
+            .issue(&signer, NameChange::Renew, 10)
+            .unwrap();
+        assert!(matches!(
+            names.install_page(&[fork], 12),
+            Err(NamesError::Account(AccountError::Conflict))
+        ));
+        drop(names);
+        let reopened = NamesStore::open(&path, &key, public, pin, 12).unwrap();
+        assert!(matches!(
+            reopened.nip05("support", 12),
+            Err(NamesError::Account(AccountError::Conflict))
+        ));
     }
 }
