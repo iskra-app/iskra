@@ -1,8 +1,11 @@
 //! Synthetic input for the browser SDK integration test. Never takes user data.
 
+use std::io::{self, Read};
+
 use iskra_x_core::{
     accounts::{
         Digest, HybridSecret, digest,
+        pairing::Offer,
         recovery::{ArchiveSegment, Material, RecoveryKey, seal},
         registry::{Authority, Change, Device, DeviceRole, Ledger},
     },
@@ -10,6 +13,26 @@ use iskra_x_core::{
     vault_file::{write_entry, write_header},
 };
 use serde_json::{Value, json};
+
+fn verify_pairing_offer() -> Result<(), Box<dyn std::error::Error>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        root: Digest,
+        now: u64,
+        offer: Offer,
+    }
+
+    const LIMIT: u64 = 128 * 1024;
+    let mut bytes = Vec::new();
+    io::stdin().take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("synthetic pairing offer exceeds the fixture limit".into());
+    }
+    let input: Input = serde_json::from_slice(&bytes)?;
+    input.offer.verify(input.root, input.now)?;
+    Ok(())
+}
 
 fn device(name: &str, role: DeviceRole) -> Device {
     Device {
@@ -95,6 +118,12 @@ fn portable_fixture(account: Digest, vault_key: Digest) -> Value {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--verify-pairing-offer") {
+        if verify_pairing_offer().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     let root = HybridSecret::generate().unwrap();
     let mut ledger = Ledger::new(
         &root,

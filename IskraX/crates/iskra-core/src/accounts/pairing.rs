@@ -78,7 +78,9 @@ impl Offer {
         Ok(digest(&statement(b"pairing-offer", &self.body)?))
     }
 
-    pub(crate) fn verify(&self, account: Digest, now: u64) -> Result<(), AccountError> {
+    /// Validate the signed public offer against the separately confirmed Root.
+    /// Device approval also requires the optical code and an authorized manager.
+    pub fn verify(&self, account: Digest, now: u64) -> Result<(), AccountError> {
         if self.body.version != 1
             || self.body.account != account
             || self.body.recipient.len() != 1216
