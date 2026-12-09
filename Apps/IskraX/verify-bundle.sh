@@ -35,6 +35,8 @@ case "$platform:$mac_layout" in
     iPhoneOS:0|iPhoneSimulator:0|MacOSX:1) ;;
     *) fail "unexpected platform or bundle layout $platform" ;;
 esac
+microphone=$("$plist" -c 'Print :NSMicrophoneUsageDescription' "$info") || fail "missing microphone usage description"
+[[ -n "$microphone" ]] || fail "empty microphone usage description"
 executable=$("$plist" -c 'Print :CFBundleExecutable' "$info") || fail "missing executable name"
 [[ "$executable" =~ ^[a-zA-Z0-9_-]+$ && -f "$executable_dir/$executable" && ! -L "$executable_dir/$executable" ]] ||
     fail "missing app executable"
@@ -110,7 +112,8 @@ check_sdk() {
             fail "$(basename "$binary") lacks $symbol"
     done
 }
-check_sdk "$native" iskra_x_account_open iskra_x_accounts_open_classic iskra_x_group_workspace_open
+check_sdk "$native" iskra_x_account_open iskra_x_accounts_open_classic iskra_x_group_workspace_open \
+    iskra_x_attachment_open_for_group iskra_x_vault_capture_open
 check_sdk "$classic" iskra_x_classic_open_authorized iskra_x_classic_request_authorized iskra_x_classic_free iskra_x_classic_close
 
 codesign=/usr/bin/codesign
@@ -144,6 +147,8 @@ if [[ -s "$entitlements" ]]; then
         [[ "$app_id" == "$team.$expected_id" ]] || fail "unexpected signed macOS application identifier ${app_id:-<missing>}"
         sandbox=$("$plist" -c 'Print :com.apple.security.app-sandbox' "$entitlements" 2>/dev/null || true)
         [[ "$sandbox" == true ]] || fail "macOS App Sandbox is unavailable"
+        audio_input=$("$plist" -c 'Print :com.apple.security.device.audio-input' "$entitlements" 2>/dev/null || true)
+        [[ "$audio_input" == true ]] || fail "macOS audio input is unavailable"
     elif [[ "$platform" == iPhoneOS ]]; then
         [[ "$app_id" == "$team.$expected_id" ]] || fail "unexpected signed application-identifier ${app_id:-<missing>}"
     elif [[ -n "$app_id" ]]; then
