@@ -49,7 +49,9 @@ struct IskraXApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG && targetEnvironment(simulator)
-            if IskraXVideoNoteWriterProbe.wasRequested {
+            if IskraXNotificationProbe.wasRequested {
+                Color.clear.task { await IskraXNotificationProbe.run() }
+            } else if IskraXVideoNoteWriterProbe.wasRequested {
                 Color.clear.task { await IskraXVideoNoteWriterProbe.runInScene() }
             } else if IskraXInvitationVisualProbe.wasRequested { IskraXInvitationVisualProbe() }
             else { initialView }

@@ -733,9 +733,7 @@ public actor IskraXAccountClient {
         #if ISKRA_X_STANDALONE
         if scope.probeID == nil {
             Self.mediaScopeChanged()
-            let notifications = UNUserNotificationCenter.current()
-            notifications.removeAllPendingNotificationRequests()
-            notifications.removeAllDeliveredNotifications()
+            Self.removeNotificationsForEmergencyLock()
         }
         #endif
         // Attempt both erasures even if the Keychain is temporarily unavailable.
@@ -745,6 +743,14 @@ public actor IskraXAccountClient {
         try pinRemoval.get()
         try scope.write(.recoveryOnly)
     }
+
+    #if ISKRA_X_STANDALONE
+    static func removeNotificationsForEmergencyLock() {
+        let notifications = UNUserNotificationCenter.current()
+        notifications.removeAllPendingNotificationRequests()
+        notifications.removeAllDeliveredNotifications()
+    }
+    #endif
 
     private func removeErasureLocations() throws {
         var firstFailure: Error?
