@@ -7,6 +7,10 @@ use zeroize::Zeroizing;
 use super::*;
 use crate::storage::contacts::{allowed, blocked, set_allowed};
 
+#[path = "native_settings_bootstrap.rs"]
+mod settings_bootstrap;
+pub use settings_bootstrap::*;
+
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS native_group_pending_invite (
@@ -233,6 +237,34 @@ fn read_pending_mail(
     Ok(welcome)
 }
 
+fn load_selected_welcome(
+    workspace: &Workspace<'_, '_>,
+    id: Digest,
+    event_id: EventId,
+    unix: u64,
+) -> Result<(Pending, WelcomeEnvelope)> {
+    let pending = load(workspace, id, unix)?;
+    let bytes = workspace
+        .groups
+        .db
+        .query_row(
+            "SELECT event FROM native_group_pending_welcome WHERE invite=?1 AND event_id=?2",
+            params![&id[..], &event_id.0[..]],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(SdkError::Policy)?;
+    let event: Event = decode(bytes)?;
+    if event.id.to_bytes() != event_id.0 {
+        return Err(SdkError::Storage);
+    }
+    let welcome = read_pending_mail(workspace, &pending, &event, unix)?;
+    if !sender_allowed(workspace.groups.db, welcome.sender)? {
+        return Err(SdkError::Policy);
+    }
+    Ok((pending, welcome))
+}
+
 fn sender_allowed(db: &Connection, sender: MemberIdentity) -> Result<bool> {
     if blocked(db, sender.account)? {
         return Ok(false);
@@ -384,25 +416,10 @@ pub fn accept_selected_group_invite<C: Clock>(
             .map(|contact| store.authorize_native_contact(contact, at.monotonic))
             .collect::<Result<Vec<_>>>()?;
         let mut workspace = Workspace::open(store.native_groups(), identity, false)?;
-        let pending = load(&workspace, id, at.unix)?;
-        let bytes = workspace
-            .groups
-            .db
-            .query_row(
-                "SELECT event FROM native_group_pending_welcome WHERE invite=?1 AND event_id=?2",
-                params![&id[..], &event_id.0[..]],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or(SdkError::Policy)?;
-        let event: Event = decode(bytes)?;
-        if event.id.to_bytes() != event_id.0 {
-            return Err(SdkError::Storage);
-        }
-        let welcome = read_pending_mail(&workspace, &pending, &event, at.unix)?;
-        if !sender_allowed(workspace.groups.db, welcome.sender)? {
+        if settings_bootstrap::reserved_settings_invite(workspace.groups.db, id)? {
             return Err(SdkError::Policy);
         }
+        let (pending, welcome) = load_selected_welcome(&workspace, id, event_id, at.unix)?;
         let local = workspace.authority(&pending.delivery.package)?;
         roster.push(local.trusted());
         let invitation = Invitation {

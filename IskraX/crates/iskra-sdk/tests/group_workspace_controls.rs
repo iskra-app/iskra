@@ -36,6 +36,8 @@ use tempfile::tempdir;
 
 #[path = "group_workspace_cases/attachments.rs"]
 mod attachments;
+#[path = "group_workspace_cases/settings_bootstrap.rs"]
+mod settings_bootstrap;
 #[path = "group_workspace_cases/vault.rs"]
 mod vault;
 
@@ -111,8 +113,14 @@ fn current_contact<'a>(
         .unwrap()
 }
 
+enum RelayStep {
+    WrongAck,
+    Publish,
+    History,
+}
+
 fn acknowledgement_relay(
-    connections: usize,
+    steps: &'static [RelayStep],
 ) -> (
     PinnedTls,
     mpsc::Receiver<Event>,
@@ -137,8 +145,9 @@ fn acknowledgement_relay(
     let (observed, events) = mpsc::channel();
     let task = std::thread::spawn(move || {
         let mut last_event: Option<Event> = None;
-        for index in 0..connections {
+        for step in steps {
             let (socket, _) = listener.accept().unwrap();
+            socket.set_nodelay(true).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
@@ -146,7 +155,7 @@ fn acknowledgement_relay(
             let mut socket = tungstenite::accept(tls).unwrap();
             let request: Value =
                 serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
-            if matches!(index, 2 | 4 | 6) {
+            if matches!(step, RelayStep::History) {
                 assert_eq!(request[0], "REQ");
                 let event = last_event.as_ref().unwrap();
                 assert_eq!(
@@ -169,6 +178,9 @@ fn acknowledgement_relay(
                         .send(tungstenite::Message::Text(response.to_string().into()))
                         .unwrap();
                 }
+                let close = socket.read().unwrap().into_text().unwrap();
+                let close: Value = serde_json::from_str(&close).unwrap();
+                assert_eq!(close, json!(["CLOSE", request[1]]));
                 continue;
             }
             assert_eq!(request[0], "EVENT");
@@ -177,7 +189,7 @@ fn acknowledgement_relay(
             let id = event.id.to_hex();
             last_event = Some(event.clone());
             observed.send(event).unwrap();
-            if index == 0 {
+            if matches!(step, RelayStep::WrongAck) {
                 socket
                     .send(tungstenite::Message::Text(
                         json!(["OK", "22".repeat(32), true, "unrelated event"])
@@ -295,9 +307,12 @@ fn exercise_selected_group(exercise: GroupExercise) {
         AT,
     )
     .unwrap();
+    use RelayStep::{History, Publish, WrongAck};
     let (relay, events, server) = acknowledgement_relay(match exercise {
-        GroupExercise::Control => 7,
-        GroupExercise::Vault => 3,
+        GroupExercise::Control => &[
+            WrongAck, Publish, History, Publish, History, Publish, History,
+        ],
+        GroupExercise::Vault => &[WrongAck, Publish, History],
     });
     let publish = |store: &mut Store<SystemClock>, id| {
         publish_selected_group_control(

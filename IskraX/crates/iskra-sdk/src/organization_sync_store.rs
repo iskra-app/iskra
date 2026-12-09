@@ -59,6 +59,19 @@ pub struct OrganizationPacket {
     bytes: Vec<u8>,
 }
 
+pub(crate) struct OrganizationOutbox {
+    pub(crate) load: &'static str,
+    pub(crate) insert: &'static str,
+}
+
+const SYNC_OUTBOX: OrganizationOutbox = OrganizationOutbox {
+    load: "SELECT epoch,intent,ciphertext,packet FROM native_organization_sync_outbox
+           WHERE room=?1 AND operation=?2",
+    insert:
+        "INSERT INTO native_organization_sync_outbox(room,epoch,operation,intent,ciphertext,packet)
+             VALUES(?1,?2,?3,?4,?5,?6)",
+};
+
 impl OrganizationPacket {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
@@ -69,7 +82,7 @@ impl OrganizationPacket {
     }
 }
 
-fn sync_error(error: SyncError) -> SdkError {
+pub(crate) fn sync_error(error: SyncError) -> SdkError {
     match error {
         SyncError::Authority => SdkError::Policy,
         SyncError::Format => SdkError::InvalidRequest,
@@ -229,10 +242,17 @@ impl GroupStore<'_> {
         intent: Digest,
         change: impl FnOnce(&Connection, &OrganizationSync) -> Result<Change>,
     ) -> Result<OrganizationPacket> {
-        self.stage_organization_frame(room, local, operation, intent, |db, group, sync| {
-            let change = change(db, sync)?;
-            sync.seal(group, local, change).map_err(sync_error)
-        })
+        self.stage_organization_frame(
+            room,
+            local,
+            operation,
+            intent,
+            SYNC_OUTBOX,
+            |db, group, sync| {
+                let change = change(db, sync)?;
+                sync.seal(group, local, change).map_err(sync_error)
+            },
+        )
     }
 
     /// Explicit SDK transfer. The app does not schedule a snapshot or adopt a
@@ -249,18 +269,26 @@ impl GroupStore<'_> {
             target,
             request,
         ))?);
-        self.stage_organization_frame(room, local, request, intent, |_, group, sync| {
-            sync.seal_replica_snapshot(group, local, target, request)
-                .map_err(sync_error)
-        })
+        self.stage_organization_frame(
+            room,
+            local,
+            request,
+            intent,
+            SYNC_OUTBOX,
+            |_, group, sync| {
+                sync.seal_replica_snapshot(group, local, target, request)
+                    .map_err(sync_error)
+            },
+        )
     }
 
-    fn stage_organization_frame(
+    pub(crate) fn stage_organization_frame(
         &mut self,
         room: ConversationId,
         local: TrustedLeaf<'_>,
         operation: Digest,
         intent: Digest,
+        outbox: OrganizationOutbox,
         seal: impl FnOnce(
             &Connection,
             &mut NativeGroup,
@@ -277,20 +305,16 @@ impl GroupStore<'_> {
         let mut sync = load_sync(&tx, &group)?;
         sync.validate_context(&group, local).map_err(sync_error)?;
         let epoch = group.epoch();
+        let OrganizationOutbox { load, insert } = outbox;
         let existing = tx
-            .query_row(
-                "SELECT epoch,intent,ciphertext,packet FROM native_organization_sync_outbox
-             WHERE room=?1 AND operation=?2",
-                params![&room.0[..], &operation[..]],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, Vec<u8>>(1)?,
-                        row.get::<_, Vec<u8>>(2)?,
-                        row.get::<_, Vec<u8>>(3)?,
-                    ))
-                },
-            )
+            .query_row(load, params![&room.0[..], &operation[..]], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                ))
+            })
             .optional()?;
         if let Some((old_epoch, old_intent, cipher, packet)) = existing {
             if old_intent != intent {
@@ -306,9 +330,15 @@ impl GroupStore<'_> {
         let bytes = encode(&envelope)?;
         save_pair(&tx, &group, &sync)?;
         tx.execute(
-            "INSERT INTO native_organization_sync_outbox(room,epoch,operation,intent,ciphertext,packet)
-             VALUES(?1,?2,?3,?4,?5,?6)",
-            params![&room.0[..], epoch_value(epoch)?, &operation[..], &intent[..], &ciphertext[..], &bytes],
+            insert,
+            params![
+                &room.0[..],
+                epoch_value(epoch)?,
+                &operation[..],
+                &intent[..],
+                &ciphertext[..],
+                &bytes
+            ],
         )?;
         tx.commit()?;
         Ok(OrganizationPacket {

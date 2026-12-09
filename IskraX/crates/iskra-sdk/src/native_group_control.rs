@@ -238,6 +238,9 @@ pub fn stage_selected_group_control<C: Clock>(
                     .map(WelcomeEnvelope::encode_delivery)
                     .transpose()
                     .map_err(map_mls)?;
+                if let Some((welcome, bytes)) = welcome.as_ref().zip(encoded_welcome.as_deref()) {
+                    record_settings_welcome(db, packet.id(), actor.checkpoint, welcome, bytes)?;
+                }
                 for (member, route) in verified {
                     let (purpose, bytes) = if welcome.as_ref().is_some_and(|x| x.target == member) {
                         (

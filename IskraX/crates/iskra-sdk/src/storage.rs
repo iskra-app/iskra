@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::{Envelope, RelayFailure, Transport};
 
-const VERSION: u32 = 16;
+const VERSION: u32 = 17;
 const MAX_TEXT: usize = 16_384;
 const MAX_ATTEMPTS: u32 = 5;
 
@@ -113,7 +113,7 @@ impl<C: Clock> Store<C> {
         let version =
             migration.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
         match version {
-            VERSION | 12..=15 => {}
+            VERSION | 12..=16 => {}
             0..=11 => {
                 if version == 0 {
                     migration.execute_batch(include_str!("schema.sql"))?;
@@ -169,8 +169,13 @@ impl<C: Clock> Store<C> {
         if version < 15 {
             native_groups::migrate_retry(&migration)?;
         }
-        if version < VERSION {
+        if version < 16 {
             native_groups::migrate_search(&migration)?;
+        }
+        if version < 17 {
+            crate::group_workspace::migrate_settings_bootstrap(&migration)?;
+        }
+        if version < VERSION {
             migration.pragma_update(None, "user_version", VERSION)?;
         }
         migration.commit()?;
@@ -556,6 +561,7 @@ pub(crate) fn remove_organization_and_group_tables_for_migration(
     db: &Connection,
 ) -> Result<(), SdkError> {
     crate::group_workspace::network::drop_schema(db)?;
+    crate::group_workspace::drop_settings_bootstrap_for_migration_test(db)?;
     crate::group_workspace::drop_control_for_migration_test(db)?;
     native_groups::organization_sync_store::drop_transport_for_migration_test(db)?;
     native_groups::organization_sync_store::drop_schema(db)?;
@@ -753,6 +759,38 @@ mod tests {
                 .table_exists(None, "native_group_attachments")
                 .unwrap()
         );
+        assert_eq!(upgraded.messages(ROOM).unwrap()[0].text, MARKER);
+        assert_eq!(
+            upgraded.messages(ROOM).unwrap()[0].delivery,
+            Delivery::Queued
+        );
+    }
+
+    #[test]
+    fn migrating_v16_adds_settings_invitation_state_without_assigning_any_room() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("v16.sqlite3");
+        let (mut original, _, policy) = fixture(&path);
+        original.stage(ROOM, "queued", MARKER, &policy).unwrap();
+        crate::group_workspace::drop_settings_bootstrap_for_migration_test(&original.db).unwrap();
+        original.db.pragma_update(None, "user_version", 16).unwrap();
+        drop(original);
+
+        let upgraded = Store::open(&path, KEY, TestClock::default()).unwrap();
+        for table in [
+            "native_settings_bootstrap_offer",
+            "native_settings_bootstrap_challenge",
+            "native_settings_bootstrap_snapshot",
+        ] {
+            assert!(upgraded.db.table_exists(None, table).unwrap());
+        }
+        let assigned: i64 = upgraded
+            .db
+            .query_row("SELECT count(*) FROM native_organization_sync", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(assigned, 0);
         assert_eq!(upgraded.messages(ROOM).unwrap()[0].text, MARKER);
         assert_eq!(
             upgraded.messages(ROOM).unwrap()[0].delivery,
