@@ -39,6 +39,8 @@ targets:
       - path: ../../Core/Sources/IskraCore/IskraX
       - path: ../../Core/Sources/IskraCore/Media/OnDeviceSpeech.swift
       - path: ../../Core/Sources/IskraCore/Media/PhotoMetadata.swift
+      - path: ../../Core/Sources/IskraCore/Media/VideoNote.swift
+      - path: ../../Core/Sources/IskraCore/Media/SquareVideoExporter.swift
       - path: ../../Core/Sources/IskraCore/Support/Timeout.swift
       - path: ../../Core/Sources/IskraCore/Support/Log.swift
       - path: ../../Core/Sources/IskraCore/Security/Keychain.swift
@@ -49,6 +51,7 @@ targets:
       - path: ../../Sources/IskraFeatures/Settings/LockShield.swift
       - path: ../../Sources/IskraFeatures/Media/PhotoEditor.swift
       - path: ../../Sources/IskraFeatures/Media/VoiceRecorder.swift
+      - path: ../../Sources/IskraFeatures/VideoNote/VideoNoteWriter.swift
       - path: ../../Sources/IskraFeatures/Support/AudioSession.swift
       - path: ../../Sources/IskraFeatures/Support/PageSheet.swift
       - path: ../../Sources/IskraFeatures/Support/InterfaceWash.swift

@@ -1,5 +1,8 @@
+#if !ISKRA_X_STANDALONE || DEBUG
 import Foundation
+#if !ISKRA_X_STANDALONE
 import MatrixRustSDK
+#endif
 
 /// Round video messages — the thing Telegram calls a "circle".
 ///
@@ -59,6 +62,7 @@ public enum VideoNote {
         Int(Double(width * height) * bitsPerPixel * Double(frameRate))
     }
 
+    #if !ISKRA_X_STANDALONE
     static func isVideoNote(_ content: VideoMessageContent) -> Bool {
         guard let info = content.info,
               let width = info.width,
@@ -68,4 +72,6 @@ public enum VideoNote {
 
         return width == height && width > 0 && duration <= maximumDuration
     }
+    #endif
 }
+#endif

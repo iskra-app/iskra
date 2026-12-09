@@ -1,3 +1,4 @@
+#if !ISKRA_X_STANDALONE || DEBUG
 import Foundation
 import AVFoundation
 
@@ -166,3 +167,4 @@ public enum SquareVideoExporter {
         return AVVideoCompositionCoreAnimationTool(postProcessingAsVideoLayer: video, in: parent)
     }
 }
+#endif

@@ -1,5 +1,8 @@
+#if !ISKRA_X_STANDALONE || DEBUG
 import AVFoundation
+#if !ISKRA_X_STANDALONE
 import IskraCore
+#endif
 
 /// One take, written frame by frame.
 ///
@@ -223,3 +226,4 @@ final class VideoNoteWriter: @unchecked Sendable {
         try? FileManager.default.removeItem(at: url)
     }
 }
+#endif

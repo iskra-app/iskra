@@ -35,6 +35,9 @@ struct IskraXApp: App {
         if CommandLine.arguments.contains("--probe-iskra-x-view-once-image") {
             IskraXViewOnceProbe.runAndExit()
         }
+        if CommandLine.arguments.contains("--probe-iskra-x-video-note-writer") {
+            IskraXVideoNoteWriterProbe.runAndExit()
+        }
         if IskraXSpeechProbe.wasRequested {
             IskraXSpeechProbe.runAndExit()
         }
