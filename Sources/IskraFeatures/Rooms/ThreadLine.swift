@@ -1,5 +1,7 @@
 import SwiftUI
+#if !ISKRA_X_STANDALONE
 import IskraCore
+#endif
 import IskraDesign
 
 /// The line under a message that has been answered in a thread: how many answers, and who said

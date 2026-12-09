@@ -1,5 +1,7 @@
 import SwiftUI
+#if !ISKRA_X_STANDALONE
 import IskraCore
+#endif
 import IskraDesign
 
 /// The window that writes a poll: a question, two answers to start with and more as they are
@@ -9,11 +11,12 @@ import IskraDesign
 /// Telegram's does — so there is no "Add" button to find for the common case, and the button that
 /// remains is for the reader who wants to add one before typing.
 struct PollComposer: View {
-    let onSend: (PollDraft) async -> Void
+    let onSend: (PollDraft) async throws -> Void
     let onBack: () -> Void
 
     @State private var draft = PollDraft()
     @State private var isSending = false
+    @State private var failed = false
     @FocusState private var focus: Field?
 
     private enum Field: Hashable {
@@ -99,6 +102,9 @@ struct PollComposer: View {
                 Task { await send() }
             }
         }
+        .alert(String(app: Strings.Problem.title), isPresented: $failed) {
+            Button(String(app: Strings.Problem.ok), role: .cancel) {}
+        }
     }
 
     /// A binding to one answer that grows the list: typing into the last one brings a fresh empty
@@ -124,7 +130,10 @@ struct PollComposer: View {
     private func send() async {
         guard draft.canSend, !isSending else { return }
         isSending = true
-        await onSend(draft)
+        defer { isSending = false }
+        do { try await onSend(draft) }
+        catch is CancellationError {}
+        catch { failed = true }
     }
 }
 

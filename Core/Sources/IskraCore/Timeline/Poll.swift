@@ -1,16 +1,7 @@
 import Foundation
-import MatrixRustSDK
 
-/// A poll, as the room has counted it so far.
-///
-/// The SDK does the counting — it gathers every `m.poll.response` under its `m.poll.start`, keeps
-/// only each person's latest answer, ignores what came in after the end — and hands back who chose
-/// what. This is that tally turned round into what a bubble draws: per answer, how many and whether
-/// one of them is you.
-///
-/// Votes are counted by *person*, not by answer. In a poll where you may pick two, three people
-/// can cast five votes, and "60%" has to mean "three of five people", not "three of five ticks" —
-/// otherwise the bars of a multiple-choice poll add up to more than the whole.
+/// A poll tally as displayed in the room. One person can choose multiple answers,
+/// so percentages use the number of people who voted as the denominator.
 public struct Poll: Sendable, Equatable {
     public struct Answer: Sendable, Equatable, Identifiable {
         public let id: String
@@ -20,6 +11,14 @@ public struct Poll: Sendable, Equatable {
         public let isChosen: Bool
         /// The most votes of any answer, once the poll is over. Several can share it.
         public let isWinner: Bool
+
+        public init(id: String, text: String, votes: Int, isChosen: Bool, isWinner: Bool) {
+            self.id = id
+            self.text = text
+            self.votes = votes
+            self.isChosen = isChosen
+            self.isWinner = isWinner
+        }
     }
 
     public let question: String
@@ -50,34 +49,6 @@ public struct Poll: Sendable, Equatable {
         self.isDisclosed = isDisclosed
         self.isEnded = isEnded
         self.voters = voters
-    }
-
-    /// Builds one out of the SDK's tally. `votes` is answer ID → the people who chose it.
-    init(question: String,
-         kind: PollKind,
-         maxSelections: UInt64,
-         answers: [PollAnswer],
-         votes: [String: [String]],
-         isEnded: Bool,
-         ownUserID: String) {
-        let known = Set(answers.map(\.id))
-        let counted = votes.filter { known.contains($0.key) }
-        let voters = Set(counted.values.flatMap { $0 }).count
-        let most = isEnded ? (counted.values.map(\.count).max() ?? 0) : 0
-
-        self.init(question: question,
-                  answers: answers.map { answer in
-                      let people = counted[answer.id] ?? []
-                      return Answer(id: answer.id,
-                                    text: answer.text,
-                                    votes: people.count,
-                                    isChosen: people.contains(ownUserID),
-                                    isWinner: most > 0 && people.count == most)
-                  },
-                  maxSelections: Int(clamping: maxSelections),
-                  isDisclosed: kind == .disclosed,
-                  isEnded: isEnded,
-                  voters: voters)
     }
 
     public var isMultipleChoice: Bool { maxSelections > 1 }

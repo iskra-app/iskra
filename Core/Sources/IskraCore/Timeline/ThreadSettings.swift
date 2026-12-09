@@ -45,6 +45,7 @@ public enum ThreadSettings {
         defaults.object(forKey: hidesRepliesKey) as? Bool ?? hidesRepliesByDefault
     }
 
+    #if !ISKRA_X_STANDALONE
     /// Whether a room of this kind and size has threads.
     public static func usesThreads(kind: RoomKind, memberCount: Int,
                                    _ defaults: UserDefaults = .standard) -> Bool {
@@ -52,7 +53,12 @@ public enum ThreadSettings {
     }
 
     public static func usesThreads(kind: RoomKind, memberCount: Int, shown: Shown) -> Bool {
-        guard kind != .direct else { return false }
+        usesThreads(isDirect: kind == .direct, memberCount: memberCount, shown: shown)
+    }
+    #endif
+
+    public static func usesThreads(isDirect: Bool, memberCount: Int, shown: Shown) -> Bool {
+        guard !isDirect else { return false }
         return switch shown {
         case .always: true
         case .inLargeRooms: memberCount > largeRoom

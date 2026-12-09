@@ -1,5 +1,7 @@
 import SwiftUI
+#if !ISKRA_X_STANDALONE
 import IskraCore
+#endif
 import IskraDesign
 
 /// A poll in the conversation: the question, the answers, and — once there is something to show —
@@ -14,6 +16,7 @@ import IskraDesign
 struct PollBubble: View {
     let poll: Poll
     let style: BubbleStyle
+    var canVote = true
     let onVote: ([String]) -> Void
 
     @Environment(\.accent) private var accent
@@ -80,7 +83,7 @@ struct PollBubble: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .disabled(poll.isEnded)
+        .disabled(poll.isEnded || !canVote)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: answer.text))
         .accessibilityValue(spokenValue(answer))
