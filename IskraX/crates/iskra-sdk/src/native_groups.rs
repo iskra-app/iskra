@@ -175,6 +175,19 @@ fn save_active(db: &Connection, active: &NativeGroup) -> Result<()> {
     Ok(())
 }
 
+fn allows_settings_admission(
+    db: &Connection,
+    anchor: GroupAnchor,
+    action: GroupAction<'_>,
+) -> Result<bool> {
+    if let GroupAction::Add { leaf, .. } = action
+        && leaf.identity().account != anchor.owner
+    {
+        return Ok(!organization_sync_store::is_settings_room(db, anchor.room)?);
+    }
+    Ok(true)
+}
+
 pub(crate) fn install_group(db: &Connection, group: &NativeGroup) -> Result<GroupAnchor> {
     let anchor = group.anchor();
     let state = group.snapshot().map_err(map_mls)?;
@@ -261,6 +274,9 @@ impl<'db> GroupStore<'db> {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let active = row(&tx, room)?.active()?;
+        if !allows_settings_admission(&tx, active.anchor(), action)? {
+            return Err(SdkError::Policy);
+        }
         let epoch = epoch_value(active.epoch())?;
         if tx
             .query_row(
@@ -322,6 +338,9 @@ impl<'db> GroupStore<'db> {
             return Ok(ControlOutcome::Duplicate);
         }
         let active = row(&tx, room)?.active()?;
+        if !allows_settings_admission(&tx, active.anchor(), action)? {
+            return Err(SdkError::Policy);
+        }
         let epoch = active.epoch();
         let Some((packet, candidate)) = tx.query_row(
             "SELECT packet,candidate FROM native_group_outbox WHERE room=?1 AND epoch=?2 AND id=?3",
@@ -391,6 +410,9 @@ impl<'db> GroupStore<'db> {
             return Ok(ControlOutcome::Future);
         }
         let active = saved.active()?;
+        if !allows_settings_admission(&tx, saved.anchor, action)? {
+            return Err(SdkError::Policy);
+        }
         let outcome = active.apply(actor, action, control).map_err(map_mls)?;
         let competing = tx
             .query_row(
@@ -468,6 +490,9 @@ impl<'db> GroupStore<'db> {
             if routed.envelope.anchor != saved.anchor || routed.envelope.epoch != saved.epoch {
                 continue;
             }
+            if !allows_settings_admission(&tx, saved.anchor, routed.action)? {
+                continue;
+            }
             let Ok(control) = routed.envelope.routed_control(routed.actor, routed.action) else {
                 continue;
             };
@@ -513,6 +538,13 @@ impl<'db> GroupStore<'db> {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let removed = row(&tx, room)?.removed.ok_or(SdkError::Policy)?;
         let active = NativeGroup::rejoin(removed, prepared, local, invitation).map_err(map_mls)?;
+        if active
+            .members()
+            .any(|member| member.account != active.anchor().owner)
+            && organization_sync_store::is_settings_room(&tx, room)?
+        {
+            return Err(SdkError::Policy);
+        }
         save_active(&tx, &active)?;
         after_join(&tx)?;
         tx.commit()?;

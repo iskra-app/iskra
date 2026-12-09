@@ -20,7 +20,10 @@ use iskra_x_core::{
 use iskra_x_sdk::{
     PinnedTls, RelayFailure, SdkError, Store, SystemClock,
     native_delivery::{PROVISIONAL_GROUP_APPLICATION_KIND, seal_group_application},
-    native_groups::organization_sync_transport::{OrganizationPoll, OrganizationTransportError},
+    native_groups::{
+        ControlOutcome, GroupStatus,
+        organization_sync_transport::{OrganizationPoll, OrganizationTransportError},
+    },
 };
 use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Tag, Timestamp};
 use rusqlite::Connection;
@@ -331,6 +334,182 @@ fn v10_store_reopens_v9_groups_and_commits_org_snapshots_and_mls_together() {
             .draft,
         Some("Наблюдаемый черновик")
     );
+}
+
+#[test]
+fn designated_settings_rooms_reject_foreign_adds_and_rejoins_without_blocking_ordinary_groups() {
+    let dir = tempdir().unwrap();
+    let root = HybridSecret::generate().unwrap();
+    let desktop = HybridSecret::generate().unwrap();
+    let phone = HybridSecret::generate().unwrap();
+    let mut ledger = Ledger::new(
+        &root,
+        [93; 32],
+        device("Desktop", &desktop, DeviceRole::Manager),
+    )
+    .unwrap();
+    let add = ledger
+        .propose(
+            AccountChange::Add(device("Phone", &phone, DeviceRole::Member)),
+            Authority::Root,
+            &root,
+            None,
+        )
+        .unwrap();
+    ledger.observe(add).unwrap();
+    let head = ledger.state().unwrap().checkpoint;
+    let (a_package, _, a_leaf) = prepared(&desktop, &ledger);
+    let (b_package, b_wire, b_leaf) = prepared(&phone, &ledger);
+    let a = TrustedLeaf {
+        leaf: &a_leaf,
+        checkpoint: head,
+        ledger: &ledger,
+    };
+    let b = TrustedLeaf {
+        leaf: &b_leaf,
+        checkpoint: head,
+        ledger: &ledger,
+    };
+
+    let outsider_root = HybridSecret::generate().unwrap();
+    let outsider_key = HybridSecret::generate().unwrap();
+    let outsider_ledger = Ledger::new(
+        &outsider_root,
+        [94; 32],
+        device("Other account", &outsider_key, DeviceRole::Manager),
+    )
+    .unwrap();
+    let (_, outsider_wire, outsider_leaf) = prepared(&outsider_key, &outsider_ledger);
+    let outsider = TrustedLeaf {
+        leaf: &outsider_leaf,
+        checkpoint: outsider_ledger.state().unwrap().checkpoint,
+        ledger: &outsider_ledger,
+    };
+    let foreign_add = GroupAction::Add {
+        leaf: outsider,
+        package: &outsider_wire,
+    };
+
+    let mut a_store = Store::open(&dir.path().join("desktop"), &KEY, SystemClock).unwrap();
+    let mut b_store = Store::open(&dir.path().join("phone"), &KEY, SystemClock).unwrap();
+    let mut a_db = a_store.native_groups();
+    let mut b_db = b_store.native_groups();
+    let group = NativeGroup::create(a_package, a).unwrap();
+    let room = a_db.install(&group).unwrap().room;
+    a_db.enable_organization_sync(room, a).unwrap();
+    assert!(matches!(
+        a_db.stage(room, a, &desktop, foreign_add),
+        Err(SdkError::Policy)
+    ));
+    let same_root_add = GroupAction::Add {
+        leaf: b,
+        package: &b_wire,
+    };
+    let packet = a_db.stage(room, a, &desktop, same_root_add).unwrap();
+    assert_eq!(
+        a_db.confirm_local(room, packet.id(), a, same_root_add),
+        Ok(ControlOutcome::Applied { epoch: 1 })
+    );
+    let (a_joined, packet) = group.prepare(a, &desktop, same_root_add).unwrap();
+    let welcome = packet.welcome_envelope().unwrap();
+    let b_group = NativeGroup::join(
+        b_package,
+        b,
+        Invitation {
+            welcome: &welcome,
+            roster: &[a, b],
+        },
+    )
+    .unwrap();
+    b_db.install(&b_group).unwrap();
+    b_db.enable_organization_sync(room, b).unwrap();
+
+    // A pre-upgrade peer with the same MLS state still treats the room as an ordinary chat.
+    let mut old_store = Store::open(&dir.path().join("old-client"), &KEY, SystemClock).unwrap();
+    let mut old_db = old_store.native_groups();
+    old_db.install(&group).unwrap();
+    let staged = old_db.stage(room, a, &desktop, foreign_add).unwrap();
+    assert_eq!(
+        old_db.enable_organization_sync(room, a),
+        Err(SdkError::Policy)
+    );
+    assert_eq!(
+        old_db.confirm_local(room, staged.id(), a, foreign_add),
+        Ok(ControlOutcome::Applied { epoch: 1 })
+    );
+    assert!(old_db.members(room).unwrap().contains(&outsider.identity()));
+
+    let (_, foreign_packet) = a_joined.prepare(a, &desktop, foreign_add).unwrap();
+    assert_eq!(
+        b_db.ingest_envelope(a, foreign_add, &foreign_packet.commit_envelope()),
+        Err(SdkError::Policy)
+    );
+    assert_eq!(b_db.status(room), Ok((GroupStatus::Active, 1)));
+
+    let remove = GroupAction::Remove {
+        member: b.identity(),
+    };
+    let (a_after_removal, packet) = a_joined.prepare(a, &desktop, remove).unwrap();
+    assert_eq!(
+        b_db.ingest_envelope(a, remove, &packet.commit_envelope()),
+        Ok(ControlOutcome::Removed { epoch: 2 })
+    );
+
+    let (legacy_group, _) = a_after_removal.prepare(a, &desktop, foreign_add).unwrap();
+    let (b_package, b_wire, b_leaf) = prepared(&phone, &ledger);
+    let b = TrustedLeaf { leaf: &b_leaf, ..b };
+    let (_, mixed) = legacy_group
+        .prepare(
+            a,
+            &desktop,
+            GroupAction::Add {
+                leaf: b,
+                package: &b_wire,
+            },
+        )
+        .unwrap();
+    let welcome = mixed.welcome_envelope().unwrap();
+    assert_eq!(
+        b_db.rejoin(
+            room,
+            b_package,
+            b,
+            Invitation {
+                welcome: &welcome,
+                roster: &[a, b, outsider]
+            }
+        ),
+        Err(SdkError::Policy)
+    );
+    assert_eq!(b_db.status(room), Ok((GroupStatus::Removed, 2)));
+
+    let (b_package, b_wire, b_leaf) = prepared(&phone, &ledger);
+    let b = TrustedLeaf { leaf: &b_leaf, ..b };
+    let (_, restored) = a_after_removal
+        .prepare(
+            a,
+            &desktop,
+            GroupAction::Add {
+                leaf: b,
+                package: &b_wire,
+            },
+        )
+        .unwrap();
+    let welcome = restored.welcome_envelope().unwrap();
+    assert_eq!(
+        b_db.rejoin(
+            room,
+            b_package,
+            b,
+            Invitation {
+                welcome: &welcome,
+                roster: &[a, b]
+            }
+        ),
+        Ok(3)
+    );
+    assert_eq!(b_db.status(room), Ok((GroupStatus::Active, 3)));
+    assert_eq!(b_db.members(room).unwrap().len(), 2);
 }
 
 fn relay_socket(

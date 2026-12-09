@@ -3,7 +3,7 @@
 //! history store can materialize them.
 
 use iskra_x_core::{
-    native_mls::group::ApplicationEnvelope,
+    native_mls::group::{ApplicationEnvelope, TransitionIntent},
     organization_sync::{Change, Merged, OrganizationSync, SyncError},
 };
 
@@ -37,13 +37,16 @@ pub fn drop_schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn require_chat_room(db: &Connection, room: ConversationId) -> Result<()> {
-    let dedicated: bool = db.query_row(
+pub(super) fn is_settings_room(db: &Connection, room: ConversationId) -> Result<bool> {
+    Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM native_organization_sync WHERE room=?1)",
         [&room.0[..]],
         |row| row.get(0),
-    )?;
-    if dedicated {
+    )?)
+}
+
+pub(super) fn require_chat_room(db: &Connection, room: ConversationId) -> Result<()> {
+    if is_settings_room(db, room)? {
         Err(SdkError::Policy)
     } else {
         Ok(())
@@ -163,6 +166,23 @@ impl GroupStore<'_> {
             |row| row.get(0),
         )?;
         if has_chat {
+            return Err(SdkError::Policy);
+        }
+        // A previously staged chat invitation cannot become publishable as a
+        // settings-room transition. Leave the room unchanged for its retry.
+        let pending: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT packet FROM native_group_outbox WHERE room=?1 AND epoch=?2 AND candidate IS NOT NULL",
+                params![&room.0[..], epoch_value(group.epoch())?],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(packet) = pending
+            && let TransitionIntent::Add { member, .. } = decode::<OutboundTransition>(packet)?
+                .commit_envelope()
+                .intent
+            && member.account != group.anchor().owner
+        {
             return Err(SdkError::Policy);
         }
         let sync = OrganizationSync::new(&group, local).map_err(sync_error)?;
