@@ -556,6 +556,7 @@ struct IskraXTextComposer: View {
         .padding(.horizontal, Theme.Spacing.normal)
         .padding(.bottom, Theme.Spacing.close)
         .onChange(of: draftFocused) { _, focused in onFocusChange?(focused) }
+        .onDisappear { draftFocused = false }
     }
 
     private var attachmentMorph: Animation { .spring(duration: Theme.Timing.attachPanel, bounce: 0.3) }

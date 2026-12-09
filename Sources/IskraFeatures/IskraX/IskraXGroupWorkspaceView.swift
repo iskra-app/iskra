@@ -1510,7 +1510,7 @@ struct IskraXGroupConversation: View {
                                     if let replies = repliesByRoot[line.id], let latest = replies.last {
                                         ThreadLine(thread: ThreadSummaryPreview(replies: replies.count,
                                             latestSender: latest.displayName, latestText: latest.previewText)) {
-                                            openThread = ThreadDestination(id: line.id)
+                                            showThread(line.id)
                                         }
                                     }
                                 }
@@ -1537,6 +1537,7 @@ struct IskraXGroupConversation: View {
                 .padding(.horizontal, Theme.Spacing.roomy)
                 .padding(.vertical, Theme.Spacing.close)
             }
+            .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
             .onChange(of: lines.map(\.id), initial: true) { _, _ in
                 guard !focusedFavorite, let focus, let line = byID[focus], line.hasContent else { return }
@@ -1686,6 +1687,9 @@ struct IskraXGroupConversation: View {
             if phase == .active, (presentation?.queuedCount ?? 0) > 0 { scheduleDelivery() }
         }
         .onDisappear {
+            #if ISKRA_X_STANDALONE && os(iOS)
+            if threadRoot != nil { dismissThreadKeyboard() }
+            #endif
             drafts.focus(false, in: room.id)
             Task { await drafts.flush(room.id) }
         }
@@ -1833,7 +1837,7 @@ struct IskraXGroupConversation: View {
             onOpenReply: { id in
                 if threadRoot == nil, !timelineLines.contains(where: { $0.id == id }),
                    let root = lines.first(where: { $0.id == id })?.threadRoot {
-                    openThread = ThreadDestination(id: root, focus: id)
+                    showThread(root, focus: id)
                 } else {
                     withAnimation(.smooth) { scroll.scrollTo(id, anchor: .center) }
                 }
@@ -1848,7 +1852,7 @@ struct IskraXGroupConversation: View {
                 forwarding = ForwardSelection(lines: [line])
             } : nil,
             onThread: threadsEnabled && threadRoot == nil && !line.deleted ? {
-                openThread = ThreadDestination(id: line.threadRoot ?? line.id)
+                showThread(line.threadRoot ?? line.id)
             } : nil,
             onSelect: supportsRichMessages && !line.deleted ? { selectedMessages = [line.id] } : nil,
             onVote: !pollChangePending && presentation?.canCompose == true && line.poll?.ended == false ? { choices in
@@ -1926,6 +1930,19 @@ struct IskraXGroupConversation: View {
         if !selection.insert(id).inserted { selection.remove(id) }
         selectedMessages = selection.isEmpty ? nil : selection
     }
+
+    private func showThread(_ id: String, focus: String? = nil) {
+        #if os(iOS)
+        dismissThreadKeyboard()
+        #endif
+        openThread = ThreadDestination(id: id, focus: focus)
+    }
+
+    #if os(iOS)
+    private func dismissThreadKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+    #endif
 
     private var selectionBar: some View {
         let lines = timelineLines.filter { selectedMessages?.contains($0.id) == true && !$0.deleted }
