@@ -50,6 +50,7 @@ struct IskraXClassicChatView: View {
             if opened { roomList } else { configuration }
         }
         .navigationTitle(IskraXClassicStrings.text("Compatible Marmot chats"))
+        .toolbarTitleDisplayMode(.inline)
         .navigationDestination(item: $selected) { room in
             IskraXClassicConversation(account: account, room: room)
         }
@@ -142,7 +143,7 @@ struct IskraXClassicChatView: View {
             }
             if offline { Label(String(app: Strings.Connection.offline), systemImage: "wifi.slash") }
         }
-        .listStyle(.plain)
+        .roomListStyle(nativeSidebar: false)
     }
 
     private func confirm(_ selection: Pending) async throws {
@@ -238,12 +239,20 @@ private struct IskraXClassicConversation: View {
             #endif
         }
         .navigationTitle(room.title)
+        .chatWallpaper()
+        .toolbarTitleDisplayMode(.inline)
         .toolbar {
+            #if ISKRA_X_STANDALONE
+            IskraXRoomIdentityToolbar(name: room.title, subtitle: IskraXClassicStrings.text("Compatible Marmot")) {
+                showingMode = true
+            }
+            #else
             ToolbarItem(placement: .principal) {
                 RoomTitle(name: room.title, privacy: .protected, subtitle: IskraXClassicStrings.text("Compatible Marmot")) {
                     showingMode = true
                 }
             }
+            #endif
             ToolbarItem(placement: .primaryAction) {
                 Button { Task { await run { try await refresh(sync: true) } } } label: {
                     Image(systemName: offline ? "wifi.slash" : "arrow.clockwise")

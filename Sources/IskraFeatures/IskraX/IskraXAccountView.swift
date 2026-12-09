@@ -12,7 +12,10 @@ import UIKit
 /// This account runtime uses the existing sign-in and recovery form styles.
 struct IskraXAccountView: View {
     private enum Page: Hashable {
-        case register, existingAccount, recover, verify, devices, pairing, pairingApproval, witness, trust, emergency, classic, groups
+        case register, existingAccount, recover, verify, devices, pairing, pairingApproval, witness, trust, emergency, classic, groups, connection
+        #if ISKRA_X_STANDALONE
+        case appearance, language, reactions, chats, folders, notifications, security, media, storage, about
+        #endif
     }
 
     private enum Input {
@@ -22,6 +25,8 @@ struct IskraXAccountView: View {
     private enum Purpose {
         case publish, restore
     }
+
+    private enum RegistrationField { case name, device, password, nostrKey }
 
     private struct Account: Decodable, Identifiable {
         let id: String
@@ -71,6 +76,7 @@ struct IskraXAccountView: View {
     @State private var importsNsec = false
     @State private var nsec = ""
     @State private var password = ""
+    @FocusState private var registrationFocus: RegistrationField?
     @State private var recoveryKey = ""
     @State private var displayedKey = ""
     @State private var generatedKit: Data?
@@ -109,6 +115,9 @@ struct IskraXAccountView: View {
     @State private var exporting = false
     @State private var saveItem: SaveItem?
     @State private var emergencyLocked = false
+    @State private var showingSettings = false
+    @State private var groupSettings: IskraXGroupWorkspaceView.SettingsContext?
+    @State private var showingProfileCode = false
     @State private var confirmingEmergency = false
     @State private var hasEmergencyPIN = false
     @State private var settingEmergencyPIN = false
@@ -122,28 +131,68 @@ struct IskraXAccountView: View {
     private var ready: Bool { client != nil && !busy }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            form("Iskra X") {
-                if emergencyLocked {
-                    emergencyReset
-                } else {
-                    accountList
+        ZStack {
+            #if ISKRA_X_STANDALONE
+            if let client, let selected, groupsAvailable, selected.active, !emergencyLocked,
+               !selected.conflicted, !selected.quarantined, !selected.needsKeyRefresh,
+               path.isEmpty || showingSettings {
+                let workspace = IskraXGroupWorkspaceView(account: client, profileName: selected.name) { context in
+                    groupSettings = context
+                    showingSettings = true
                 }
+                .id(selected.id)
+                #if os(iOS)
+                if UIDevice.current.userInterfaceIdiom == .phone {
+                    workspace.fullScreenCover(isPresented: $showingSettings, onDismiss: resetSettingsNavigation) {
+                        accountNavigation(settings: true).interfaceWash()
+                    }
+                } else {
+                    workspace.pageSheet(isPresented: $showingSettings, onDismiss: resetSettingsNavigation) {
+                        accountNavigation(settings: true)
+                    }
+                }
+                #else
+                workspace.pageSheet(isPresented: $showingSettings, onDismiss: resetSettingsNavigation) {
+                    accountNavigation(settings: true)
+                }
+                #endif
+            } else {
+                accountNavigation(settings: false)
             }
-                .navigationDestination(for: Page.self) { destination($0) }
+            #else
+            accountNavigation(settings: false)
+            #endif
         }
         .task { await open() }
         #if !ISKRA_X_STANDALONE
-        .onDisappear {
-            IskraXEmergencyPresentation.shared.pinAction = nil
-        }
+        .onDisappear { IskraXEmergencyPresentation.shared.pinAction = nil }
         #endif
         .onChange(of: path) { _, pages in
-            if pages.isEmpty || pages == [.existingAccount] {
-                clearInputs()
-                if openedArchive {
-                    openedArchive = false
-                    Task { _ = try? await command("close_recovery") }
+            if pages.isEmpty || pages == [.existingAccount] { clearAccountNavigation() }
+        }
+    }
+
+    private func accountNavigation(settings: Bool) -> some View {
+        NavigationStack(path: $path) {
+            Group {
+                if emergencyLocked {
+                    form("Iskra X") { emergencyReset }
+                } else if settings || !accounts.isEmpty {
+                    accountSettings(sheet: settings)
+                } else {
+                    welcome
+                }
+            }
+            .navigationDestination(for: Page.self) { destination($0) }
+        }
+        .pageSheet(isPresented: $showingProfileCode) {
+            if let selected {
+                ProfileQRCodeSheet(name: selected.name, subtitle: selected.id, payload: selected.id) {
+                    #if ISKRA_X_STANDALONE
+                    IskraXAvatar(name: selected.name, size: Theme.Size.qrCardFace)
+                    #else
+                    Avatar(name: selected.name, url: nil, size: Theme.Size.qrCardFace, seed: selected.id)
+                    #endif
                 }
             }
         }
@@ -205,79 +254,238 @@ struct IskraXAccountView: View {
         }
     }
 
-    private var accountList: some View {
-        VStack(spacing: Theme.Spacing.generous) {
-            SparkGlyph().frame(width: 48, height: 48).accessibilityHidden(true)
-            if busy && client == nil { ProgressView() }
-            if client != nil {
-                ForEach(accounts) { account in
-                    Button {
-                        run {
-                            _ = try await command("select", ["id": account.id])
-                            try await refresh()
+    private var welcome: some View {
+        SignInLayout(focus: Optional<Bool>.none) {
+            SignInDoor(title: Text(verbatim: "Iskra X"), tagline: Text(Strings.SignIn.tagline)) {
+                VStack(spacing: Theme.Spacing.normal) {
+                    if busy && client == nil {
+                        ProgressView().frame(maxWidth: .infinity)
+                    } else if pending {
+                        action("Resume recovery kit setup") { resumeExport() }
+                    } else {
+                        Button { path.append(.existingAccount) } label: {
+                            Text(Strings.SignIn.signIn).frame(maxWidth: .infinity)
                         }
-                    } label: {
+                        .buttonStyle(.glassAction)
+                        Button { path.append(.register) } label: {
+                            Text(Strings.SignIn.createAccount).frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.glassSecondary)
+                    }
+                }
+                .disabled(!ready)
+            }
+        }
+    }
+
+    private func accountSettings(sheet: Bool) -> some View {
+        Form {
+            if let selected {
+                Section {
+                    ProfileHeaderLayout(name: selected.name, subtitle: selected.npub, isSubtitleSelectable: true) {
+                        #if ISKRA_X_STANDALONE
+                        IskraXAvatar(name: selected.name, size: Theme.Size.avatarProfile)
+                        #else
+                        Avatar(name: selected.name, url: nil, size: Theme.Size.avatarProfile, seed: selected.id)
+                        #endif
+                    }
+                    NavigationGlassGroup(spacing: Theme.Spacing.close) {
                         HStack(spacing: Theme.Spacing.close) {
-                            VStack(alignment: .leading) {
-                                Text(account.name).font(.headline)
-                                Text(account.npub).font(.caption.monospaced())
-                                    .lineLimit(1).truncationMode(.middle)
-                                if !account.active {
-                                    accountStatus(account).font(.caption).foregroundStyle(.secondary)
-                                }
+                            ShareLink(item: selected.id) {
+                                ProfileActionTileLabel(title: Strings.Profile.share, systemImage: "square.and.arrow.up")
                             }
-                            Spacer(minLength: 0)
-                            if selectedID == account.id { Image(systemName: "checkmark") }
+                            .buttonStyle(.plain)
+                            ProfileActionTile(title: Strings.QR.title, systemImage: "qrcode", isBusy: false) {
+                                showingProfileCode = true
+                            }
                         }
                     }
-                    .buttonStyle(.glassSecondary)
-                    .disabled(busy || !account.active)
+                    .padding(.bottom, Theme.Spacing.close)
+                }
+                .profileHeaderRow()
+            }
+
+            Section {
+                ForEach(accounts) { account in
+                    if account.id != selectedID { accountRow(account) }
                     if account.needsKeyRefresh && !pending {
-                        secondary("Update device keys", icon: "key.viewfinder") {
+                        Button {
                             run {
                                 let offer = try await command("pair_refresh", ["account": account.id])
                                 path.append(.pairing)
                                 try showOffer(offer)
                             }
-                        }
+                        } label: { Label { label("Update device keys") } icon: { Image(systemName: "key.viewfinder") } }
+                        .disabled(!ready)
                     }
                 }
+                PushRow { path.append(.existingAccount) } label: {
+                    Label(Strings.Accounts.add, systemImage: "person.crop.circle.badge.plus")
+                }
+                .disabled(!ready)
                 if pending {
-                    action("Resume recovery kit setup") { resumeExport() }
-                }
-                if let selected {
-                    link("Devices", .devices, icon: "laptopcomputer.and.iphone")
-                    if selected.active { link("Verify a contact", .trust, icon: "checkmark.shield") }
-                    if classicAvailable, selected.active, !selected.quarantined, !selected.conflicted, !selected.needsKeyRefresh {
-                        NavigationLink(value: Page.classic) {
-                            Label(IskraXClassicStrings.text("Compatible Marmot chats"), systemImage: "bubble.left.and.bubble.right")
-                        }
-                        .buttonStyle(.glassSecondary)
-                        .disabled(!ready)
+                    Button { resumeExport() } label: {
+                        Label { label("Resume recovery kit setup") } icon: { Image(systemName: "key") }
                     }
-                    if groupsAvailable, selected.active, !selected.quarantined, !selected.conflicted, !selected.needsKeyRefresh {
-                        NavigationLink(value: Page.groups) {
-                            Label(IskraXGroupStrings.text("Native chats"), systemImage: "person.2")
-                        }
-                        .buttonStyle(.glassSecondary)
-                        .disabled(!ready)
-                    }
-                    if selected.canManage {
-                        link("Recovery checkpoint", .witness, icon: "lock.shield")
-                    }
-                }
-                Button { path.append(.register) } label: { Text(Strings.SignIn.createAccount) }
-                    .buttonStyle(.glassAction)
-                    .disabled(!ready || pending)
-                link("I already have an account", .existingAccount, icon: "person.crop.circle")
-                if !accounts.isEmpty || pending {
-                    NavigationLink(value: Page.emergency) {
-                        Label { emergencyLabel("Emergency lock") } icon: { Image(systemName: "lock.fill") }
-                    }
-                    .buttonStyle(.glassSecondary)
                     .disabled(!ready)
                 }
             }
+
+            if let selected {
+                #if ISKRA_X_STANDALONE
+                Section {
+                    settingsRow(Strings.Settings.appearance, .appearance, icon: "paintbrush")
+                    PushRow {
+                        #if os(macOS)
+                        path.append(.language)
+                        #else
+                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                        #endif
+                    } label: {
+                        Label(Strings.Settings.language, systemImage: "globe")
+                    }
+                    settingsRow(Strings.Settings.reactions, .reactions, icon: "face.smiling")
+                    settingsRow(Strings.Settings.chats, .chats, icon: "bubble.left.and.bubble.right")
+                    settingsRow(Strings.Folders.title, .folders, icon: "folder")
+                    settingsRow(Strings.Settings.notifications, .notifications, icon: "bell")
+                    settingsRow(Strings.Settings.security, .security, icon: "lock.shield")
+                    settingsRow(Strings.Settings.media, .media, icon: "photo.on.rectangle")
+                    settingsRow(Strings.Settings.storage, .storage, icon: "internaldrive")
+                    settingsRow(Strings.Settings.about, .about, icon: "info.circle")
+                }
+                if accounts.count == 1, selected.active, !pending {
+                    Section {
+                        Button(role: .destructive) { confirmingEmergency = true } label: {
+                            Label(Strings.Account.signOut, systemImage: "rectangle.portrait.and.arrow.right")
+                                .foregroundStyle(.red)
+                        }
+                        .disabled(!ready)
+                    }
+                }
+                #else
+                Section {
+                    settingsLink("Devices", .devices, icon: "laptopcomputer.and.iphone")
+                    if selected.active { settingsLink("Verify a contact", .trust, icon: "checkmark.shield") }
+                    if selected.canManage { settingsLink("Recovery checkpoint", .witness, icon: "key.horizontal") }
+                    NavigationLink(value: Page.emergency) {
+                        Label { emergencyLabel("Emergency lock") } icon: { Image(systemName: "lock.fill") }
+                    }
+                    .disabled(!ready)
+                } header: { Text(Strings.Settings.security) }
+                #endif
+
+                if !sheet, selected.active, !selected.quarantined, !selected.conflicted, !selected.needsKeyRefresh {
+                    Section {
+                        if groupsAvailable {
+                            NavigationLink(value: Page.groups) {
+                                Label(IskraXGroupStrings.text("Native chats"), systemImage: "bubble.left.and.bubble.right")
+                            }
+                        }
+                        if classicAvailable {
+                            NavigationLink(value: Page.classic) {
+                                Label(IskraXClassicStrings.text("Compatible Marmot chats"), systemImage: "bubble.left.and.bubble.right")
+                            }
+                        }
+                    }
+                    .disabled(!ready)
+                }
+            }
+        }
+        .formStyle(.groupedRows)
+        .profileScreen()
+        .toolbar {
+            if sheet {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { showingSettings = false } label: {
+                        Image(systemName: "chevron.backward").font(.body.weight(.medium))
+                    }
+                    .accessibilityLabel(Text(Strings.Recovery.close))
+                }
+            }
+        }
+    }
+
+    private func accountRow(_ account: Account) -> some View {
+        Button {
+            run {
+                _ = try await command("select", ["id": account.id])
+                try await refresh()
+                showingSettings = false
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+                Text(account.name).font(.headline)
+                if !account.active { accountStatus(account).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+        .disabled(!ready || !account.active)
+    }
+
+    private func settingsLink(_ title: LocalizedStringKey, _ page: Page, icon: String) -> some View {
+        NavigationLink(value: page) { Label { label(title) } icon: { Image(systemName: icon) } }
+            .disabled(!ready)
+    }
+
+    private func resetSettingsNavigation() {
+        path = []
+        groupSettings = nil
+        showingProfileCode = false
+        clearAccountNavigation()
+    }
+
+    #if ISKRA_X_STANDALONE
+    private func settingsRow(_ title: LocalizedStringResource, _ page: Page, icon: String) -> some View {
+        PushRow { path.append(page) } label: { Label(title, systemImage: icon) }
+    }
+
+    private var security: some View {
+        Form {
+            if let selected {
+                Section {
+                    settingsLink("Devices", .devices, icon: "laptopcomputer.and.iphone")
+                    if selected.active { settingsLink("Verify a contact", .trust, icon: "checkmark.shield") }
+                    if selected.canManage { settingsLink("Recovery checkpoint", .witness, icon: "key.horizontal") }
+                }
+                if let groupSettings, !groupSettings.capabilities.isEmpty {
+                    Section {
+                        settingsRow(Strings.Settings.connection, .connection,
+                                    icon: "point.3.connected.trianglepath.dotted")
+                    }
+                }
+            }
+            if let appLock {
+                @Bindable var lock = appLock
+                Section {
+                    Toggle(isOn: $lock.isEnabled) {
+                        Label(Strings.Settings.lockEnable, systemImage: "lock.fill")
+                    }
+                    .accentControl()
+                    .disabled(!lock.canAuthenticate || !ready)
+                    if lock.isEnabled {
+                        Picker(selection: $lock.timeout) {
+                            ForEach(AppLockTimeout.allCases) { option in
+                                Text(Strings.Settings.lockTimeoutLabel(option)).tag(option)
+                            }
+                        } label: { Text(Strings.Settings.lockTimeout) }
+                    }
+                }
+            }
+            Section {
+                PushRow { path.append(.emergency) } label: {
+                    Label { emergencyLabel("Emergency lock") } icon: { Image(systemName: "lock.fill") }
+                }
+            }
+        }
+        .formStyle(.groupedRows)
+        .navigationTitle(Text(Strings.Settings.security))
+    }
+    #endif
+
+    private func clearAccountNavigation() {
+        clearInputs()
+        if openedArchive {
+            openedArchive = false
+            Task { _ = try? await command("close_recovery") }
         }
     }
 
@@ -343,12 +551,14 @@ struct IskraXAccountView: View {
     private func destination(_ page: Page) -> some View {
         switch page {
         case .register:
-            form("Set up an account") { registration }
+            SignInLayout(focus: registrationFocus) { registration }
+                .navigationTitle(Text(Strings.SignIn.createAccount))
+                .toolbarTitleDisplayMode(.inline)
                 .onAppear(perform: suggestDeviceName)
         case .existingAccount: form("I already have an account") { existingAccount }
         case .recover: form("Restore from a recovery kit") { recovery }
         case .verify: form("Verify a recovery kit") { verification }
-        case .devices: form("Devices") { devices }
+        case .devices: devices
         case .pairing:
             form("Transfer from another device") { pairing }
                 .onAppear(perform: suggestDeviceName)
@@ -363,6 +573,11 @@ struct IskraXAccountView: View {
             if let client, selected?.active == true, !emergencyLocked {
                 IskraXGroupWorkspaceView(account: client)
             }
+        case .connection:
+            if let client, let groupSettings {
+                IskraXGroupDeliverySettingsView(account: client, capabilities: groupSettings.capabilities,
+                                                drafts: groupSettings.drafts, embedded: true)
+            }
         case .emergency:
             ScrollView {
                 emergency
@@ -372,20 +587,77 @@ struct IskraXAccountView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .navigationTitle(emergencyLabel("Emergency lock"))
+        #if ISKRA_X_STANDALONE
+        case .appearance: AppearanceView()
+        case .language:
+            #if os(macOS)
+            LanguageView()
+            #endif
+        case .reactions: ReactionsView()
+        case .chats:
+            IskraXChatSettingsView {
+                if classicAvailable, selected?.active == true {
+                    settingsLink("Compatible Marmot chats", .classic, icon: "bubble.left.and.bubble.right")
+                }
+            }
+        case .folders:
+            if let groupSettings {
+                IskraXGroupOrganizationView(page: .folders, organization: groupSettings.organization,
+                                           rooms: groupSettings.rooms, openFavorite: { _ in }, embedded: true)
+            } else {
+                ContentUnavailableView(String(app: Strings.Folders.title), systemImage: "folder")
+            }
+        case .notifications: IskraXNotificationSettingsView()
+        case .security: security
+        case .media: IskraXMediaSettingsView()
+        case .storage:
+            Form {
+                Section {
+                    if selected?.canManage == true {
+                        settingsLink("Recovery checkpoint", .witness, icon: "key.horizontal")
+                    }
+                    settingsLink("Restore from a recovery kit", .recover, icon: "externaldrive.badge.timemachine")
+                }
+                Section {
+                    Button(role: .destructive) { confirmingEmergency = true } label: {
+                        Label { emergencyLabel("Erase local data") } icon: { Image(systemName: "trash") }
+                            .foregroundStyle(.red)
+                    }
+                    .disabled(!ready)
+                }
+            }
+            .formStyle(.groupedRows)
+            .navigationTitle(Text(Strings.Settings.storage))
+        case .about: AboutView()
+        #endif
         }
     }
 
     private var existingAccount: some View {
-        VStack(spacing: Theme.Spacing.generous) {
+        VStack(spacing: Theme.Spacing.roomy) {
+            Text(Strings.SignIn.signIn).font(.title2.weight(.semibold))
             VStack(spacing: Theme.Spacing.close) {
-                link("Transfer from another device", .pairing, icon: "qrcode")
+                Button { path.append(.pairing) } label: {
+                    label("Transfer from another device").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassSecondary)
                 hint("Choose this if Iskra X is still open on one of your devices.")
             }
             VStack(spacing: Theme.Spacing.close) {
-                link("Restore from a recovery kit", .recover, icon: "arrow.counterclockwise")
+                Button { path.append(.recover) } label: {
+                    label("Restore from a recovery kit").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassSecondary)
                 hint("Use your saved recovery file, recovery key and password.")
             }
+            if !accounts.isEmpty, !pending {
+                Button { path.append(.register) } label: {
+                    Text(Strings.SignIn.createAccount).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassSecondary)
+            }
         }
+        .disabled(!ready)
     }
 
     private func suggestDeviceName() {
@@ -401,10 +673,25 @@ struct IskraXAccountView: View {
         let accountName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let device = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
         let issue = registrationIssue(accountName: accountName, device: device)
-        return VStack(spacing: Theme.Spacing.roomy) {
-            field("Account name", $name)
-            field("Device name", $deviceName)
-            secret("Recovery password", $password)
+        return VStack(alignment: .leading, spacing: Theme.Spacing.roomy) {
+            Text(Strings.SignIn.createAccount).font(.largeTitle.bold())
+            VStack(alignment: .leading, spacing: Theme.Spacing.normal) {
+                TextField("", text: $name, prompt: label("Account name"))
+                    .focused($registrationFocus, equals: .name)
+                    .submitLabel(.next)
+                    .onSubmit { registrationFocus = .device }
+                    .accessibilityLabel(label("Account name"))
+                TextField("", text: $deviceName, prompt: label("Device name"))
+                    .focused($registrationFocus, equals: .device)
+                    .submitLabel(.next)
+                    .onSubmit { registrationFocus = .password }
+                    .accessibilityLabel(label("Device name"))
+                SecureField("", text: $password, prompt: label("Recovery password"))
+                    .focused($registrationFocus, equals: .password)
+                    .privacySensitive()
+                    .accessibilityLabel(label("Recovery password"))
+            }
+            .entryField()
             hint("Choose a password you can save with your recovery information.")
             if let issue {
                 hint(issue)
@@ -418,6 +705,7 @@ struct IskraXAccountView: View {
             if busy { ProgressView() }
             DisclosureGroup(isExpanded: $importsNsec) {
                 secret("Nostr secret key", $nsec)
+                    .focused($registrationFocus, equals: .nostrKey)
             } label: { label("Import a Nostr account") }
         }
     }
@@ -435,9 +723,8 @@ struct IskraXAccountView: View {
                 checkpointExchange
             } else {
                 if !displayedKey.isEmpty {
-                    label("Recovery key").font(.headline).accessibilityAddTraits(.isHeader)
-                    Text(displayedKey).font(.body.monospaced()).textSelection(.enabled).privacySensitive()
-                    hint("Save this recovery key separately from the kit. You will need the key and password to open it.")
+                    RecoveryKeyPresentation(code: displayedKey, title: label("Recovery key"),
+                                            help: label("Save this recovery key separately from the kit. You will need the key and password to open it."))
                     action("Save recovery kit") {
                         guard let generatedKit else { return }
                         save(generatedKit, "recovery.iskra", type: .data, verifiesRecoveryKit: true)
@@ -466,6 +753,8 @@ struct IskraXAccountView: View {
     private var recovery: some View {
         VStack(spacing: Theme.Spacing.roomy) {
             if !openedArchive {
+                RecoveryPageHeading(title: label("Restore from a recovery kit"),
+                                    message: label("Use your saved recovery file, recovery key and password."))
                 secondary("Open the saved recovery kit", icon: "folder") { choose(.recoveryKit) }
                 if inputKit != nil { label("Recovery kit selected").font(.caption) }
                 secret("Recovery key", $recoveryKey)
@@ -612,8 +901,12 @@ struct IskraXAccountView: View {
     #endif
 
     private var devices: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.roomy) {
+        Form {
             if let selected {
+                Section {
+                    settingsLink("Approve a new device", .pairingApproval, icon: "qrcode")
+                }
+                Section {
                 ForEach(selected.devices) { device in
                     HStack {
                         VStack(alignment: .leading) {
@@ -633,19 +926,31 @@ struct IskraXAccountView: View {
                         }
                     }
                 }
-                secondary("Open device registry", icon: "folder") { choose(.registry) }
-                if let ledger {
-                    secondary("Update device registry", icon: "arrow.trianglehead.clockwise") {
-                        run {
-                            _ = try await command("sync_ledger", ["ledger": ledger])
-                            try await refresh()
+                }
+                Section {
+                    Button { choose(.registry) } label: {
+                        Label { label("Open device registry") } icon: { Image(systemName: "folder") }
+                    }
+                    if let ledger {
+                        Button {
+                            run {
+                                _ = try await command("sync_ledger", ["ledger": ledger])
+                                try await refresh()
+                            }
+                        } label: {
+                            Label { label("Update device registry") } icon: { Image(systemName: "arrow.trianglehead.clockwise") }
                         }
                     }
                 }
-                if selected.canManage || selected.conflicted { management(selected) }
-                link("Approve a new device", .pairingApproval, icon: "qrcode")
+                .disabled(!ready)
+                if selected.canManage || selected.conflicted {
+                    Section { management(selected) }
+                }
             }
         }
+        .formStyle(.groupedRows)
+        .navigationTitle(label("Devices"))
+        .toolbarTitleDisplayMode(.inline)
     }
 
     private func management(_ account: Account) -> some View {
@@ -1074,7 +1379,7 @@ struct IskraXAccountView: View {
 
     private func confirmExport() {
         guard let inputKit else { return }
-        let isFirstAccount = accounts.isEmpty
+        let previousAccount = selectedID
         run {
             let result = try await command("confirm_export", [
                 "file": inputKit.base64EncodedString(), "password": password, "recovery_key": recoveryKey
@@ -1089,7 +1394,8 @@ struct IskraXAccountView: View {
             } else {
                 try await refresh()
                 clearInputs()
-                path = isFirstAccount && selected?.active == true && groupsAvailable ? [.groups] : []
+                path = []
+                if selectedID != previousAccount { showingSettings = false }
             }
         }
     }
@@ -1252,6 +1558,7 @@ struct IskraXAccountView: View {
     }
 
     private func clearInputs() {
+        registrationFocus = nil
         name = ""
         deviceName = ""
         importsNsec = false
@@ -1339,7 +1646,9 @@ struct IskraXAccountView: View {
     }
 
     private func action(_ title: LocalizedStringKey, perform: @escaping () -> Void) -> some View {
-        Button(action: perform) { label(title) }.buttonStyle(.glassAction).disabled(!ready)
+        Button(action: perform) { label(title).frame(maxWidth: .infinity) }
+            .buttonStyle(.glassAction)
+            .disabled(!ready)
     }
 
     private func secondary(_ title: LocalizedStringKey, icon: String, perform: @escaping () -> Void) -> some View {
@@ -1363,6 +1672,7 @@ struct IskraXAccountView: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .navigationTitle(label(title))
+        .toolbarTitleDisplayMode(.inline)
     }
 }
 #endif

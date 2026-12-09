@@ -19,10 +19,11 @@ struct RoomSummary {
 
 struct RoomRow: View {
     let room: RoomSummary
+    var compact = false
 
     var body: some View {
         HStack(spacing: Theme.Spacing.normal) {
-            IskraXAvatar(name: room.name, size: Theme.Size.avatar)
+            IskraXAvatar(name: room.name, size: compact ? Theme.Size.roomAvatarCompact : Theme.Size.roomAvatar)
             HStack(spacing: Theme.Spacing.tight) {
                 Text(room.name).font(.body.weight(.semibold)).lineLimit(1)
                 if room.privacy == .protected {
@@ -46,23 +47,46 @@ struct RoomTitle: View {
 
     var body: some View {
         Button(action: open) {
-            VStack(spacing: 0) {
-                HStack(spacing: Theme.Spacing.tight) {
-                    Text(name).font(.headline).lineLimit(1)
-                    if privacy == .protected {
-                        Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                    }
-                }
-                if let subtitle {
-                    Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
+            ChatHeaderIdentity(name: name, isProtected: privacy == .protected, subtitle: subtitle, alignment: .center)
             .frame(maxWidth: Theme.Size.roomHeader)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel([name, subtitle].compactMap { $0 }.joined(separator: ", "))
+    }
+}
+
+struct IskraXRoomIdentityToolbar: ToolbarContent {
+    let name: String
+    let subtitle: String
+    let openDetails: () -> Void
+
+    var body: some ToolbarContent {
+        #if os(macOS)
+        ToolbarItem(placement: .navigation) {
+            Button(action: openDetails) {
+                HStack(spacing: Theme.Spacing.close) {
+                    IskraXAvatar(name: name, size: Theme.Size.avatarSmall)
+                    ChatHeaderIdentity(name: name, isProtected: true, subtitle: subtitle, alignment: .leading)
+                }
+                .frame(maxWidth: Theme.Size.roomHeader, alignment: .leading)
+                .padding(.leading, Theme.Spacing.close)
+            }
+            .buttonStyle(.plain)
+        }
+        .outsideToolbarGlass()
+        #else
+        ToolbarItem(placement: .principal) {
+            RoomTitle(name: name, privacy: .protected, subtitle: subtitle, open: openDetails)
+        }
+        .outsideToolbarGlass()
+        ToolbarItem(placement: .primaryAction) {
+            NavigationPortraitButton(title: Text(Strings.Room.detailsTitle), action: openDetails) {
+                IskraXAvatar(name: name, size: Theme.Size.avatarToolbar)
+            }
+        }
+        .outsideToolbarGlass()
+        #endif
     }
 }
 
@@ -159,7 +183,66 @@ struct IskraXTextMessageRow: View {
     var file: (name: String, size: String, open: () -> Void)?
     var onRetry: (() -> Void)?
 
+    @AppStorage(MessageLayout.storageKey) private var layout: MessageLayout = .default
+    @AppStorage(QuickReaction.storageKey) private var quickReaction = QuickReaction.defaultKey
+
     var body: some View {
+        Group {
+            if layout == .compact { compactRow }
+            else { bubbleRow }
+        }
+        .contextMenu { messageActions }
+        .accessibilityActions { messageActions }
+        .onTapGesture(count: 2) {
+            onReaction?(quickReaction)
+        }
+    }
+
+    private var compactRow: some View {
+        HStack(alignment: .top, spacing: Theme.Spacing.close) {
+            IskraXAvatar(name: message.senderName, size: Theme.Size.avatarSmall)
+            VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+                HStack {
+                    Text(message.senderName).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    messageMarks
+                }
+                messageContent
+                if !message.reactions.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Theme.Spacing.tight) { reactionLabels }
+                        VStack(alignment: .leading, spacing: Theme.Spacing.tight) { reactionLabels }
+                    }
+                }
+            }
+        }
+        .padding(.top, Theme.Spacing.betweenSenders)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var messageContent: some View {
+    VStack(alignment: .leading, spacing: Theme.Spacing.close) {
+        if let quote = message.replyTo, let onOpenReply {
+            Button { onOpenReply(quote.eventID) } label: { quotation(sender: quote.senderName, text: quote.text) }
+                .buttonStyle(.plain)
+        }
+        if let file {
+            Button(action: file.open) {
+                Label {
+                    VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+                        Text(file.name)
+                        Text(file.size).font(.caption).foregroundStyle(.secondary)
+                    }
+                } icon: { Image(systemName: "doc") }
+            }
+            .buttonStyle(.plain)
+        } else {
+            Text(message.kind.displayed).textSelection(.enabled)
+        }
+    }
+    }
+
+    private var bubbleRow: some View {
         HStack(alignment: .bottom, spacing: Theme.Spacing.close) {
             if message.isOwn { Spacer(minLength: Theme.Spacing.roomy) }
             if !message.isOwn && !isOneToOne {
@@ -170,28 +253,8 @@ struct IskraXTextMessageRow: View {
                 if !message.isOwn && !isOneToOne {
                     Text(message.senderName).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 }
-                VStack(alignment: .leading, spacing: Theme.Spacing.close) {
-                    if let quote = message.replyTo, let onOpenReply {
-                        Button { onOpenReply(quote.eventID) } label: { quotation(sender: quote.senderName, text: quote.text) }
-                            .buttonStyle(.plain)
-                    }
-                    if let file {
-                        Button(action: file.open) {
-                            Label {
-                                VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
-                                    Text(file.name)
-                                    Text(file.size).font(.caption).foregroundStyle(.secondary)
-                                }
-                            } icon: { Image(systemName: "doc") }
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        Text(message.kind.displayed).textSelection(.enabled)
-                    }
-                }
+                messageContent
                 .messageBubble(message.isOwn ? .own : .incoming)
-                .contextMenu { messageActions }
-                .accessibilityActions { messageActions }
                 if !message.reactions.isEmpty {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: Theme.Spacing.tight) { reactionLabels }
@@ -311,6 +374,8 @@ struct IskraXTextComposer: View {
     let onSend: () -> Void
     var onChooseAttachment: (() -> Void)?
     @FocusState private var draftFocused: Bool
+    @State private var selection: TextSelection?
+    @ScaledSize(Theme.Size.composerControl) private var control
 
     var body: some View {
         VStack(spacing: Theme.Spacing.close) {
@@ -325,33 +390,38 @@ struct IskraXTextComposer: View {
                 }
                 .padding(.horizontal, Theme.Spacing.roomy)
             }
-            HStack(alignment: .bottom, spacing: Theme.Spacing.close) {
-                if let onChooseAttachment, context?.isEditing != true {
-                    Button(action: onChooseAttachment) {
-                        Image(systemName: "paperclip")
-                            .frame(width: Theme.Size.minimumTapTarget, height: Theme.Size.minimumTapTarget)
+            NavigationGlassGroup(spacing: Theme.Spacing.close) {
+                HStack(alignment: .bottom, spacing: Theme.Spacing.close) {
+                    if let onChooseAttachment, context?.isEditing != true {
+                        Button(action: onChooseAttachment) {
+                            ComposerControlIcon(symbol: "plus", size: control)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(IskraXGroupAttachmentStrings.label("Attach file")))
+                    }
+                    TextField(String(app: Strings.Room.messagePlaceholder), text: $draft,
+                              selection: $selection, axis: .vertical)
+                        .focused($draftFocused)
+                        .textFieldStyle(.plain)
+                        .lineLimit(1...5)
+                        .submitLabel(.send)
+                        .composerReturnKey(text: $draft, selection: $selection, isFocused: draftFocused, send: {
+                            if canSubmit && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { onSend() }
+                        })
+                        .padding(.horizontal, Theme.Spacing.roomy)
+                        .padding(.vertical, Theme.Spacing.normal)
+                        .frame(minHeight: control)
+                        .navigationGlass(in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
+                    Button(action: onSend) {
+                        ComposerControlIcon(symbol: context?.isEditing == true ? "checkmark" : "arrow.up",
+                                            size: control, isPrimary: true)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(Text(IskraXGroupAttachmentStrings.label("Attach file")))
+                    .accessibilityIdentifier("Room.send")
+                    .accessibilityLabel(Text(context?.isEditing == true ? Strings.Room.doneEditing : Strings.Room.send))
+                    .disabled(!canSubmit || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                TextField(String(app: Strings.Room.messagePlaceholder), text: $draft, axis: .vertical)
-                    .focused($draftFocused)
-                    .textFieldStyle(.plain)
-                    .lineLimit(1...6)
-                    .submitLabel(.send)
-                    .padding(.vertical, Theme.Spacing.close)
-                Button(action: onSend) {
-                    Image(systemName: context?.isEditing == true ? "checkmark" : "arrow.up")
-                        .font(.body.weight(.semibold))
-                        .frame(width: Theme.Size.minimumTapTarget, height: Theme.Size.minimumTapTarget)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.accentColor)
-                .accessibilityLabel(Text(context?.isEditing == true ? Strings.Room.doneEditing : Strings.Room.send))
-                .disabled(!canSubmit || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .padding(.leading, Theme.Spacing.roomy)
-            .navigationGlass(in: .capsule)
         }
         .padding(.horizontal, Theme.Spacing.normal)
         .padding(.bottom, Theme.Spacing.close)

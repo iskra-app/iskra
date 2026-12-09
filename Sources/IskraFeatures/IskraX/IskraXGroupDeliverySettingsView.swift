@@ -76,6 +76,7 @@ struct IskraXGroupDeliverySettingsView: View {
     let account: IskraXAccountClient
     let capabilities: Set<String>
     var drafts: IskraXGroupDrafts? = nil
+    var embedded = false
 
     @State private var routes: [Int: Wire.Route] = [:]
     @State private var selectedSlot = 1
@@ -104,34 +105,9 @@ struct IskraXGroupDeliverySettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            Form {
-                if supportsPrivateMedia { transportSection }
-                if capabilities.contains("group_delivery") { routeSection }
-                if capabilities.contains("group_shared_drafts") { draftSettingsSection }
-                if capabilities.contains("group_contacts") {
-                    trustedContacts
-                    addContact
-                }
-                if capabilities.contains("group_invites") {
-                    Section {
-                        NavigationLink {
-                            IskraXGroupInvitationsView(account: account, drafts: drafts)
-                        } label: {
-                            Label(IskraXGroupStrings.text("Group invitations"), systemImage: "envelope")
-                        }
-                    }
-                }
-            }
-            .formStyle(.groupedRows)
-            .disabled(busy || !loaded)
-            .overlay { if busy && !loaded { ProgressView() } }
-            .navigationTitle(IskraXGroupStrings.text("Group delivery settings"))
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(String(app: Strings.Folders.done)) { dismiss() }
-                }
-            }
+        Group {
+            if embedded { form }
+            else { NavigationStack { form } }
         }
         .task { await load() }
         .onChange(of: selectedSlot) { _, slot in showRouteEditor(for: slot) }
@@ -149,6 +125,38 @@ struct IskraXGroupDeliverySettingsView: View {
         .alert(String(app: Strings.Problem.title), isPresented: $failed) {
             Button(String(app: Strings.Problem.ok), role: .cancel) {}
             if !loaded { Button(String(app: Strings.Room.tryAgain)) { Task { await load() } } }
+        }
+    }
+
+    private var form: some View {
+        Form {
+            if supportsPrivateMedia { transportSection }
+            if capabilities.contains("group_delivery") { routeSection }
+            if capabilities.contains("group_shared_drafts") { draftSettingsSection }
+            if capabilities.contains("group_contacts") {
+                trustedContacts
+                addContact
+            }
+            if capabilities.contains("group_invites") {
+                Section {
+                    NavigationLink {
+                        IskraXGroupInvitationsView(account: account, drafts: drafts)
+                    } label: {
+                        Label(IskraXGroupStrings.text("Group invitations"), systemImage: "envelope")
+                    }
+                }
+            }
+        }
+        .formStyle(.groupedRows)
+        .disabled(busy || !loaded)
+        .overlay { if busy && !loaded { ProgressView() } }
+        .navigationTitle(Text(Strings.Settings.connection))
+        .toolbar {
+            if !embedded {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(String(app: Strings.Folders.done)) { dismiss() }
+                }
+            }
         }
     }
 

@@ -43,19 +43,46 @@ targets:
       - path: ../../Core/Sources/IskraCore/Media/SquareVideoExporter.swift
       - path: ../../Core/Sources/IskraCore/Support/Timeout.swift
       - path: ../../Core/Sources/IskraCore/Support/Log.swift
+      - path: ../../Core/Sources/IskraCore/Support/AppLanguage.swift
       - path: ../../Core/Sources/IskraCore/Security/Keychain.swift
       - path: ../../Core/Sources/IskraCore/Security/AppLock.swift
       - path: ../../Core/Sources/IskraCore/Transport/Nostr/Bech32.swift
       - path: ../../Core/Sources/IskraCore/Transport/Nostr/Hex.swift
       - path: ../../Sources/IskraFeatures/Settings/LockScreen.swift
       - path: ../../Sources/IskraFeatures/Settings/LockShield.swift
+      - path: ../../Sources/IskraFeatures/Settings/AppearanceView.swift
+      - path: ../../Sources/IskraFeatures/Settings/LanguageView.swift
+      - path: ../../Sources/IskraFeatures/Settings/AboutView.swift
+      - path: ../../Sources/IskraFeatures/Settings/ReactionsView.swift
+      - path: ../../Sources/IskraFeatures/Settings/QuickReaction.swift
+      - path: ../../Sources/IskraFeatures/Settings/LicensesView.swift
       - path: ../../Sources/IskraFeatures/Media/PhotoEditor.swift
       - path: ../../Sources/IskraFeatures/Media/VoiceRecorder.swift
       - path: ../../Sources/IskraFeatures/VideoNote/VideoNoteWriter.swift
       - path: ../../Sources/IskraFeatures/Support/AudioSession.swift
+      - path: ../../Sources/IskraFeatures/Support/AppIcon.swift
+      - path: ../../Sources/IskraFeatures/Support/Clipboard.swift
+      - path: ../../Sources/IskraFeatures/Support/ProfilePresentation.swift
+      - path: ../../Sources/IskraFeatures/Support/AccentSwatches.swift
+      - path: ../../Sources/IskraFeatures/Support/PickedImage.swift
+      - path: ../../Sources/IskraFeatures/Support/MediaImage.swift
+      - path: ../../Sources/IskraFeatures/Support/WallpaperStore.swift
+      - path: ../../Sources/IskraFeatures/Support/AppVersion.swift
+      - path: ../../Sources/IskraFeatures/Support/Relaunch.swift
+      - path: ../../Sources/IskraFeatures/Support/PushRow.swift
+      - path: ../../Sources/IskraFeatures/SignIn/SignInPresentation.swift
+      - path: ../../Sources/IskraFeatures/Recovery/RecoveryPresentation.swift
+      - path: ../../Sources/IskraFeatures/Rooms/RoomSearchField.swift
+      - path: ../../Sources/IskraFeatures/Rooms/RoomListPresentation.swift
+      - path: ../../Sources/IskraFeatures/Rooms/ComposerControlIcon.swift
+      - path: ../../Sources/IskraFeatures/Rooms/ProfileActionTile.swift
+      - path: ../../Sources/IskraFeatures/Rooms/ComposerReturnKey.swift
+      - path: ../../Sources/IskraFeatures/Rooms/EmojiPanel.swift
+      - path: ../../Sources/IskraFeatures/Rooms/EmojiCatalog.swift
       - path: ../../Sources/IskraFeatures/Support/PageSheet.swift
       - path: ../../Sources/IskraFeatures/Support/InterfaceWash.swift
       - path: ../../Sources/IskraFeatures/Support/QRCode.swift
+      - path: ../../Sources/IskraFeatures/Support/QRCardPresentation.swift
       - path: ../../Sources/IskraFeatures/Support/CameraScanner.swift
         optional: true
       - path: ../../Sources/IskraFeatures/IskraX
@@ -76,6 +103,10 @@ targets:
         includes:
           - "**/IskraXAccounts.strings"
           - "**/IskraXChats.strings"
+          - "about-iskra.png"
+          - "licence-iskra.txt"
+          - "licence-iskra-exception.md"
+          - "licence-blobatar.txt"
       - path: ../../icons/iskra-spark.icon
         type: file
         buildPhase: resources

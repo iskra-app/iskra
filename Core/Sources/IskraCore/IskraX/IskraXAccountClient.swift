@@ -73,7 +73,11 @@ public actor IskraXAccountClient {
         var erasureLocations: [URL] {
             let roots = [URL.applicationSupportDirectory, .cachesDirectory, .temporaryDirectory]
             let names = ["Iskra-X-Vault-Cache", "Iskra-X-Attachments", "Iskra-X-Recovery-Cache"]
-            return [accountDirectory] + roots.flatMap { root in
+            var ownDirectories = [accountDirectory]
+            #if ISKRA_X_STANDALONE
+            if probeID == nil { ownDirectories.append(AppEnvironment.iskraXAppearanceDirectory) }
+            #endif
+            return ownDirectories + roots.flatMap { root in
                 names.map { name in
                     root.appending(component: name + (probeID.map { "-Probe-\($0)" } ?? ""),
                                    directoryHint: .isDirectory)

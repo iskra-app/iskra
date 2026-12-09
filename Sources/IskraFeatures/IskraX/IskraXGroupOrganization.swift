@@ -166,6 +166,7 @@ struct IskraXGroupOrganizationView: View {
     @Bindable var organization: IskraXGroupOrganization
     let rooms: [IskraXGroupWire.Room]
     let openFavorite: (Settings.Favorite) -> Void
+    var embedded = false
 
     @Environment(\.dismiss) private var dismiss
     @State private var creating = false
@@ -174,51 +175,56 @@ struct IskraXGroupOrganizationView: View {
     @State private var confirmRemoval = false
 
     var body: some View {
-        NavigationStack {
-            List {
-                switch page {
-                case .folders: folderRows
-                case .favorites: favoriteRows
-                }
+        if embedded { list }
+        else { NavigationStack { list } }
+    }
+
+    private var list: some View {
+        List {
+            switch page {
+            case .folders: folderRows
+            case .favorites: favoriteRows
             }
-            .listStyle(.plain)
-            .disabled(organization.busy)
-            .navigationTitle(IskraXGroupStrings.text(page == .folders ? "Folders" : "Saved messages"))
-            .toolbar {
+        }
+        .listStyle(.plain)
+        .disabled(organization.busy)
+        .navigationTitle(IskraXGroupStrings.text(page == .folders ? "Folders" : "Saved messages"))
+        .toolbar {
+            if !embedded {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(String(app: Strings.Folders.done)) { dismiss() }
                 }
-                if page == .folders, organization.shared {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            name = ""
-                            creating = true
-                        } label: {
-                            Image(systemName: "folder.badge.plus").accessibilityLabel(IskraXGroupStrings.text("New folder"))
-                        }
-                        .disabled(organization.busy)
+            }
+            if page == .folders, organization.shared {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        name = ""
+                        creating = true
+                    } label: {
+                        Image(systemName: "folder.badge.plus").accessibilityLabel(IskraXGroupStrings.text("New folder"))
                     }
+                    .disabled(organization.busy)
                 }
             }
-            .task { await organization.refresh() }
-            .refreshable { await organization.refresh() }
-            .alert(IskraXGroupStrings.text("New folder"), isPresented: $creating) {
-                TextField(IskraXGroupStrings.text("Folder name"), text: $name)
-                Button(String(app: Strings.Folders.add)) { Task { await create() } }.disabled(folderName == nil)
-                Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        }
+        .task { await organization.refresh() }
+        .refreshable { await organization.refresh() }
+        .alert(IskraXGroupStrings.text("New folder"), isPresented: $creating) {
+            TextField(IskraXGroupStrings.text("Folder name"), text: $name)
+            Button(String(app: Strings.Folders.add)) { Task { await create() } }.disabled(folderName == nil)
+            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        }
+        .alert(IskraXGroupStrings.text("Delete folder?"), isPresented: $confirmRemoval, presenting: removal) { folder in
+            Button(IskraXGroupStrings.text("Delete folder"), role: .destructive) {
+                Task { await organization.apply(.folder(id: folder.id, name: nil)) }
             }
-            .alert(IskraXGroupStrings.text("Delete folder?"), isPresented: $confirmRemoval, presenting: removal) { folder in
-                Button(IskraXGroupStrings.text("Delete folder"), role: .destructive) {
-                    Task { await organization.apply(.folder(id: folder.id, name: nil)) }
-                }
-                Button(String(app: Strings.Folders.cancel), role: .cancel) {}
-            } message: { folder in
-                Text(folder.name)
-            }
-            .alert(String(app: Strings.Problem.title), isPresented: $organization.failed) {
-                Button(String(app: Strings.Room.tryAgain)) { Task { await organization.refresh() } }
-                Button(String(app: Strings.Folders.cancel), role: .cancel) {}
-            }
+            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        } message: { folder in
+            Text(folder.name)
+        }
+        .alert(String(app: Strings.Problem.title), isPresented: $organization.failed) {
+            Button(String(app: Strings.Room.tryAgain)) { Task { await organization.refresh() } }
+            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
         }
     }
 

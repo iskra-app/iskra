@@ -7,6 +7,9 @@ import Security
 enum AppEnvironment {
     static let accountService = "wtf.iskra.x.standalone.accounts"
     static let iskraXAccountKeychain = Keychain(service: accountService)
+    static var iskraXAppearanceDirectory: URL {
+        URL.applicationSupportDirectory.appending(component: "Iskra-X-Appearance", directoryHint: .isDirectory)
+    }
     #if DEBUG
     static let iskraXFixtureKeychain = Keychain(service: "wtf.iskra.x.standalone.fixture")
     #endif

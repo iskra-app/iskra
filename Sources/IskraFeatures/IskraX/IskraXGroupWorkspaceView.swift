@@ -449,12 +449,25 @@ struct IskraXGroupPresentation {
 struct IskraXGroupWorkspaceView: View {
     typealias Wire = IskraXGroupWire
 
+    struct SettingsContext {
+        let capabilities: Set<String>
+        let drafts: IskraXGroupDrafts
+        let organization: IskraXGroupOrganization
+        let rooms: [Wire.Room]
+    }
+
     private struct DirectSetup: Identifiable {
         let room: Wire.Room?
         var id: String { room?.id ?? "new-direct" }
     }
 
     let account: IskraXAccountClient
+    let profileName: String?
+    let onSettings: ((SettingsContext) -> Void)?
+    @State private var compactColumn: NavigationSplitViewColumn = .sidebar
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @State private var drafts: IskraXGroupDrafts
     @State private var organization: IskraXGroupOrganization
 
@@ -469,73 +482,64 @@ struct IskraXGroupWorkspaceView: View {
     @State private var opened = false
     @State private var busy = false
     @State private var failed = false
+    @State private var showingNewChat = false
     @State private var showingCreate = false
+    @State private var groupCreationFailed = false
+    @State private var peopleQuery = ""
+    @State private var createdRoom: Wire.Room?
+    @FocusState private var groupNameFocused: Bool
     @State private var showingDeliverySettings = false
-    @State private var showingSearch = false
+    @State private var searchText = ""
+    @State private var searchHits: [Wire.SearchHit] = []
+    @State private var searchFailed = false
+    @State private var searching = false
+    @State private var openingSearchHit = false
     @State private var capabilities: Set<String> = []
     @State private var name = ""
     @State private var closing: Task<Void, Never>?
 
-    init(account: IskraXAccountClient) {
+    init(account: IskraXAccountClient, profileName: String? = nil,
+         onSettings: ((SettingsContext) -> Void)? = nil) {
         self.account = account
+        self.profileName = profileName
+        self.onSettings = onSettings
         _drafts = State(initialValue: IskraXGroupDrafts(account: account))
         _organization = State(initialValue: IskraXGroupOrganization(account: account))
     }
 
     var body: some View {
-        List {
-            if archived || organization.settings?.archivedRooms.isEmpty == false { archiveEntry }
-            if !archived, organization.shared, let settings = organization.settings, !settings.folders.isEmpty {
-                Picker(IskraXGroupStrings.text("Folders"), selection: $folder) {
-                    Text(IskraXGroupStrings.text(supportsDirect ? "All chats" : "All groups")).tag(String?.none)
-                    ForEach(settings.folders) { folder in Text(folder.name).tag(Optional(folder.id)) }
-                }
-            }
-            ForEach(visibleRooms) { room in roomRow(room) }
-        }
-        .listStyle(.plain)
-        .navigationTitle(IskraXGroupStrings.text(archived ? "Archive" : (supportsDirect ? "Native chats" : "Native groups")))
-        .navigationDestination(item: $selected) { room in
-            IskraXGroupConversation(account: account, room: room, drafts: drafts, organization: organization, focus: favoriteFocus) {
-                rooms.removeAll { $0.id == room.id }
-                selected = nil
-                Task { await load() }
-            }
-            .id(room.id)
-        }
-        .toolbar {
-            if capabilities.contains("group_search") {
-                ToolbarItem(placement: .primaryAction) {
-                    Button { showingSearch = true } label: {
-                        Image(systemName: "magnifyingglass")
-                            .accessibilityLabel(IskraXGroupStrings.text("Search messages"))
+        Group {
+            if onSettings != nil {
+                NavigationSplitView(preferredCompactColumn: $compactColumn) {
+                    roomList
+                        #if os(macOS)
+                        .navigationSplitViewColumnWidth(Theme.Size.sideColumn)
+                        .frame(minHeight: Theme.Size.columnMinimumHeight)
+                        #else
+                        .navigationSplitViewColumnWidth(min: Theme.Size.sidebarMinimum,
+                                                        ideal: Theme.Size.sidebarIdeal,
+                                                        max: Theme.Size.sidebarMaximum)
+                        #endif
+                } detail: {
+                    NavigationStack {
+                        if let selected { conversation(selected) }
+                        else {
+                            BlinkingSpark()
+                                #if os(macOS)
+                                .frame(minWidth: Theme.Size.windowMinimum - Theme.Size.sideColumn)
+                                #endif
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
                     }
-                    .disabled(!opened || busy)
                 }
+            } else {
+                roomList.navigationDestination(item: $selected) { conversation($0) }
             }
-            if capabilities.contains("group_organization") {
-                ToolbarItem(placement: .primaryAction) { organizationMenu }
-            }
-            if capabilities.contains("group_delivery") || capabilities.contains("group_contacts") || capabilities.contains("group_invites") {
-                ToolbarItem(placement: .primaryAction) {
-                    Button { showingDeliverySettings = true } label: {
-                        Image(systemName: "gearshape")
-                            .accessibilityLabel(IskraXGroupStrings.text("Group delivery settings"))
-                    }
-                    .disabled(!opened || busy)
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                newChatButton.disabled(!opened || busy)
-            }
-        }
-        .overlay {
-            if busy, !opened { ProgressView() }
         }
         .task { await load() }
         .refreshable { await load() }
         .onDisappear {
-            if selected == nil {
+            if onSettings == nil && selected == nil {
                 opened = false
                 closing = Task {
                     await drafts.flushAll()
@@ -548,15 +552,6 @@ struct IskraXGroupWorkspaceView: View {
         }
         .pageSheet(item: $organizationPage, onDismiss: { Task { await refreshOrganization() } }) { page in
             IskraXGroupOrganizationView(page: page, organization: organization, rooms: rooms, openFavorite: openFavorite)
-        }
-        .pageSheet(isPresented: $showingSearch) {
-            IskraXGroupSearch(account: account, rooms: rooms) { room, event in
-                showingSearch = false
-                archived = organization.settings?.archivedRooms.contains(room.id) == true
-                folder = nil
-                favoriteFocus = event
-                selected = room
-            }
         }
         .pageSheet(item: $directSetup, onDismiss: finishDirectSetup) { setup in
             NavigationStack {
@@ -575,11 +570,8 @@ struct IskraXGroupWorkspaceView: View {
                 }
             }
         }
-        .alert(IskraXGroupStrings.text("New native group"), isPresented: $showingCreate) {
-            TextField(IskraXClassicStrings.text("Chat name"), text: $name)
-            Button(String(app: Strings.Folders.add)) { Task { await create() } }
-                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        .pageSheet(isPresented: $showingNewChat, onDismiss: finishNewChat) {
+            newChat
         }
         .alert(String(app: Strings.Problem.title), isPresented: $failed) {
             Button(String(app: Strings.Room.tryAgain)) { Task { await load() } }
@@ -593,30 +585,284 @@ struct IskraXGroupWorkspaceView: View {
         }
     }
 
-    private var supportsDirect: Bool { capabilities.contains("native_direct") }
-
-    @ViewBuilder private var newChatButton: some View {
-        if supportsDirect {
-            Menu {
-                Button { directSetup = DirectSetup(room: nil) } label: {
-                    Label(IskraXGroupStrings.text("New direct chat"), systemImage: "person")
+    private var roomList: some View {
+        List(selection: sidebarSelection) {
+            if hasSearch {
+                searchRows
+            } else {
+                if archived || organization.settings?.archivedRooms.isEmpty == false { archiveEntry }
+                ForEach(Array(visibleRooms.enumerated()), id: \.element.id) { index, room in
+                    roomRow(room)
+                        .tag(room.id)
+                        .separatorsBetweenRowsOnly(isFirst: index == 0, isLast: index == visibleRooms.count - 1)
                 }
-                Button(action: startGroup) {
-                    Label(IskraXGroupStrings.text("New native group"), systemImage: "person.2.badge.plus")
-                }
-            } label: {
-                Image(systemName: "person.2.badge.plus").accessibilityLabel(IskraXGroupStrings.text("New chat"))
             }
-        } else {
-            Button(action: startGroup) {
-                Image(systemName: "person.2.badge.plus").accessibilityLabel(IskraXGroupStrings.text("New native group"))
+        }
+        .roomListStyle(nativeSidebar: usesSidebarStyle)
+        .navigationTitle(archived ? Text(IskraXGroupStrings.text("Archive")) : Text(Strings.RoomList.title))
+        .toolbarTitleDisplayMode(.inline)
+        .toolbar(removing: .sidebarToggle)
+        .toolbar {
+            if sidebarChrome {
+                ToolbarItem(placement: .primaryAction) { newChatButton.disabled(!opened || busy) }
+                toolbarGlassGap(placement: .primaryAction, flexible: true)
+                ToolbarItem(placement: .primaryAction) { settingsButton }
+            } else {
+                ToolbarItem(placement: .navigation) { newChatButton.disabled(!opened || busy) }
+                if let profileName, onSettings != nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        NavigationPortraitButton(title: Text(Strings.Account.settings), action: openSettings) {
+                            #if ISKRA_X_STANDALONE
+                            IskraXAvatar(name: profileName, size: Theme.Size.avatarToolbar)
+                            #else
+                            Avatar(name: profileName, url: nil, size: Theme.Size.avatarToolbar, seed: profileName)
+                            #endif
+                        }
+                    }
+                    .outsideToolbarGlass()
+                } else {
+                    ToolbarItem(placement: .primaryAction) { settingsButton }
+                }
+            }
+            if organization.shared {
+                ToolbarItem(placement: .primaryAction) { organizationMenu }
+            }
+        }
+        .modifier(SearchField(usesSidebar: usesSidebarStyle, available: capabilities.contains("group_search"), query: $searchText))
+        .safeAreaInset(edge: .top) {
+            if !hasSearch, !archived, organization.shared,
+               let settings = organization.settings, !settings.folders.isEmpty {
+                folderTabs(settings)
+            }
+        }
+        .scrollDismissesKeyboard(.immediately)
+        .overlay {
+            if busy && !opened { ProgressView() }
+            else if searchFailed && hasSearch {
+                Text(IskraXGroupStrings.text("Could not search this device")).foregroundStyle(.secondary)
+            } else if hasSearch && !searching && searchHits.isEmpty {
+                ContentUnavailableView.search(text: searchText)
+            } else if opened && !hasSearch && visibleRooms.isEmpty && !archived && folder == nil {
+                EmptyChatList()
+            }
+        }
+        .task(id: searchText) { await lookup(searchText) }
+    }
+
+    private struct SearchField: ViewModifier {
+        let usesSidebar: Bool
+        let available: Bool
+        @Binding var query: String
+
+        func body(content: Content) -> some View {
+            if available && usesSidebar {
+                content.searchable(text: $query, placement: .sidebar, prompt: Text(Strings.RoomList.searchPrompt))
+            } else if available {
+                content.safeAreaInset(edge: .bottom) { RoomSearchField(text: $query) }
+            } else {
+                content
             }
         }
     }
 
-    private func startGroup() {
-        name = ""
-        showingCreate = true
+    private var sidebarChrome: Bool {
+        #if os(macOS)
+        true
+        #else
+        UIDevice.current.userInterfaceIdiom != .phone && horizontalSizeClass == .regular
+        #endif
+    }
+
+    private var usesSidebarStyle: Bool {
+        #if os(macOS)
+        onSettings != nil
+        #else
+        false
+        #endif
+    }
+
+    private var sidebarSelection: Binding<String?>? {
+        guard sidebarChrome else { return nil }
+        return Binding(get: { selected?.id }, set: { id in
+            guard let room = rooms.first(where: { $0.id == id }), !room.needsDirectInvitation else { return }
+            favoriteFocus = nil
+            selectRoom(room)
+        })
+    }
+
+    private func folderTabs(_ settings: IskraXGroupOrganization.Settings) -> some View {
+        let all = FolderTabStrip.Tab(id: "", title: IskraXGroupStrings.text(supportsDirect ? "All chats" : "All groups"),
+                                     unread: settings.visibleRooms(rooms, archived: false, folder: nil)
+                                        .filter { settings.unreadRooms.contains($0.id) }.count)
+        let tabs = settings.folders.map { folder in
+            FolderTabStrip.Tab(id: folder.id, title: folder.name,
+                               unread: settings.visibleRooms(rooms, archived: false, folder: folder.id)
+                                .filter { settings.unreadRooms.contains($0.id) }.count)
+        }
+        return FolderTabStrip(tabs: [all] + tabs,
+                              selection: Binding(get: { folder ?? "" }, set: { folder = $0.isEmpty ? nil : $0 }),
+                              title: Text(IskraXGroupStrings.text("Folders")), onEdit: { organizationPage = .folders })
+    }
+
+    private var settingsButton: some View {
+        Button(action: openSettings) { Image(systemName: "gearshape").font(.body.weight(.medium)) }
+        .accessibilityLabel(Text(Strings.Account.settings))
+        .disabled(onSettings == nil && !opened)
+    }
+
+    private func openSettings() {
+        if let onSettings {
+            onSettings(SettingsContext(capabilities: capabilities, drafts: drafts, organization: organization, rooms: rooms))
+        } else {
+            showingDeliverySettings = true
+        }
+    }
+
+    private func conversation(_ room: Wire.Room) -> some View {
+        IskraXGroupConversation(account: account, room: room, drafts: drafts, organization: organization, focus: favoriteFocus) {
+            rooms.removeAll { $0.id == room.id }
+            selected = nil
+            compactColumn = .sidebar
+            Task { await load() }
+        }
+        .id(room.id)
+        #if os(macOS)
+        .frame(minWidth: Theme.Size.windowMinimum - Theme.Size.sideColumn)
+        #endif
+    }
+
+    private func selectRoom(_ room: Wire.Room) {
+        selected = room
+        compactColumn = .detail
+    }
+
+    private var supportsDirect: Bool { capabilities.contains("native_direct") }
+
+    private var newChatButton: some View {
+        Button {
+            peopleQuery = ""
+            showingCreate = false
+            showingNewChat = true
+        } label: {
+            Image(systemName: "plus").font(.body.weight(.medium))
+        }
+        .accessibilityLabel(Text(Strings.RoomList.newConversation))
+    }
+
+    private var newChat: some View {
+        NavigationStack {
+            List {
+                if peopleQuery.isEmpty {
+                    Section {
+                        if supportsDirect {
+                            NavigationLink {
+                                IskraXGroupInviteContactView(account: account, room: nil, startsDirect: true,
+                                                             onOpenDirect: openFromNewChat, onInvite: { room, _ in
+                                    if let index = rooms.firstIndex(where: { $0.id == room.id }) { rooms[index] = room }
+                                    else { rooms.insert(room, at: 0) }
+                                })
+                            } label: {
+                                NewChatActionRow(title: Text(IskraXGroupStrings.text("New direct chat")), systemImage: "person")
+                            }
+                        }
+                        Button {
+                            name = ""
+                            showingCreate = true
+                        } label: {
+                            NewChatActionRow(title: Text(Strings.RoomList.New.createRoom), systemImage: "person.3")
+                        }
+                    }
+                }
+                let contacts = rooms.filter { room in
+                    room.status == .active && room.direct?.hasPeer == true && room.direct?.blocked == false &&
+                    (peopleQuery.isEmpty || room.name.localizedCaseInsensitiveContains(peopleQuery))
+                }
+                if !contacts.isEmpty {
+                    Section {
+                        ForEach(contacts.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) { room in
+                            Button { openFromNewChat(room) } label: { Text(room.name) }
+                        }
+                    } header: {
+                        Text(Strings.RoomList.New.yourChats)
+                    }
+                } else if !peopleQuery.isEmpty {
+                    Text(Strings.RoomList.New.nobodyFound).foregroundStyle(.secondary)
+                }
+            }
+            .listStyle(.plain)
+            #if os(iOS)
+            .searchable(text: $peopleQuery, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: Text(Strings.RoomList.New.searchPrompt))
+            #else
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: Theme.Spacing.normal) {
+                    Text(Strings.RoomList.newChat).font(.headline).accessibilityAddTraits(.isHeader)
+                    SheetSearchField(text: $peopleQuery, prompt: Strings.RoomList.New.searchPrompt)
+                }
+                .padding(Theme.Spacing.roomy)
+            }
+            .toolbar(removing: .title)
+            #endif
+            .autocorrectionDisabled()
+            .scrollDismissesKeyboard(.immediately)
+            .navigationTitle(Text(Strings.RoomList.newChat))
+            .toolbarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(String(app: Strings.Folders.cancel)) { showingNewChat = false }
+                        .disabled(busy)
+                }
+            }
+            .navigationDestination(isPresented: $showingCreate) { newGroup }
+        }
+        #if os(macOS)
+        .frame(minWidth: Theme.Size.listSheetWidth, minHeight: Theme.Size.listSheetHeight)
+        #endif
+    }
+
+    private var newGroup: some View {
+        Form {
+            Section {
+                TextField(String(app: Strings.Room.Manage.namePlaceholder), text: $name)
+                    .focused($groupNameFocused)
+                    .onSubmit { Task { await create() } }
+            } footer: {
+                Label(Strings.RoomList.New.willBeEncrypted, systemImage: "lock.fill")
+            }
+        }
+        .formStyle(.groupedRows)
+        .navigationTitle(Text(Strings.RoomList.newRoom))
+        .toolbarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                if busy { ProgressView() }
+                else {
+                    Button(String(app: Strings.RoomList.New.create)) { Task { await create() } }
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .disabled(busy)
+        .interactiveDismissDisabled(busy)
+        .onAppear { groupNameFocused = true }
+        .alert(String(app: Strings.Problem.title), isPresented: $groupCreationFailed) {
+            Button(String(app: Strings.Room.tryAgain)) { Task { await create() } }
+            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        }
+    }
+
+    private func openFromNewChat(_ room: Wire.Room) {
+        createdRoom = room
+        showingNewChat = false
+    }
+
+    private func finishNewChat() {
+        guard let room = createdRoom else { return }
+        createdRoom = nil
+        archived = organization.settings?.archivedRooms.contains(room.id) == true
+        folder = nil
+        favoriteFocus = nil
+        selectRoom(room)
     }
 
     private func finishDirectSetup() {
@@ -624,7 +870,7 @@ struct IskraXGroupWorkspaceView: View {
             archived = organization.settings?.archivedRooms.contains(room.id) == true
             folder = nil
             favoriteFocus = nil
-            selected = room
+            selectRoom(room)
         } else {
             Task { await load() }
         }
@@ -672,10 +918,11 @@ struct IskraXGroupWorkspaceView: View {
                 return
             }
             favoriteFocus = nil
-            selected = room
+            selectRoom(room)
         } label: {
             HStack(spacing: Theme.Spacing.close) {
-                RoomRow(room: RoomSummary(id: room.id, name: room.name, kind: room.direct == nil ? .group : .direct, privacy: .protected))
+                RoomRow(room: RoomSummary(id: room.id, name: room.name, kind: room.direct == nil ? .group : .direct, privacy: .protected),
+                        compact: sidebarChrome)
                 if room.needsDirectInvitation {
                     Image(systemName: "person.badge.plus").font(.caption).foregroundStyle(.secondary)
                         .accessibilityLabel(IskraXGroupStrings.text("Invite a verified device"))
@@ -755,7 +1002,7 @@ struct IskraXGroupWorkspaceView: View {
                 archived = settings.archivedRooms.contains(room.id)
                 folder = nil
                 favoriteFocus = favorite.message
-                selected = room
+                selectRoom(room)
             } catch is CancellationError {
             } catch { organization.failed = true }
         }
@@ -799,90 +1046,65 @@ struct IskraXGroupWorkspaceView: View {
             let reply = try await Wire.send(.init(command: "create", name: title), via: account)
             guard let room = reply.room, let rooms = reply.rooms, rooms.contains(room) else { throw Wire.Failure.invalid }
             self.rooms = rooms
-            archived = false
-            folder = nil
-            favoriteFocus = nil
-            selected = room
-        } catch { failed = true }
+            openFromNewChat(room)
+        } catch { groupCreationFailed = true }
     }
-}
 
-private struct IskraXGroupSearch: View {
-    typealias Wire = IskraXGroupWire
+    private var hasSearch: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
-    let account: IskraXAccountClient
-    let rooms: [Wire.Room]
-    let open: (Wire.Room, String) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-    @State private var results: [Wire.SearchHit] = []
-    @State private var failed = false
-    @State private var opening = false
-
-    var body: some View {
-        NavigationStack {
-            List(results) { hit in
-                if let room = rooms.first(where: { $0.id == hit.room && !$0.needsDirectInvitation }) {
-                    Button { Task { await validate(hit, in: room) } } label: {
-                        VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
-                            Text(room.name).font(.caption).foregroundStyle(.secondary)
-                            Text(hit.text).lineLimit(3)
-                        }
+    private var searchRows: some View {
+        ForEach(searchHits) { hit in
+            if let room = rooms.first(where: { $0.id == hit.room && !$0.needsDirectInvitation }) {
+                Button { Task { await validate(hit, in: room) } } label: {
+                    VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+                        Text(room.name).font(.caption).foregroundStyle(.secondary)
+                        Text(hit.text).lineLimit(3)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(opening)
                 }
-            }
-            .overlay {
-                if failed {
-                    Text(IskraXGroupStrings.text("Could not search this device"))
-                        .foregroundStyle(.secondary)
-                        .padding()
-                } else if results.isEmpty, !query.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                }
-            }
-            .navigationTitle(IskraXGroupStrings.text("Search messages"))
-            .searchable(text: $query, prompt: Text(IskraXGroupStrings.text("Search messages")))
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(String(app: Strings.Folders.cancel)) { dismiss() }
-                }
+                .buttonStyle(.plain)
+                .disabled(openingSearchHit)
             }
         }
-        .task(id: query) { await lookup(query) }
     }
 
     private func lookup(_ value: String) async {
-        results = []
-        failed = false
+        searchHits = []
+        searchFailed = false
+        searching = false
         guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        searching = true
+        defer { if searchText == value { searching = false } }
         do {
             try await Task.sleep(for: .milliseconds(220))
             let snapshot = try await Wire.send(.init(command: "search", query: value), via: account)
             try Task.checkCancellation()
-            guard query == value, let hits = snapshot.hits else { return }
-            results = hits
+            guard searchText == value, let hits = snapshot.hits else { return }
+            searchHits = hits
         } catch is CancellationError {
         } catch {
-            if query == value { failed = true }
+            if searchText == value { searchFailed = true }
         }
     }
 
     private func validate(_ hit: Wire.SearchHit, in room: Wire.Room) async {
-        guard !opening else { return }
-        opening = true
-        defer { opening = false }
+        guard !openingSearchHit else { return }
+        openingSearchHit = true
+        defer { openingSearchHit = false }
         do {
             let current = try await Wire.send(.init(command: "timeline", room: room.id), via: account)
             if current.messages?.contains(where: { $0.id == hit.message && $0.hasContent }) == true {
-                open(room, hit.message)
+                searchText = ""
+                archived = organization.settings?.archivedRooms.contains(room.id) == true
+                folder = nil
+                favoriteFocus = hit.message
+                selectRoom(room)
             } else {
-                await lookup(query)
+                await lookup(searchText)
             }
         } catch {
-            if !Task.isCancelled { failed = true }
+            if !Task.isCancelled { searchFailed = true }
         }
     }
 }
@@ -1031,6 +1253,8 @@ struct IskraXGroupConversation: View {
             }
         }
         .navigationTitle(presentation?.room.name ?? room.name)
+        .chatWallpaper()
+        .toolbarTitleDisplayMode(.inline)
         #if ISKRA_X_STANDALONE
         .sheet(item: $attachmentTransfer) { transfer in
             IskraXGroupAttachmentSheet(account: account, room: room.id, mode: transfer) { messages in
@@ -1052,6 +1276,12 @@ struct IskraXGroupConversation: View {
                     .disabled(busy)
                 }
             }
+            #if ISKRA_X_STANDALONE
+            IskraXRoomIdentityToolbar(name: presentation?.room.name ?? room.name,
+                                      subtitle: IskraXGroupStrings.text(room.direct == nil ? "Native Iskra X profile" : "Native direct chat")) {
+                if presentation != nil { showingInfo = true }
+            }
+            #else
             ToolbarItem(placement: .principal) {
                 RoomTitle(name: presentation?.room.name ?? room.name, privacy: .protected,
                           subtitle: IskraXGroupStrings.text(room.direct == nil ? "Native Iskra X profile" : "Native direct chat")) {
@@ -1059,6 +1289,7 @@ struct IskraXGroupConversation: View {
                 }
                     .disabled(presentation == nil)
             }
+            #endif
         }
         .task { await load() }
         .onDisappear {
@@ -1455,10 +1686,19 @@ private struct IskraXGroupDetails: View {
         NavigationStack {
             Form {
                 Section {
+                    ProfileHeaderLayout(name: presentation.room.name,
+                                        subtitle: String(app: Strings.Room.participants(presentation.room.memberCount))) {
+                        #if ISKRA_X_STANDALONE
+                        IskraXAvatar(name: presentation.room.name, size: Theme.Size.avatarProfile)
+                        #else
+                        Avatar(name: presentation.room.name, url: nil, size: Theme.Size.avatarProfile)
+                        #endif
+                    }
+                }
+                .profileHeaderRow()
+                Section {
                     Label(IskraXGroupStrings.text(presentation.room.direct == nil ? "Native Iskra X profile" : "Native direct chat"),
                           systemImage: "lock.shield")
-                    Label { Text(Strings.Room.participants(presentation.room.memberCount)) }
-                    icon: { Image(systemName: "person.2") }
                     LabeledContent(IskraXGroupStrings.text("MLS epoch")) {
                         Text(presentation.room.epoch, format: .number.grouping(.never))
                     }

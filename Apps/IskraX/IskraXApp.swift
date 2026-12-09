@@ -12,6 +12,9 @@ extension Bundle {
 @main
 struct IskraXApp: App {
     init() {
+        #if os(macOS)
+        Relaunch.waitForPredecessor()
+        #endif
         #if DEBUG
         if CommandLine.arguments.contains("--verify-storage") {
             do {
@@ -84,6 +87,7 @@ private struct IskraXRoot: View {
     @Environment(\.scenePhase) private var phase
     @AppStorage(AccentTheme.storageKey) private var accent: AccentTheme = .default
     @AppStorage(AppearanceMode.storageKey) private var appearance: AppearanceMode = .system
+    @AppStorage(AppLanguage.key) private var language = ""
     @State private var appLock = AppLock(defaults: .standard)
     @State private var accountViewID = UUID()
 
@@ -95,6 +99,7 @@ private struct IskraXRoot: View {
             .tint(.primary)
             .interfaceWash()
             .environment(\.accent, accent)
+            .environment(\.locale, language.isEmpty ? .current : AppLanguage.locale)
             .environment(\.appLock, appLock)
             .preferredColorScheme(appearance.colorScheme)
             .lockShield(
@@ -109,6 +114,7 @@ private struct IskraXRoot: View {
                 emergency.pinAction = nil
                 emergency.erasingLocalData = false
                 appLock = AppLock(defaults: .standard)
+                WallpaperStore.shared.forget()
                 accountViewID = UUID()
             }
             .onChange(of: phase) { _, phase in
