@@ -1,10 +1,10 @@
-//! Selected origin TLS connector. DNS and proxy selection sit outside it.
+//! Selected origin TLS connector for direct and explicitly proxied paths.
 
 use std::{
-    io::{self, Read, Write},
-    net::{SocketAddr, TcpStream},
+    io::{Read, Write},
+    net::{Ipv6Addr, SocketAddr},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use iskra_x_core::accounts::{live_head, names::SignedNameRecord};
@@ -16,18 +16,26 @@ use crate::{Envelope, RelayFailure, Transport};
 
 #[path = "pinned_live_mail.rs"]
 mod live_mail;
+#[path = "private_route.rs"]
+mod private_route;
+#[cfg(test)]
+#[path = "private_route_tests.rs"]
+mod private_route_tests;
+pub use private_route::PrivateProxy;
+use private_route::{DeadlineSocket, Dialer, tls_host};
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_RELAY_FRAME: usize = 512 * 1024;
 const MAX_LIVE_HTTP: usize = 40 * 1024;
 const MAX_NAMES_HTTP: usize = 2 * 1024 * 1024;
 
-/// One pre-resolved loopback destination and one TLS authority, shared by the WSS and test Blob adapters.
-/// Product endpoints require the provider-supplied route and resolver in the next network phase.
+/// A selected route and TLS authority shared by the pinned WSS and HTTPS
+/// adapters. Only a selected proxy can resolve a proxied destination.
 pub struct PinnedTls {
-    address: SocketAddr,
+    route: Dialer,
     authority: ServerName<'static>,
     host: String,
+    port: u16,
     endpoint: String,
     config: Arc<ClientConfig>,
 }
@@ -35,6 +43,10 @@ pub struct PinnedTls {
 impl PinnedTls {
     pub fn origin(&self) -> &str {
         &self.endpoint
+    }
+
+    pub(crate) fn is_proxied(&self) -> bool {
+        matches!(self.route, Dialer::Proxy(_))
     }
 
     pub fn loopback(
@@ -55,7 +67,7 @@ impl PinnedTls {
         endpoint: &str,
         roots: RootCertStore,
     ) -> Result<Self, RelayFailure> {
-        Self::for_scheme(address, endpoint, roots, "wss")
+        Self::for_scheme(Dialer::Direct(address), endpoint, roots, Some("wss"))
     }
 
     pub(crate) fn https(
@@ -63,35 +75,51 @@ impl PinnedTls {
         endpoint: &str,
         roots: RootCertStore,
     ) -> Result<Self, RelayFailure> {
-        Self::for_scheme(address, endpoint, roots, "https")
+        Self::for_scheme(Dialer::Direct(address), endpoint, roots, Some("https"))
+    }
+
+    /// Tunnel WSS or HTTPS to the original endpoint through the chosen proxy.
+    /// TLS checks the origin certificate and the original hostname or IP.
+    pub fn proxied(
+        proxy: PrivateProxy,
+        endpoint: &str,
+        roots: RootCertStore,
+    ) -> Result<Self, RelayFailure> {
+        Self::for_scheme(Dialer::Proxy(proxy), endpoint, roots, None)
     }
 
     fn for_scheme(
-        address: SocketAddr,
+        route: Dialer,
         endpoint: &str,
         roots: RootCertStore,
-        scheme: &str,
+        scheme: Option<&str>,
     ) -> Result<Self, RelayFailure> {
         let uri: tungstenite::http::Uri = endpoint.parse().map_err(|_| RelayFailure::Rejected)?;
         let host = uri.host().ok_or(RelayFailure::Rejected)?;
-        if uri.scheme_str() != Some(scheme)
-            || uri
-                .authority()
-                .is_none_or(|value| value.as_str().contains('@'))
-            || uri.port_u16().unwrap_or(443) != address.port()
+        let endpoint_authority = uri.authority().ok_or(RelayFailure::Rejected)?.as_str();
+        let port = endpoint_port(endpoint_authority, host)?;
+        if !matches!(uri.scheme_str(), Some("wss" | "https"))
+            || scheme.is_some_and(|required| uri.scheme_str() != Some(required))
+            || !route.usable()
+            || matches!(route, Dialer::Direct(address) if port != address.port())
             || uri.query().is_some()
             || endpoint.contains('#')
         {
             return Err(RelayFailure::Rejected);
         }
-        if !host
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
-        {
+        let valid_host = if tls_host(host) == host {
+            host.len() <= 253
+                && host
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+        } else {
+            tls_host(host).parse::<Ipv6Addr>().is_ok()
+        };
+        if !valid_host {
             return Err(RelayFailure::Rejected);
         }
         let authority =
-            ServerName::try_from(host.to_owned()).map_err(|_| RelayFailure::Rejected)?;
+            ServerName::try_from(tls_host(host).to_owned()).map_err(|_| RelayFailure::Rejected)?;
         let config =
             ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
                 .with_safe_default_protocol_versions()
@@ -99,9 +127,10 @@ impl PinnedTls {
                 .with_root_certificates(roots)
                 .with_no_client_auth();
         Ok(Self {
-            address,
+            route,
             authority,
             host: host.into(),
+            port,
             endpoint: endpoint.into(),
             config: Arc::new(config),
         })
@@ -111,22 +140,10 @@ impl PinnedTls {
         &self,
         cancelled: &'a dyn Fn() -> bool,
     ) -> Result<StreamOwned<ClientConnection, DeadlineSocket<'a>>, RelayFailure> {
-        if cancelled() {
-            return Err(RelayFailure::Cancelled);
-        }
-        let deadline = Instant::now() + TIMEOUT;
-        let socket = TcpStream::connect_timeout(&self.address, TIMEOUT)
-            .map_err(|_| RelayFailure::Unavailable)?;
+        let socket = self.route.open(&self.host, self.port, TIMEOUT, cancelled)?;
         let tls = ClientConnection::new(self.config.clone(), self.authority.clone())
             .map_err(|_| RelayFailure::Rejected)?;
-        Ok(StreamOwned::new(
-            tls,
-            DeadlineSocket {
-                socket,
-                deadline,
-                cancelled,
-            },
-        ))
+        Ok(StreamOwned::new(tls, socket))
     }
 
     pub fn get_test_blob(&self, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, RelayFailure> {
@@ -158,7 +175,7 @@ impl PinnedTls {
     ) -> Result<live_head::Proof, RelayFailure> {
         let body = serde_json::to_vec(&request).map_err(|_| RelayFailure::Rejected)?;
         let mut io = self.connect(cancelled)?;
-        let authority = format!("{}:{}", self.host, self.address.port());
+        let authority = format!("{}:{}", self.host, self.port);
         write!(io, "POST /iskra-x/live-head HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())
             .and_then(|_| io.write_all(&body)).map_err(|_| connection_failed(cancelled))?;
         json_response(io, MAX_LIVE_HTTP, cancelled)
@@ -170,7 +187,7 @@ impl PinnedTls {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<SignedNameRecord>, RelayFailure> {
         let mut io = self.connect(cancelled)?;
-        let authority = format!("{}:{}", self.host, self.address.port());
+        let authority = format!("{}:{}", self.host, self.port);
         write!(io, "GET /iskra-x/names?after={since} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n")
             .map_err(|_| connection_failed(cancelled))?;
         json_response(io, MAX_NAMES_HTTP, cancelled)
@@ -193,6 +210,21 @@ impl PinnedTls {
         )
         .map(|(socket, _)| socket)
         .map_err(|_| connection_failed(cancelled))
+    }
+}
+
+fn endpoint_port(authority: &str, host: &str) -> Result<u16, RelayFailure> {
+    let suffix = authority.strip_prefix(host).ok_or(RelayFailure::Rejected)?;
+    if suffix.is_empty() {
+        return Ok(443);
+    }
+    let port = suffix.strip_prefix(':').ok_or(RelayFailure::Rejected)?;
+    if !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(RelayFailure::Rejected);
+    }
+    match port.parse() {
+        Ok(port) if port != 0 => Ok(port),
+        _ => Err(RelayFailure::Rejected),
     }
 }
 
@@ -350,40 +382,6 @@ impl PinnedTls {
     }
 }
 
-struct DeadlineSocket<'a> {
-    socket: TcpStream,
-    deadline: Instant,
-    cancelled: &'a dyn Fn() -> bool,
-}
-
-impl DeadlineSocket<'_> {
-    fn remaining(&self) -> io::Result<Duration> {
-        if (self.cancelled)() {
-            return Err(io::Error::other("cancelled"));
-        }
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "deadline"));
-        }
-        Ok(remaining)
-    }
-}
-impl Read for DeadlineSocket<'_> {
-    fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
-        self.socket.set_read_timeout(Some(self.remaining()?))?;
-        self.socket.read(data)
-    }
-}
-impl Write for DeadlineSocket<'_> {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.socket.set_write_timeout(Some(self.remaining()?))?;
-        self.socket.write(data)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.socket.flush()
-    }
-}
-
 /// Publishes signed synthetic events to a fixture relay and requires an OK for the exact event ID.
 /// The event kind and content are local to the test and are unsuitable for public relay publication.
 pub struct WebSocketFixtureRelay {
@@ -428,7 +426,10 @@ fn connection_failed(cancelled: &dyn Fn() -> bool) -> RelayFailure {
 mod tests {
     use super::*;
     use rustls::{ServerConfig, ServerConnection, pki_types::PrivatePkcs8KeyDer};
-    use std::{io::BufRead, net::TcpListener};
+    use std::{
+        io::{self, BufRead},
+        net::TcpListener,
+    };
 
     fn fixture() -> (Arc<ServerConfig>, RootCertStore) {
         let certificate =

@@ -9,7 +9,7 @@ use iskra_x_core::accounts::{
 use rusqlite::{Connection, TransactionBehavior, params};
 use rustls::RootCertStore;
 
-use crate::{PinnedTls, RelayFailure, SdkError, storage::apply_key};
+use crate::{PinnedTls, PrivateProxy, RelayFailure, SdkError, storage::apply_key};
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"IXNM");
 const MAX_RECORD_BYTES: usize = 32 * 1024;
@@ -44,6 +44,18 @@ impl NamesMirror {
         roots: RootCertStore,
     ) -> std::result::Result<Self, RelayFailure> {
         Ok(Self(PinnedTls::https(address, origin, roots)?))
+    }
+
+    /// Fetch HTTPS through an explicitly selected proxy with origin TLS.
+    pub fn proxied(
+        proxy: PrivateProxy,
+        origin: &str,
+        roots: RootCertStore,
+    ) -> std::result::Result<Self, RelayFailure> {
+        if !origin.starts_with("https://") {
+            return Err(RelayFailure::Rejected);
+        }
+        Ok(Self(PinnedTls::proxied(proxy, origin, roots)?))
     }
 }
 
@@ -184,6 +196,13 @@ impl NamesStore {
     ) -> Result<NamesCheckpoint> {
         let before = self.checkpoint()?;
         if mirrors.is_empty() || mirrors.len() > MAX_MIRRORS {
+            return Err(SdkError::InvalidRequest.into());
+        }
+        let private = mirrors[0].0.is_proxied();
+        if mirrors
+            .iter()
+            .any(|mirror| mirror.0.is_proxied() != private)
+        {
             return Err(SdkError::InvalidRequest.into());
         }
         for mirror in mirrors {

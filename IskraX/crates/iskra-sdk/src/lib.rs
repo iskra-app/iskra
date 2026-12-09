@@ -20,7 +20,7 @@ pub use storage::{
 pub use storage::{native, native_contacts, native_delivery, native_groups};
 pub use transport::{Envelope, RelayFailure, Route, Routes, TestRelay, Transport};
 
-pub use pinned::{PinnedTls, WebSocketFixtureRelay};
+pub use pinned::{PinnedTls, PrivateProxy, WebSocketFixtureRelay};
 pub use relay_pool::{AuthenticatedRelay, PinnedRelayPool};
 mod account_api;
 pub mod accounts;

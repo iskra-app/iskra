@@ -93,6 +93,10 @@ impl PinnedRelayPool {
         if routes.is_empty() || routes.len() > MAX_ROUTES {
             return Err(RelayFailure::Rejected);
         }
+        let private = routes[0].is_proxied();
+        if routes.iter().any(|route| route.is_proxied() != private) {
+            return Err(RelayFailure::Rejected);
+        }
         let mut origins = BTreeSet::new();
         for route in &routes {
             let uri: tungstenite::http::Uri =
