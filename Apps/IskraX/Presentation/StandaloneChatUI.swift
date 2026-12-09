@@ -377,7 +377,11 @@ struct IskraXTextMessageRow: View {
             ]))
         }
         let date = message.timestamp.formatted(date: .abbreviated, time: .standard)
-        groups.append(.init(actions: [.init(title: Strings.Message.Menu.sentAt(date), systemImage: "clock", manner: .fact)]))
+        let timestamp: LocalizedStringResource = switch message.delivery {
+        case .sending, .failed: "\(date)"
+        default: Strings.Message.Menu.sentAt(date)
+        }
+        groups.append(.init(actions: [.init(title: timestamp, systemImage: "clock", manner: .fact)]))
         return groups
     }
 

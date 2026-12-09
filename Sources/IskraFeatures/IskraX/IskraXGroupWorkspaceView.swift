@@ -1408,17 +1408,16 @@ struct IskraXGroupConversation: View {
         }
         .safeAreaInset(edge: .bottom) {
             if let presentation {
-                if let syncReport, syncReport.status != .synchronized {
-                    syncStatus(syncReport)
-                } else if deliveryUnavailable && presentation.queuedCount > 0 {
-                    Button(IskraXGroupStrings.text("Could not synchronize. Try again")) { scheduleDelivery() }
-                        .font(.caption)
-                }
-                if presentation.canCompose {
-                    VStack(spacing: Theme.Spacing.tight) {
-                        if presentation.queuedCount > 0 && syncReport == nil && !deliveryUnavailable {
-                            Text(presentation.deliveryNotice).font(.caption).foregroundStyle(.secondary)
-                        }
+                VStack(spacing: Theme.Spacing.tight) {
+                    if let syncReport, syncReport.status != .synchronized {
+                        syncStatus(syncReport)
+                    } else if deliveryUnavailable && presentation.queuedCount > 0 {
+                        Button(IskraXGroupStrings.text("Could not synchronize. Try again")) { scheduleDelivery() }
+                            .font(.caption)
+                    } else if presentation.canCompose, presentation.queuedCount > 0, syncReport == nil {
+                        Text(presentation.deliveryNotice).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if presentation.canCompose {
                         #if ISKRA_X_STANDALONE
                         standaloneComposer.disabled(busy || pendingChange != nil)
                         #else
@@ -1434,9 +1433,9 @@ struct IskraXGroupConversation: View {
                             }
                             .font(.caption)
                         }
+                    } else {
+                        Text(presentation.deliveryNotice).padding(Theme.Spacing.roomy)
                     }
-                } else {
-                    Text(presentation.deliveryNotice).padding(Theme.Spacing.roomy)
                 }
             }
         }
