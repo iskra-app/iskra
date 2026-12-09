@@ -1,13 +1,16 @@
 //! Durable, pinned mirror reader for public Iskra Names records.
 
-use std::{net::SocketAddr, path::Path};
+use std::{collections::BTreeMap, net::SocketAddr, path::Path};
 
 use iskra_x_core::accounts::{
-    AccountError, Digest, HybridPublic,
-    names::{Lookup, MAX_PAGE_RECORDS, NamesCheckpoint, NamesRegistry, SignedNameRecord},
+    AccountError, Digest, HybridPublic, HybridSecret,
+    names::{
+        Lookup, MAX_PAGE_RECORDS, NameChange, NamesCheckpoint, NamesRegistry, SignedNameRecord,
+    },
 };
 use rusqlite::{Connection, TransactionBehavior, params};
 use rustls::RootCertStore;
+use serde::Serialize;
 
 use crate::{PinnedTls, PrivateProxy, RelayFailure, SdkError, storage::apply_key};
 
@@ -63,6 +66,11 @@ pub struct NamesStore {
     db: Connection,
     registry: NamesRegistry,
     forked: bool,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct Nip05Names {
+    pub names: BTreeMap<String, String>,
 }
 
 impl NamesStore {
@@ -147,6 +155,54 @@ impl NamesStore {
     pub fn resolve(&self, name: &str, now: u64) -> Result<Lookup> {
         self.checkpoint()?;
         Ok(self.registry.resolve(name, now)?)
+    }
+
+    /// Only the trusted registrar calls this after authorizing a request.
+    /// The signed record is released after the exact previous head is checked
+    /// and the new revision is committed to the sole writer.
+    pub fn issue(
+        &mut self,
+        registrar: &HybridSecret,
+        expected: NamesCheckpoint,
+        change: NameChange,
+        now: u64,
+    ) -> Result<NamesCheckpoint> {
+        if self.checkpoint()? != expected {
+            return Err(AccountError::Checkpoint.into());
+        }
+        let record = self.registry.clone().issue(registrar, change, now)?;
+        self.install_page(&[record], now)
+    }
+
+    pub fn records_after(&self, after: u64) -> Result<Vec<SignedNameRecord>> {
+        if after > self.checkpoint()?.revision {
+            return Err(AccountError::Checkpoint.into());
+        }
+        let after = i64::try_from(after).map_err(|_| SdkError::Storage)?;
+        let mut query = self
+            .db
+            .prepare("SELECT record FROM records WHERE revision>?1 ORDER BY revision LIMIT ?2")?;
+        let rows = query.query_map(params![after, MAX_PAGE_RECORDS as i64], |row| {
+            row.get::<_, Vec<u8>>(0)
+        })?;
+        rows.map(|row| {
+            let record = row?;
+            if record.len() > MAX_RECORD_BYTES {
+                return Err(SdkError::Storage.into());
+            }
+            serde_json::from_slice(&record).map_err(|_| SdkError::Storage.into())
+        })
+        .collect()
+    }
+
+    /// The adapter can serve this as the JSON for a single NIP-05 name query.
+    /// An expired lease cannot vouch for a public identifier.
+    pub fn nip05(&self, name: &str, now: u64) -> Result<Nip05Names> {
+        let mut names = BTreeMap::new();
+        if let Lookup::Current(Some(binding)) = self.resolve(name, now)? {
+            names.insert(name.to_owned(), hex::encode(binding.npub));
+        }
+        Ok(Nip05Names { names })
     }
 
     pub fn install_page(

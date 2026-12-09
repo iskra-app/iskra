@@ -460,20 +460,50 @@ mod tests {
         let signer = HybridSecret::generate().unwrap();
         let public = signer.public_key().clone();
         let pin = registrar_fingerprint(&public).unwrap();
-        let mut writer = NamesRegistry::from_pin(public.clone(), pin).unwrap();
-        let first = writer
+        let directory = tempfile::tempdir().unwrap();
+        let writer_path = directory.path().join("registrar.sqlite3");
+        let key = [85; 32];
+        let mut writer = NamesStore::open(&writer_path, &key, public.clone(), pin, 10).unwrap();
+        let empty = writer.checkpoint().unwrap();
+        let registered = writer
             .issue(
                 &signer,
+                empty,
                 NameChange::Claim {
                     account: [1; 32],
-                    npub: [2; 32],
+                    npub: Keys::generate().public_key().to_bytes(),
                     name: "aurora".into(),
                 },
                 10,
             )
             .unwrap();
-        let mut another_writer = writer.clone();
-        let second = writer.issue(&signer, NameChange::Renew, 11).unwrap();
+        let mut another_writer = NamesRegistry::from_pin(public.clone(), pin).unwrap();
+        another_writer
+            .install(&writer.records_after(0).unwrap(), 10)
+            .unwrap();
+        assert!(matches!(
+            writer.issue(&signer, empty, NameChange::Renew, 11),
+            Err(NamesError::Account(AccountError::Checkpoint))
+        ));
+        assert!(matches!(
+            writer.issue(
+                &HybridSecret::generate().unwrap(),
+                registered,
+                NameChange::Renew,
+                11
+            ),
+            Err(NamesError::Account(AccountError::Authentication))
+        ));
+        let expected = writer
+            .issue(&signer, registered, NameChange::Renew, 11)
+            .unwrap();
+        drop(writer);
+        let writer = NamesStore::open(&writer_path, &key, public.clone(), pin, 11).unwrap();
+        assert_eq!(writer.checkpoint().unwrap(), expected);
+        let nip05 = writer.nip05("aurora", 11).unwrap();
+        assert_eq!(nip05.names.get("aurora").unwrap().len(), 64);
+        assert!(writer.nip05("aurora", 4000).unwrap().names.is_empty());
+        assert_eq!(writer.records_after(registered.revision).unwrap().len(), 1);
         let conflict = another_writer
             .issue(
                 &signer,
@@ -519,14 +549,17 @@ mod tests {
             });
             (mirror, run)
         };
-        let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("names.sqlite3");
-        let key = [85; 32];
         let mut cache = NamesStore::open(&path, &key, public.clone(), pin, 10).unwrap();
         let (redirect, redirected) = listener(0, "307 Temporary Redirect", Vec::new());
-        let (good, served) = listener(0, "200 OK", serde_json::to_vec(&[first, second]).unwrap());
+        let (good, served) = listener(
+            0,
+            "200 OK",
+            serde_json::to_vec(&writer.records_after(0).unwrap()).unwrap(),
+        );
         let head = cache.refresh(&[redirect, good], 11, &|| false).unwrap();
-        assert_eq!(head, writer.checkpoint());
+        assert_eq!(head, expected);
+        assert_eq!(cache.nip05("aurora", 11).unwrap(), nip05);
         redirected.join().unwrap();
         served.join().unwrap();
         drop(cache);
