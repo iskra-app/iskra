@@ -8,6 +8,10 @@ use crate::native_groups::organization_sync_store::{
     OrganizationOutbox, OrganizationPacket, sync_error,
 };
 
+#[cfg(test)]
+#[path = "settings_epoch_research.rs"]
+mod epoch_research;
+
 const VERSION: u8 = 1;
 const MAX_CHALLENGE_SECS: u64 = 120;
 const BOOTSTRAP_OUTBOX: OrganizationOutbox = OrganizationOutbox {
