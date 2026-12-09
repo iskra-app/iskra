@@ -2,6 +2,8 @@
 
 pub mod channel;
 mod crypto;
+#[cfg(test)]
+mod group_ownership_research;
 pub mod delivery;
 pub mod emergency;
 #[cfg(not(target_arch = "wasm32"))]
