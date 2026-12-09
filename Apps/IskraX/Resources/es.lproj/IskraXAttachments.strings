@@ -15,3 +15,6 @@
 "Speech recognition permission is off." = "El permiso de reconocimiento de voz está desactivado.";
 "No speech was recognized." = "No se reconoció ninguna voz.";
 "On-device transcription is unavailable for this file." = "La transcripción en el dispositivo no está disponible para este archivo.";
+"Edited photo" = "Foto editada";
+"Use original photo" = "Usar la foto original";
+"Could not open this photo for editing." = "No se pudo abrir la foto para editarla.";

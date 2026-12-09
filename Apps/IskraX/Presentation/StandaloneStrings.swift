@@ -30,6 +30,26 @@ enum Strings {
         static let noCamera = LocalizedStringResource("qr.noCamera")
     }
 
+    enum PhotoEditor {
+        static let edit = LocalizedStringResource("photoEditor.edit")
+        static let cancel = LocalizedStringResource("photoEditor.cancel")
+        static let done = LocalizedStringResource("photoEditor.done")
+        static let undo = LocalizedStringResource("photoEditor.undo")
+        static let draw = LocalizedStringResource("photoEditor.draw")
+        static let text = LocalizedStringResource("photoEditor.text")
+        static let crop = LocalizedStringResource("photoEditor.crop")
+        static let rotate = LocalizedStringResource("photoEditor.rotate")
+        static let textPrompt = LocalizedStringResource("photoEditor.textPrompt")
+        static let failed = LocalizedStringResource("photoEditor.failed")
+        static let ok = LocalizedStringResource("photoEditor.ok")
+        static let white = LocalizedStringResource("photoEditor.white")
+        static let black = LocalizedStringResource("photoEditor.black")
+        static let red = LocalizedStringResource("photoEditor.red")
+        static let yellow = LocalizedStringResource("photoEditor.yellow")
+        static let green = LocalizedStringResource("photoEditor.green")
+        static let blue = LocalizedStringResource("photoEditor.blue")
+    }
+
     enum RoomList {
         static let newChat = LocalizedStringResource("roomList.newChat")
         static let privateChat = LocalizedStringResource("roomList.privateChat")

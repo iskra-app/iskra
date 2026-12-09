@@ -35,3 +35,21 @@
 "roomList.privateChat" = "受保护的聊天";
 "settings.lockEnable" = "要求输入设备密码";
 "signIn.createAccount" = "创建账户";
+
+"photoEditor.edit" = "编辑照片";
+"photoEditor.cancel" = "取消";
+"photoEditor.done" = "完成";
+"photoEditor.undo" = "撤销";
+"photoEditor.draw" = "绘制";
+"photoEditor.text" = "文字";
+"photoEditor.crop" = "裁剪";
+"photoEditor.rotate" = "旋转";
+"photoEditor.textPrompt" = "请写点什么";
+"photoEditor.failed" = "无法保存更改，照片保持原样";
+"photoEditor.ok" = "好的";
+"photoEditor.white" = "白色";
+"photoEditor.black" = "黑色";
+"photoEditor.red" = "红色";
+"photoEditor.yellow" = "黄色";
+"photoEditor.green" = "绿色";
+"photoEditor.blue" = "蓝色";

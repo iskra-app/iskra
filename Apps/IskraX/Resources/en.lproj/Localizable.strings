@@ -35,3 +35,21 @@
 "roomList.privateChat" = "Private chat";
 "settings.lockEnable" = "Require device passcode";
 "signIn.createAccount" = "Create an account";
+
+"photoEditor.edit" = "Edit photo";
+"photoEditor.cancel" = "Cancel";
+"photoEditor.done" = "Done";
+"photoEditor.undo" = "Undo";
+"photoEditor.draw" = "Draw";
+"photoEditor.text" = "Text";
+"photoEditor.crop" = "Crop";
+"photoEditor.rotate" = "Rotate";
+"photoEditor.textPrompt" = "Write something";
+"photoEditor.failed" = "Couldn’t save the changes. The photo is as it was";
+"photoEditor.ok" = "OK";
+"photoEditor.white" = "White";
+"photoEditor.black" = "Black";
+"photoEditor.red" = "Red";
+"photoEditor.yellow" = "Yellow";
+"photoEditor.green" = "Green";
+"photoEditor.blue" = "Blue";

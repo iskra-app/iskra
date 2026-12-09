@@ -15,3 +15,6 @@
 "Speech recognition permission is off." = "语音识别权限已关闭。";
 "No speech was recognized." = "未识别到语音。";
 "On-device transcription is unavailable for this file." = "此文件无法在设备上转写。";
+"Edited photo" = "已编辑的照片";
+"Use original photo" = "使用原始照片";
+"Could not open this photo for editing." = "无法打开这张照片进行编辑。";

@@ -344,6 +344,46 @@ public actor IskraXAccountClient {
                                    closeOnCancellation: true)
     }
 
+    /// Materialize a verified editor result only while Rust prepares its encrypted copy.
+    public func prepareEditedPhoto(_ photo: Data, room: String, operation: String) async throws
+        -> (reply: Data, fileExtension: String) {
+        try Task.checkCancellation()
+        guard photo.count <= 80 * 1024 * 1024, let suffix = PhotoMetadata.cleanEditedExtension(photo) else {
+            throw IskraXFixtureClient.Failure.invalidResponse
+        }
+        let folder = try Self.lifecycle.withLock {
+            guard id != 0, !recoveryOnly, scope.state == nil,
+                  Self.attachmentSessions.get(attachmentSessionID) != nil else {
+                throw IskraXFixtureClient.Failure.storage
+            }
+            let directory = scope.accountDirectory.appending(component: "Photo-Edit-\(UUID())",
+                                                             directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            return directory
+        }
+        defer { try? removeIfPresent(folder) }
+        let file = folder.appending(component: "edited.\(suffix)")
+        var attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o600]
+        #if os(iOS)
+        attributes[.protectionKey] = FileProtectionType.complete
+        #endif
+        // The parent is unique. If emergency erasure removes it during the write,
+        // this call cannot recreate the path, and the workspace request will fail.
+        guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: attributes) else {
+            throw IskraXFixtureClient.Failure.storage
+        }
+        let handle = try FileHandle(forWritingTo: file)
+        defer { try? handle.close() }
+        try handle.write(contentsOf: photo)
+        try handle.close()
+        let command = try JSONSerialization.data(withJSONObject: [
+            "command": "prepare", "room": room, "operation": operation, "source": file.path
+        ])
+        let reply = try await requestAttachmentWorkspace(command)
+        return (reply, suffix)
+    }
+
     public func stageGroupAttachment(_ body: Data) async throws -> Data {
         try await requestWorkspace(body, sessions: Self.groupSessions, sessionID: groupSessionID,
                                    companion: .attachments)

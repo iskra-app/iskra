@@ -50,6 +50,16 @@ struct IskraXGroupAttachmentSheet: View {
 
     private enum Input { case file, certificate }
 
+    private struct EditingAttachment: Identifiable {
+        let id = UUID()
+        let photo: EditablePhoto
+    }
+
+    private struct EditedPhoto {
+        let bytes: Data
+        let fileExtension: String
+    }
+
     let account: IskraXAccountClient
     let room: String
     let mode: Mode
@@ -61,6 +71,10 @@ struct IskraXGroupAttachmentSheet: View {
     @AppStorage("iskra-x.blossom-route.v1") private var savedRoute = Data()
     @State private var route = Route()
     @State private var source: URL?
+    @State private var editing: EditingAttachment?
+    @State private var editedPhoto: EditedPhoto?
+    @State private var photoTask: Task<Void, Never>?
+    @State private var photoFailed = false
     @State private var operation: String?
     @State private var nonce: String?
     @State private var input = Input.file
@@ -79,13 +93,16 @@ struct IskraXGroupAttachmentSheet: View {
                 switch mode {
                 case .send:
                     Button { pick(.file) } label: {
-                        if let source {
+                        if editedPhoto != nil {
+                            Label { Text(IskraXGroupAttachmentStrings.label("Edited photo")) } icon: { Image(systemName: "photo") }
+                        } else if let source {
                             Label(source.lastPathComponent, systemImage: "doc")
                         } else {
                             Text(IskraXGroupAttachmentStrings.label("Choose a file"))
                         }
                     }
-                    .disabled(task != nil || operation != nil)
+                    .disabled(task != nil || operation != nil || photoTask != nil)
+                    if mayEditPhoto { photoActions }
                 case .download(_, let file):
                     LabeledContent(file.filename,
                                    value: ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file))
@@ -136,20 +153,108 @@ struct IskraXGroupAttachmentSheet: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: input == .file ? [.item] : [.data]) { result in
             loadInput(result)
         }
+        .sheet(item: $editing) { selected in
+            PhotoEditor(photo: selected.photo, onDone: finishPhotoEdit) { editing = nil }
+                .privacySensitive()
+        }
         .onChange(of: phase) { _, next in
-            if next == .background { clearSpeech() }
+            if next == .background {
+                clearSpeech()
+                closePhotoEditor()
+            }
         }
         .onChange(of: speechLocked) { _, locked in
-            if locked { clearSpeech() }
+            if locked {
+                clearSpeech()
+                closePhotoEditor()
+            }
         }
         .onDisappear {
             task?.cancel()
             clearSpeech()
+            closePhotoEditor()
         }
     }
 
     private var speechLocked: Bool {
         appLock?.isLocked == true || IskraXEmergencyPresentation.shared.recoveryOnly
+    }
+
+    private var mayEditPhoto: Bool {
+        guard !speechLocked, let source, let type = UTType(filenameExtension: source.pathExtension) else { return false }
+        return type.conforms(to: .image)
+    }
+
+    private var photoActions: some View {
+        Group {
+            Button { openPhotoEditor() } label: {
+                Label { Text(Strings.PhotoEditor.edit) } icon: { Image(systemName: "pencil") }
+            }
+            if editedPhoto != nil {
+                Button { editedPhoto = nil } label: { Text(IskraXGroupAttachmentStrings.label("Use original photo")) }
+            }
+            if photoTask != nil { ProgressView() }
+            if photoFailed {
+                Text(IskraXGroupAttachmentStrings.label("Could not open this photo for editing."))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .disabled(task != nil || operation != nil || photoTask != nil)
+    }
+
+    private func openPhotoEditor() {
+        guard mayEditPhoto, task == nil, operation == nil, photoTask == nil, let source else { return }
+        photoFailed = false
+        let currentEdit = editedPhoto
+        photoTask = Task {
+            defer { photoTask = nil }
+            do {
+                let bytes: Data
+                if let currentEdit {
+                    bytes = currentEdit.bytes
+                } else {
+                    let reader = Task.detached { try Self.readPhotoForEditing(source) }
+                    bytes = try await withTaskCancellationHandler {
+                        try await reader.value
+                    } onCancel: { reader.cancel() }
+                }
+                try Task.checkCancellation()
+                guard !speechLocked, self.source == source else { return }
+                guard let photo = EditablePhoto(attachmentData: bytes) else { throw IskraXGroupWire.Failure.invalid }
+                editing = EditingAttachment(photo: photo)
+            } catch is CancellationError {
+            } catch { photoFailed = true }
+        }
+    }
+
+    private nonisolated static func readPhotoForEditing(_ url: URL) throws -> Data {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let maximum = 64 * 1024 * 1024
+        let attributes = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard attributes.isRegularFile == true, let size = attributes.fileSize, (1...maximum).contains(size) else {
+            throw IskraXGroupWire.Failure.invalid
+        }
+        let stream = try FileHandle(forReadingFrom: url)
+        defer { try? stream.close() }
+        guard let bytes = try stream.read(upToCount: size + 1), bytes.count == size else {
+            throw IskraXGroupWire.Failure.invalid
+        }
+        return bytes
+    }
+
+    private func finishPhotoEdit(_ data: Data) {
+        defer { editing = nil }
+        guard !speechLocked, let suffix = PhotoMetadata.cleanEditedExtension(data) else {
+            photoFailed = true
+            return
+        }
+        editedPhoto = EditedPhoto(bytes: data, fileExtension: suffix)
+    }
+
+    private func closePhotoEditor() {
+        photoTask?.cancel()
+        editing = nil
     }
 
     private func mayTranscribe(_ file: URL) -> Bool {
@@ -248,7 +353,7 @@ struct IskraXGroupAttachmentSheet: View {
 
     private var mayStart: Bool {
         switch mode {
-        case .send: source != nil && route.configured
+        case .send: source != nil && route.configured && photoTask == nil && editing == nil
         case .download: true
         }
     }
@@ -264,6 +369,8 @@ struct IskraXGroupAttachmentSheet: View {
             switch input {
             case .file:
                 source = file
+                editedPhoto = nil
+                photoFailed = false
             case .certificate:
                 let scoped = file.startAccessingSecurityScopedResource()
                 defer { if scoped { file.stopAccessingSecurityScopedResource() } }
@@ -315,11 +422,20 @@ struct IskraXGroupAttachmentSheet: View {
         let nonce = try nonce ?? IskraXNativeConversationClient.nonce()
         self.operation = operation
         self.nonce = nonce
-        let scoped = source.startAccessingSecurityScopedResource()
-        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        _ = try await request(["command":"prepare", "room":room, "operation":operation, "source":source.path])
+        let filename: String
+        if let editedPhoto {
+            let prepared = try await account.prepareEditedPhoto(editedPhoto.bytes, room: room, operation: operation)
+            guard prepared.fileExtension == editedPhoto.fileExtension else { throw IskraXGroupWire.Failure.invalid }
+            _ = try payload(prepared.reply)
+            filename = "\(source.deletingPathExtension().lastPathComponent).\(prepared.fileExtension)"
+        } else {
+            let scoped = source.startAccessingSecurityScopedResource()
+            defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+            _ = try await request(["command":"prepare", "room":room, "operation":operation, "source":source.path])
+            filename = source.lastPathComponent
+        }
         let published = try await request(["command":"publish_mls", "room":room, "operation":operation,
-                                           "filename":source.lastPathComponent, "route":route])
+                                           "filename":filename, "route":route])
         guard published.ready == true else { throw IskraXGroupWire.Failure.invalid }
         let response = try await IskraXGroupWire.send(.init(command: "send_attachment", room: room, nonce: nonce,
                                                            replyTo: reply, operation: operation),
@@ -332,6 +448,10 @@ struct IskraXGroupAttachmentSheet: View {
         let data = try JSONSerialization.data(withJSONObject: body)
         let output = if restoring { try await account.restoreGroupAttachment(data) }
         else { try await account.requestAttachmentWorkspace(data) }
+        return try payload(output)
+    }
+
+    private func payload(_ output: Data) throws -> Reply.Payload {
         let reply = try JSONDecoder().decode(Reply.self, from: output)
         guard reply.version == 1, reply.error == nil, let payload = reply.data else {
             throw IskraXGroupWire.Failure.invalid

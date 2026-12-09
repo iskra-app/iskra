@@ -15,3 +15,6 @@
 "Speech recognition permission is off." = "音声認識の許可が無効です。";
 "No speech was recognized." = "音声を認識できませんでした。";
 "On-device transcription is unavailable for this file." = "このファイルは端末上で文字起こしできません。";
+"Edited photo" = "編集済みの写真";
+"Use original photo" = "元の写真を使う";
+"Could not open this photo for editing." = "この写真を編集用に開けませんでした。";

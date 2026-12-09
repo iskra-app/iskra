@@ -15,3 +15,6 @@
 "Speech recognition permission is off." = "Speech recognition permission is off.";
 "No speech was recognized." = "No speech was recognized.";
 "On-device transcription is unavailable for this file." = "On-device transcription is unavailable for this file.";
+"Edited photo" = "Edited photo";
+"Use original photo" = "Use original photo";
+"Could not open this photo for editing." = "Could not open this photo for editing.";

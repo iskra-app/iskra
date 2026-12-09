@@ -38,6 +38,7 @@ targets:
         optional: true
       - path: ../../Core/Sources/IskraCore/IskraX
       - path: ../../Core/Sources/IskraCore/Media/OnDeviceSpeech.swift
+      - path: ../../Core/Sources/IskraCore/Media/PhotoMetadata.swift
       - path: ../../Core/Sources/IskraCore/Support/Timeout.swift
       - path: ../../Core/Sources/IskraCore/Security/Keychain.swift
       - path: ../../Core/Sources/IskraCore/Security/AppLock.swift
@@ -45,6 +46,7 @@ targets:
       - path: ../../Core/Sources/IskraCore/Transport/Nostr/Hex.swift
       - path: ../../Sources/IskraFeatures/Settings/LockScreen.swift
       - path: ../../Sources/IskraFeatures/Settings/LockShield.swift
+      - path: ../../Sources/IskraFeatures/Media/PhotoEditor.swift
       - path: ../../Sources/IskraFeatures/Support/PageSheet.swift
       - path: ../../Sources/IskraFeatures/Support/InterfaceWash.swift
       - path: ../../Sources/IskraFeatures/Support/QRCode.swift

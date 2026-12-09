@@ -1,7 +1,11 @@
 import SwiftUI
 import ImageIO
 import UniformTypeIdentifiers
+#if ISKRA_X_STANDALONE
+import OSLog
+#else
 import IskraCore
+#endif
 import IskraDesign
 
 // MARK: - What was done to the photo
@@ -201,15 +205,30 @@ struct EditablePhoto {
     static let exportSide: CGFloat = 4096
 
     init?(data: Data) {
+        self.init(data: data, boundedStill: false)
+    }
+
+    init?(attachmentData: Data) {
+        self.init(data: attachmentData, boundedStill: true)
+    }
+
+    private init?(data: Data, boundedStill: Bool) {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              CGImageSourceGetCount(source) > 0,
-              let preview = Self.upright(source, side: Self.previewSide) else { return nil }
+              CGImageSourceGetCount(source) > 0 else { return nil }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
+        let pixelWidth = properties[kCGImagePropertyPixelWidth] as? CGFloat
+        let pixelHeight = properties[kCGImagePropertyPixelHeight] as? CGFloat
+        if boundedStill {
+            guard CGImageSourceGetCount(source) == 1, let pixelWidth, let pixelHeight,
+                  pixelWidth.isFinite, pixelHeight.isFinite, pixelWidth > 0, pixelHeight > 0,
+                  pixelWidth <= 16_384, pixelHeight <= 16_384, pixelWidth * pixelHeight <= 48_000_000 else { return nil }
+        }
+        guard let preview = Self.upright(source, side: Self.previewSide) else { return nil }
         self.source = source
         self.preview = preview
 
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
-        let width = properties[kCGImagePropertyPixelWidth] as? CGFloat ?? CGFloat(preview.width)
-        let height = properties[kCGImagePropertyPixelHeight] as? CGFloat ?? CGFloat(preview.height)
+        let width = pixelWidth ?? CGFloat(preview.width)
+        let height = pixelHeight ?? CGFloat(preview.height)
         let orientation = properties[kCGImagePropertyOrientation] as? UInt32 ?? 1
         // Orientations 5…8 are the ones on their side: the stored width is the upright height.
         self.size = orientation >= 5 ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
@@ -228,8 +247,7 @@ struct EditablePhoto {
     /// The edited photo, as the bytes of a new file — PNG where the original could be see-through,
     /// JPEG otherwise. Nil if it would not draw.
     ///
-    /// The metadata is gone by construction: this is a new picture, drawn. It still goes through
-    /// `MediaPreparation` at send like any other, which checks that and does not take it on trust.
+    /// The export draws a new picture from pixels. Both send paths verify its metadata before it leaves the device.
     @MainActor
     func render(_ edits: PhotoEdits) -> Data? {
         let longest = max(edits.crop.width, edits.crop.height)
@@ -558,7 +576,11 @@ struct PhotoEditor: View {
         endTyping()
         guard !edits.isUntouched else { return onCancel() }
         guard let data = photo.render(edits) else {
+            #if ISKRA_X_STANDALONE
+            Logger(subsystem: "wtf.iskra.x", category: "media").error("An edited photo would not render")
+            #else
             Log.media.error("an edited photo would not render")
+            #endif
             failed = true
             return
         }
@@ -653,9 +675,11 @@ private extension CGRect {
     }
 }
 
+#if !ISKRA_X_STANDALONE
 /// Which waiting photo the editor is open on, for the room that presents it.
 struct EditingPhoto: Identifiable {
     let id = UUID()
     let attachmentID: PendingAttachment.ID
     let photo: EditablePhoto
 }
+#endif

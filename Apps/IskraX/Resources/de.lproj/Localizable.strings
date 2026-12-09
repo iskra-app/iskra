@@ -35,3 +35,21 @@
 "roomList.privateChat" = "Geschützter Chat";
 "settings.lockEnable" = "Gerätecode verlangen";
 "signIn.createAccount" = "Konto erstellen";
+
+"photoEditor.edit" = "Foto bearbeiten";
+"photoEditor.cancel" = "Abbrechen";
+"photoEditor.done" = "Fertig";
+"photoEditor.undo" = "Rückgängig";
+"photoEditor.draw" = "Zeichnen";
+"photoEditor.text" = "Text";
+"photoEditor.crop" = "Zuschneiden";
+"photoEditor.rotate" = "Drehen";
+"photoEditor.textPrompt" = "Schreiben Sie etwas";
+"photoEditor.failed" = "Die Änderungen ließen sich nicht speichern. Das Foto ist unverändert";
+"photoEditor.ok" = "OK";
+"photoEditor.white" = "Weiß";
+"photoEditor.black" = "Schwarz";
+"photoEditor.red" = "Rot";
+"photoEditor.yellow" = "Gelb";
+"photoEditor.green" = "Grün";
+"photoEditor.blue" = "Blau";

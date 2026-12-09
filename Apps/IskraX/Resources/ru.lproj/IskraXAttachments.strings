@@ -15,3 +15,6 @@
 "Speech recognition permission is off." = "Доступ к распознаванию речи отключён.";
 "No speech was recognized." = "Распознать речь не удалось.";
 "On-device transcription is unavailable for this file." = "Этот файл не удалось расшифровать на устройстве.";
+"Edited photo" = "Отредактированное фото";
+"Use original photo" = "Использовать оригинал";
+"Could not open this photo for editing." = "Не удалось открыть фото для редактирования.";

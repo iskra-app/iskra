@@ -35,3 +35,21 @@
 "roomList.privateChat" = "Защищённый чат";
 "settings.lockEnable" = "Запрашивать код устройства";
 "signIn.createAccount" = "Создать аккаунт";
+
+"photoEditor.edit" = "Изменить фото";
+"photoEditor.cancel" = "Отмена";
+"photoEditor.done" = "Готово";
+"photoEditor.undo" = "Отменить";
+"photoEditor.draw" = "Рисовать";
+"photoEditor.text" = "Текст";
+"photoEditor.crop" = "Обрезать";
+"photoEditor.rotate" = "Повернуть";
+"photoEditor.textPrompt" = "Напишите что-нибудь";
+"photoEditor.failed" = "Не получилось сохранить изменения. Фото осталось как было";
+"photoEditor.ok" = "Понятно";
+"photoEditor.white" = "Белый";
+"photoEditor.black" = "Чёрный";
+"photoEditor.red" = "Красный";
+"photoEditor.yellow" = "Жёлтый";
+"photoEditor.green" = "Зелёный";
+"photoEditor.blue" = "Синий";
