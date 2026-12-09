@@ -61,7 +61,7 @@ struct IskraXProfileEditView: View {
                 Text(Strings.Account.nameHeader)
             }
             Section {
-                Text(npub).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(npub).monospaced().foregroundStyle(.secondary).textSelection(.enabled)
             } header: {
                 Text(verbatim: "Nostr")
             }

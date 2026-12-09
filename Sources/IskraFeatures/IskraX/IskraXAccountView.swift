@@ -293,7 +293,8 @@ struct IskraXAccountView: View {
         Form {
             if let selected {
                 Section {
-                    ProfileHeaderLayout(name: selected.name, subtitle: selected.npub, isSubtitleSelectable: true) {
+                    ProfileHeaderLayout(name: selected.name, subtitle: selected.npub, isSubtitleSelectable: true,
+                                        isSubtitleMonospaced: true) {
                         #if ISKRA_X_STANDALONE
                         IskraXAvatar(name: selected.name, size: Theme.Size.avatarProfile, picture: profilePhoto)
                         #else

@@ -5,6 +5,7 @@ struct ProfileHeaderLayout<Portrait: View>: View {
     let name: String
     let subtitle: String?
     var isSubtitleSelectable = false
+    var isSubtitleMonospaced = false
     var note: LocalizedStringResource?
     var noteIcon: String?
     var noteTint: Color = .secondary
@@ -24,7 +25,7 @@ struct ProfileHeaderLayout<Portrait: View>: View {
 
                 if let subtitle {
                     let line = Text(subtitle)
-                        .font(.subheadline)
+                        .font(isSubtitleMonospaced ? .system(.subheadline, design: .monospaced) : .subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
 
