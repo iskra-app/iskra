@@ -218,13 +218,7 @@ fn read_pending_mail(
     event: &Event,
     unix: u64,
 ) -> Result<WelcomeEnvelope> {
-    let welcome: WelcomeEnvelope = open_local_mail(
-        &workspace.identity,
-        &pending.delivery,
-        event,
-        Purpose::Welcome,
-        unix,
-    )?;
+    let welcome = open_local_welcome(&workspace.identity, &pending.delivery, event, unix)?;
     let target = workspace
         .authority(&pending.delivery.package)?
         .trusted()

@@ -8,6 +8,9 @@ use tls_codec::Serialize as _;
 use super::*;
 use crate::accounts::{Digest, digest, random, registry::Checkpoint};
 
+#[path = "native_welcome_wire.rs"]
+mod welcome_wire;
+
 const VERSION: u8 = 1;
 const MAX_MEMBERS: usize = 16;
 const GROUP_DOMAIN: &[u8] = b"Iskra X native group owner v1\0";

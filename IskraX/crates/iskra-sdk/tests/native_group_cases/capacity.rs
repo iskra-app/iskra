@@ -1,5 +1,8 @@
 use std::time::Instant;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use iskra_x_core::accounts::delivery::{DeliverySecret, MAX_DELIVERY_BYTES, Purpose};
+
 use super::*;
 
 #[test]
@@ -39,10 +42,21 @@ fn sixteen_leaf_group_delivers_and_reopens_a_hundred_encrypted_messages() {
             })
         );
         assert!(sender_store.finish_outgoing(room, pending.id()).unwrap());
-        welcome = pending.welcome_envelope();
+        let next = pending.welcome_envelope().unwrap();
+        if index == 0 {
+            let legacy = serde_json::to_vec(&next).unwrap();
+            assert_eq!(next.encode_delivery().unwrap(), legacy);
+            let decoded = WelcomeEnvelope::decode_delivery(&legacy).unwrap();
+            assert_eq!(serde_json::to_vec(&decoded).unwrap(), legacy);
+        }
+        welcome = Some(next);
     }
     let welcome = welcome.unwrap();
-    let welcome_size = serde_json::to_vec(&welcome).unwrap().len();
+    let legacy = serde_json::to_vec(&welcome).unwrap();
+    assert!(legacy.len() > MAX_DELIVERY_BYTES);
+    let compact = welcome.encode_delivery().unwrap();
+    assert!(compact.starts_with(b"IXW\x02"));
+    assert!(compact.len() <= MAX_DELIVERY_BYTES);
     let admission_time = admission.elapsed();
     let excess = Member::new("Test leaf above the limit", 95);
     assert!(matches!(
@@ -56,11 +70,37 @@ fn sixteen_leaf_group_delivers_and_reopens_a_hundred_encrypted_messages() {
         .chain(peers.iter().map(Member::leaf))
         .collect::<Vec<_>>();
     let receiver = peers.last().unwrap();
+    let secret = DeliverySecret::generate().unwrap();
+    let mailbox = Keys::generate().public_key().to_bytes();
+    let advertisement = secret
+        .advertise(
+            &receiver.proof,
+            &receiver.package,
+            &receiver.device,
+            mailbox,
+            100,
+            1_000,
+        )
+        .unwrap();
+    let route = advertisement
+        .verify(&receiver.proof, &receiver.package, &receiver.ledger, 101)
+        .unwrap();
+    assert!(native_delivery::seal_for_relay(&route, Purpose::Welcome, &legacy, 101).is_err());
+    let carrier = native_delivery::seal_for_relay(&route, Purpose::Welcome, &compact, 101).unwrap();
+    let carrier_size = serde_json::to_vec(&carrier).unwrap().len();
+    assert!(carrier_size < 512 * 1024);
+    let hpke_size = STANDARD.decode(carrier.content.as_bytes()).unwrap().len();
+    let (purpose, opened) =
+        native_delivery::open_from_relay(&secret, &route, &carrier, 101).unwrap();
+    assert_eq!(purpose, Purpose::Welcome);
+    assert_eq!(opened.as_slice(), compact);
+    let received = WelcomeEnvelope::decode_delivery(&opened).unwrap();
+    assert_eq!(serde_json::to_vec(&received).unwrap(), legacy);
     let joined = NativeGroup::join(
         receiver_package,
         receiver.leaf(),
         Invitation {
-            welcome: &welcome,
+            welcome: &received,
             roster: &roster,
         },
     )
@@ -134,11 +174,12 @@ fn sixteen_leaf_group_delivers_and_reopens_a_hundred_encrypted_messages() {
         Some(format!("{MESSAGE_COUNT} {marker}").as_str())
     );
     eprintln!(
-        "{LEAF_COUNT} leaves; prepare {} ms; add {} ms; join {} ms; Welcome {} bytes; {MESSAGE_COUNT} messages {} ms; max signed carrier {} bytes",
+        "{LEAF_COUNT} leaves; prepare {} ms; add {} ms; open and join {} ms; Welcome {} legacy / {} compact / {hpke_size} HPKE / {carrier_size} signed carrier bytes; {MESSAGE_COUNT} messages {} ms; max message carrier {} bytes",
         preparing.as_millis(),
         admission_time.as_millis(),
         join_time.as_millis(),
-        welcome_size,
+        legacy.len(),
+        compact.len(),
         exchange_time.as_millis(),
         largest_carrier
     );

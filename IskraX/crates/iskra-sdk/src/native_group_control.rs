@@ -6,6 +6,7 @@ use iskra_x_core::{
     native_mls::group::{CommitEnvelope, GroupAction, MemberIdentity, TransitionIntent},
 };
 use nostr::prelude::{Keys, PublicKey};
+use zeroize::Zeroizing;
 
 #[path = "native_group_invitation.rs"]
 mod invitation;
@@ -234,9 +235,9 @@ pub fn stage_selected_group_control<C: Clock>(
                 let commit = serde_json::to_vec(&commit).map_err(|_| SdkError::Storage)?;
                 let encoded_welcome = welcome
                     .as_ref()
-                    .map(serde_json::to_vec)
+                    .map(WelcomeEnvelope::encode_delivery)
                     .transpose()
-                    .map_err(|_| SdkError::Storage)?;
+                    .map_err(map_mls)?;
                 for (member, route) in verified {
                     let (purpose, bytes) = if welcome.as_ref().is_some_and(|x| x.target == member) {
                         (
@@ -583,20 +584,30 @@ impl LocalGroupControlDelivery {
     }
 }
 
-fn open_local_mail<T: serde::de::DeserializeOwned>(
+fn open_local_mail(
     identity: &NativeIdentity<'_>,
     delivery: &LocalGroupControlDelivery,
     event: &Event,
     expected: Purpose,
     unix: u64,
-) -> Result<T> {
+) -> Result<Zeroizing<Vec<u8>>> {
     let address = delivery.verify(identity, unix)?;
     let (purpose, bytes) =
         native_delivery::open_from_relay(&delivery.secret, &address, event, unix)?;
     if purpose != expected {
         return Err(SdkError::Policy);
     }
-    serde_json::from_slice(&bytes).map_err(|_| SdkError::InvalidRequest)
+    Ok(bytes)
+}
+
+fn open_local_welcome(
+    identity: &NativeIdentity<'_>,
+    delivery: &LocalGroupControlDelivery,
+    event: &Event,
+    unix: u64,
+) -> Result<WelcomeEnvelope> {
+    let bytes = open_local_mail(identity, delivery, event, Purpose::Welcome, unix)?;
+    WelcomeEnvelope::decode_delivery(&bytes).map_err(map_mls)
 }
 
 pub fn open_selected_group_welcome(
@@ -606,7 +617,7 @@ pub fn open_selected_group_welcome(
     unix: u64,
 ) -> std::result::Result<WelcomeEnvelope, WorkspaceError> {
     with_selected_native(account, |identity| {
-        open_local_mail(&identity, delivery, event, Purpose::Welcome, unix)
+        open_local_welcome(&identity, delivery, event, unix)
     })?
     .map_err(WorkspaceError::Group)
 }
@@ -623,8 +634,9 @@ pub fn ingest_selected_group_control<C: Clock>(
     at: GroupControlTime,
 ) -> std::result::Result<ControlOutcome, WorkspaceError> {
     with_selected_native(account, |identity| {
+        let bytes = open_local_mail(&identity, delivery, event, Purpose::Control, at.unix)?;
         let envelope: CommitEnvelope =
-            open_local_mail(&identity, delivery, event, Purpose::Control, at.unix)?;
+            serde_json::from_slice(&bytes).map_err(|_| SdkError::InvalidRequest)?;
         let author = store.authorize_native_contact(sender, at.monotonic)?;
         let action = action.authorize(store, at.monotonic)?;
         let mut workspace = Workspace::open(store.native_groups(), identity, false)?;
