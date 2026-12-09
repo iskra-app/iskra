@@ -1525,6 +1525,81 @@ mod tests {
     }
 
     #[test]
+    fn v15_search_migration_indexes_only_current_verified_text() {
+        let _fixture = ACCOUNT_FIXTURES.lock().unwrap();
+        let directory = tempdir().unwrap();
+        let account_path = directory.path().join("account.sqlite3");
+        let group_path = directory.path().join("groups.sqlite3");
+        let account_file = CString::new(account_path.to_str().unwrap()).unwrap();
+        let group_file = CString::new(group_path.to_str().unwrap()).unwrap();
+        let group_key = [122; 32];
+        let account = unsafe { iskra_x_account_open(account_file.as_ptr(), [121; 32].as_ptr()) };
+        register(account, "Migrating search workspace");
+        let open = || unsafe {
+            iskra_x_group_workspace_open(account, group_file.as_ptr(), group_key.as_ptr())
+        };
+        let workspace = open();
+        let created = group(
+            workspace,
+            json!({"command":"create","name":"Existing group"}),
+        );
+        let room = created["data"]["room"]["id"].as_str().unwrap();
+        let initial = group(
+            workspace,
+            json!({"command":"send","room":room,"nonce":hex::encode([123;32]),"text":"lavender"}),
+        );
+        let edited = initial["data"]["messages"][0]["id"].as_str().unwrap();
+        let changed = group(
+            workspace,
+            json!({"command":"change_message","room":room,"nonce":hex::encode([124;32]),
+                   "event_id":edited,"change":{"kind":"edit","text":"magnolia"}}),
+        );
+        assert!(changed["error"].is_null(), "{changed}");
+        let another = group(
+            workspace,
+            json!({"command":"send","room":room,"nonce":hex::encode([125;32]),"text":"carnation"}),
+        );
+        let removed = another["data"]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|line| line["text"] == "carnation")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap();
+        let redacted = group(
+            workspace,
+            json!({"command":"change_message","room":room,"nonce":hex::encode([126;32]),
+                   "event_id":removed,"change":{"kind":"delete"}}),
+        );
+        assert!(redacted["error"].is_null(), "{redacted}");
+        iskra_x_group_workspace_close(workspace);
+        {
+            let mut store = Store::open(&group_path, &group_key, SystemClock).unwrap();
+            let db = store.native_groups().db;
+            db.execute_batch(
+                "DROP TABLE native_group_search; DROP TABLE native_group_search_rows;
+                 PRAGMA user_version=15;",
+            )
+            .unwrap();
+        }
+        let workspace = open();
+        let search = |query| group(workspace, json!({"command":"search","query":query}));
+        assert_eq!(
+            search("magnol")["data"]["hits"],
+            json!([{"room":room,"message":edited,"text":"magnolia"}])
+        );
+        assert_eq!(search("lavend")["data"]["hits"], json!([]));
+        assert_eq!(search("carnat")["data"]["hits"], json!([]));
+        assert_eq!(
+            group(workspace, json!({"command":"timeline","room":room}))["data"]["messages"],
+            redacted["data"]["messages"],
+        );
+        iskra_x_group_workspace_close(workspace);
+        iskra_x_account_close(account);
+    }
+
+    #[test]
     fn account_bound_drafts_reopen_and_settings_room_stays_separate() {
         let _fixture = ACCOUNT_FIXTURES.lock().unwrap();
         let directory = tempdir().unwrap();
