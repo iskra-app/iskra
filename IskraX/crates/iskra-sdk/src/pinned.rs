@@ -327,12 +327,25 @@ impl PinnedTls {
         since: Timestamp,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<Event>, RelayFailure> {
+        let filter = json!({"kinds":[kind.as_u16()], (format!("#{tag}")):[value], "since":since.as_secs(), "limit":64});
+        self.history(filter, cancelled, |event| {
+            event.kind == kind
+                && event.created_at >= since
+                && event.tags.iter().any(|entry| matches!(entry.as_slice(), [name, content, ..] if name == tag && content == value))
+        })
+    }
+
+    pub(crate) fn history(
+        &self,
+        filter: Value,
+        cancelled: &dyn Fn() -> bool,
+        matches: impl Fn(&Event) -> bool,
+    ) -> Result<Vec<Event>, RelayFailure> {
         use tungstenite::Message;
 
         let id = hex::encode(
             iskra_x_core::accounts::random::<16>().map_err(|_| RelayFailure::Unavailable)?,
         );
-        let filter = json!({"kinds":[kind.as_u16()], (format!("#{tag}")):[value], "since":since.as_secs(), "limit":64});
         let mut socket = self.websocket(cancelled)?;
         socket
             .send(Message::Text(json!(["REQ", id, filter]).to_string().into()))
@@ -363,12 +376,7 @@ impl PinnedTls {
                         response.into_iter().last().expect("three response fields"),
                     )
                     .map_err(|_| RelayFailure::Rejected)?;
-                    if event.kind == kind
-                        && event.created_at >= since
-                        && event.tags.iter().any(|entry| matches!(entry.as_slice(), [name, content, ..] if name == tag && content == value))
-                        && event.verify().is_ok()
-                        && seen.insert(event.id)
-                    {
+                    if matches(&event) && event.verify().is_ok() && seen.insert(event.id) {
                         if events.len() == 64 {
                             return Err(RelayFailure::Rejected);
                         }

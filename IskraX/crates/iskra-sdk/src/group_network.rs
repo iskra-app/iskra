@@ -15,7 +15,7 @@ use iskra_x_core::{
     messages::EventId,
     native_mls::group::{GroupAction, MemberIdentity, TransitionIntent},
 };
-use nostr::prelude::Timestamp;
+use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Kind, Timestamp};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -27,6 +27,8 @@ use crate::{
 
 const SYNC_DEADLINE: Duration = Duration::from_secs(12);
 
+#[path = "group_directory.rs"]
+pub(crate) mod directory;
 #[path = "group_settings.rs"]
 pub(crate) mod settings;
 #[path = "group_transport.rs"]
@@ -242,6 +244,132 @@ fn load_relay(db: &Connection) -> Result<Option<PinnedRelayPool>> {
     PinnedRelayPool::new(routes)
         .map(Some)
         .map_err(|_| SdkError::InvalidRequest)
+}
+
+pub(crate) fn publish_profile<C: Clock>(
+    account: u64,
+    store: &mut Store<C>,
+    expected: Digest,
+    name: &str,
+    picture: Option<&str>,
+    closed: &dyn Fn() -> bool,
+) -> std::result::Result<Value, WorkspaceError> {
+    let name = crate::accounts::profile_name(name)?;
+    let keys = crate::account_api::profile_transport(account, expected)?;
+    let author = keys.public_key();
+    let kind = Kind::Metadata;
+    let routes = with_selected_native(account, |identity| -> Result<_> {
+        let workspace = Workspace::open(store.native_groups(), identity, false)?;
+        connected_routes(workspace.groups.db)
+    })??;
+    let deadline = Instant::now() + SYNC_DEADLINE;
+    let stop = || closed() || Instant::now() >= deadline;
+    let now = wall_seconds()?;
+    let mut latest = None;
+    let mut snapshots = 0;
+    for route in &routes {
+        if let Ok(events) = route.history(
+            json!({"authors":[author.to_hex()],"kinds":[kind.as_u16()],"limit":1}),
+            &stop,
+            |event| event.kind == kind && event.pubkey == author,
+        ) {
+            snapshots += 1;
+            for event in events {
+                if latest.as_ref().is_none_or(|old: &Event| {
+                    (event.created_at, std::cmp::Reverse(event.id))
+                        > (old.created_at, std::cmp::Reverse(old.id))
+                }) {
+                    latest = Some(event);
+                }
+            }
+        }
+    }
+    if snapshots == 0 || stop() {
+        return Err(WorkspaceError::Relay(RelayFailure::Unavailable));
+    }
+    let (content, at) = profile_content(latest.as_ref(), name, picture, now)?;
+    let event = EventBuilder::new(kind, content)
+        .custom_created_at(Timestamp::from(at))
+        .finalize(&keys)
+        .map_err(|_| SdkError::Storage)?;
+    if crate::account_api::profile_transport(account, expected)?.public_key() != author {
+        return Err(SdkError::Policy.into());
+    }
+    PinnedRelayPool::new(routes)
+        .and_then(|relay| relay.publish_event(&event, &stop))
+        .map_err(WorkspaceError::Relay)?;
+    Ok(json!({"published":true}))
+}
+
+fn profile_content(
+    latest: Option<&Event>,
+    name: &str,
+    picture: Option<&str>,
+    now: u64,
+) -> Result<(String, u64)> {
+    let (mut fields, at) = if let Some(event) = latest {
+        if event.content.len() > 16 * 1024 || event.created_at.as_secs() > now.saturating_add(5) {
+            return Err(SdkError::Policy);
+        }
+        (
+            serde_json::from_str::<serde_json::Map<String, Value>>(&event.content)
+                .map_err(|_| SdkError::Policy)?,
+            now.max(event.created_at.as_secs().saturating_add(1)),
+        )
+    } else {
+        (serde_json::Map::new(), now)
+    };
+    fields.insert("name".into(), json!(name));
+    if fields.contains_key("display_name") {
+        fields.insert("display_name".into(), json!(name));
+    }
+    if let Some(picture) = picture {
+        if picture.is_empty() {
+            fields.remove("picture");
+        } else {
+            let url: tungstenite::http::Uri =
+                picture.parse().map_err(|_| SdkError::InvalidRequest)?;
+            if picture.len() > 1024
+                || url.scheme_str() != Some("https")
+                || url
+                    .authority()
+                    .is_none_or(|authority| authority.as_str().contains('@'))
+            {
+                return Err(SdkError::InvalidRequest);
+            }
+            fields.insert("picture".into(), json!(picture));
+        }
+    }
+    let encoded = serde_json::to_string(&fields).map_err(|_| SdkError::Storage)?;
+    if encoded.len() > 16 * 1024 {
+        return Err(SdkError::InvalidRequest);
+    }
+    Ok((encoded, at))
+}
+
+#[cfg(test)]
+#[test]
+fn profile_keeps_unedited_nostr_metadata_and_validates_avatar_links() {
+    let keys = nostr::prelude::Keys::generate();
+    let old = EventBuilder::new(Kind::Metadata, json!({
+        "name":"old", "display_name":"Old", "about":"bio", "picture":"https://example.test/old.png"
+    }).to_string())
+        .custom_created_at(Timestamp::from(100))
+        .finalize(&keys).unwrap();
+    let (updated, at) = profile_content(Some(&old), "New", None, 100).unwrap();
+    let updated: Value = serde_json::from_str(&updated).unwrap();
+    assert_eq!(at, 101);
+    assert_eq!(updated["about"], "bio");
+    assert_eq!(updated["picture"], "https://example.test/old.png");
+    assert_eq!(updated["display_name"], "New");
+    assert!(profile_content(Some(&old), "New", Some("http://example.test"), 100).is_err());
+    let (removed, _) = profile_content(Some(&old), "New", Some(""), 101).unwrap();
+    assert!(
+        serde_json::from_str::<Value>(&removed)
+            .unwrap()
+            .get("picture")
+            .is_none()
+    );
 }
 
 fn load_card(db: &Connection, member: MemberIdentity) -> Result<Option<ContactCard>> {

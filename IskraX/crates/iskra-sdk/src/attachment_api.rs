@@ -73,6 +73,8 @@ enum Request {
         operation: String,
         room: String,
         filename: String,
+        #[serde(default)]
+        sticker: bool,
         route: Route,
     },
     RestoreMls {
@@ -482,12 +484,13 @@ impl Workspace {
                 operation,
                 room,
                 filename,
+                sticker,
                 route,
             } => {
                 let (operation, room) = ids(&operation, &room)?;
                 session.with_transport(group_handle, room, true, |proxy, cancelled| {
                     let mut connector = route.connector(self.keys.clone(), proxy)?;
-                    let published = self.transfers.publish(
+                    let published = self.transfers.publish_with_sticker(
                         AttachmentUpload {
                             room: ConversationId(room),
                             operation,
@@ -497,6 +500,7 @@ impl Workspace {
                         },
                         &mut connector,
                         cancelled,
+                        sticker,
                     )?;
                     check_selected(session, cancelled)?;
                     self.scope_db.execute(

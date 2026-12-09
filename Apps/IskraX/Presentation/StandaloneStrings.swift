@@ -13,6 +13,21 @@ enum Strings {
     enum Account {
         static let settings = LocalizedStringResource("account.settings")
         static let signOut = LocalizedStringResource("account.signOut")
+        static let edit = LocalizedStringResource("account.edit")
+        static let nameHeader = LocalizedStringResource("account.nameHeader")
+        static let namePlaceholder = LocalizedStringResource("account.namePlaceholder")
+        static let save = LocalizedStringResource("account.save")
+    }
+    enum Picture {
+        static let edit = LocalizedStringResource("picture.edit")
+        static let change = LocalizedStringResource("picture.change")
+        static let remove = LocalizedStringResource("picture.remove")
+    }
+    enum AvatarCrop {
+        static let title = LocalizedStringResource("avatarCrop.title")
+        static let zoom = LocalizedStringResource("avatarCrop.zoom")
+        static let cancel = LocalizedStringResource("avatarCrop.cancel")
+        static let done = LocalizedStringResource("avatarCrop.done")
     }
     enum Accounts { static let add = LocalizedStringResource("accounts.add") }
     enum Notifications {
@@ -288,6 +303,9 @@ enum Strings {
         static let privateChat = LocalizedStringResource("roomList.privateChat")
         enum New {
             static let createRoom = LocalizedStringResource("roomList.new.createRoom")
+            static let publicRooms = LocalizedStringResource("roomList.new.publicRooms")
+            static let roomsPrompt = LocalizedStringResource("roomList.new.roomsPrompt")
+            static let noRooms = LocalizedStringResource("roomList.new.noRooms")
             static let create = LocalizedStringResource("roomList.new.create")
             static let searchPrompt = LocalizedStringResource("roomList.new.searchPrompt")
             static let yourChats = LocalizedStringResource("roomList.new.yourChats")

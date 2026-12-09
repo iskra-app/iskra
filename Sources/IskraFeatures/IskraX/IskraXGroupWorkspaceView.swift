@@ -88,9 +88,12 @@ enum IskraXGroupWire {
     struct Attachment: Decodable, Equatable {
         let filename: String
         let bytes: Int64
+        let sticker: Bool?
     }
 
     struct Snapshot: Decodable {
+        let published: Bool?
+        let publicRooms: [PublicRoom]?
         let capabilities: [String]?
         let room: Room?
         let rooms: [Room]?
@@ -312,9 +315,16 @@ enum IskraXGroupWire {
         let error: String?
     }
 
+    struct PublicRoom: Decodable, Identifiable {
+        let id: String
+        let name: String
+        let publisher: String
+    }
+
     struct Request: Encodable {
         let command: String
         var name: String?
+        var picture: String?
         var room: String?
         var nonce: String?
         var text: String?
@@ -337,6 +347,7 @@ enum IskraXGroupWire {
         var operation: String?
         var allowed: Bool?
         var query: String?
+        var listed: Bool?
     }
 
     static func send(_ request: Request, via client: IskraXAccountClient, includesAttachment: Bool = false) async throws -> Snapshot {
@@ -463,6 +474,7 @@ struct IskraXGroupWorkspaceView: View {
 
     let account: IskraXAccountClient
     let profileName: String?
+    let profilePhoto: Data?
     let onSettings: ((SettingsContext) -> Void)?
     @State private var compactColumn: NavigationSplitViewColumn = .sidebar
     #if os(iOS)
@@ -498,10 +510,11 @@ struct IskraXGroupWorkspaceView: View {
     @State private var name = ""
     @State private var closing: Task<Void, Never>?
 
-    init(account: IskraXAccountClient, profileName: String? = nil,
+    init(account: IskraXAccountClient, profileName: String? = nil, profilePhoto: Data? = nil,
          onSettings: ((SettingsContext) -> Void)? = nil) {
         self.account = account
         self.profileName = profileName
+        self.profilePhoto = profilePhoto
         self.onSettings = onSettings
         _drafts = State(initialValue: IskraXGroupDrafts(account: account))
         _organization = State(initialValue: IskraXGroupOrganization(account: account))
@@ -613,7 +626,7 @@ struct IskraXGroupWorkspaceView: View {
                     ToolbarItem(placement: .primaryAction) {
                         NavigationPortraitButton(title: Text(Strings.Account.settings), action: openSettings) {
                             #if ISKRA_X_STANDALONE
-                            IskraXAvatar(name: profileName, size: Theme.Size.avatarToolbar)
+                            IskraXAvatar(name: profileName, size: Theme.Size.avatarToolbar, picture: profilePhoto)
                             #else
                             Avatar(name: profileName, url: nil, size: Theme.Size.avatarToolbar, seed: profileName)
                             #endif
@@ -771,6 +784,15 @@ struct IskraXGroupWorkspaceView: View {
                         } label: {
                             NewChatActionRow(title: Text(Strings.RoomList.New.createRoom), systemImage: "person.3")
                         }
+                        #if ISKRA_X_STANDALONE
+                        if capabilities.contains("public_room_directory") {
+                            NavigationLink {
+                                IskraXPublicRooms(account: account)
+                            } label: {
+                                NewChatActionRow(title: Text(Strings.RoomList.New.publicRooms), systemImage: "globe")
+                            }
+                        }
+                        #endif
                     }
                 }
                 let contacts = rooms.filter { room in
@@ -1156,6 +1178,9 @@ struct IskraXGroupConversation: View {
     @State private var queuedReceipts: Set<String> = []
     #if ISKRA_X_STANDALONE
     @State private var attachmentTransfer: IskraXGroupAttachmentSheet.Mode?
+    @State private var showingStickers = false
+    @State private var pickedSticker: Data?
+    @State private var stickerPreviews: [String: Data] = [:]
     #endif
 
     init(account: IskraXAccountClient, room: Wire.Room, drafts: IskraXGroupDrafts,
@@ -1257,12 +1282,26 @@ struct IskraXGroupConversation: View {
         .toolbarTitleDisplayMode(.inline)
         #if ISKRA_X_STANDALONE
         .sheet(item: $attachmentTransfer) { transfer in
-            IskraXGroupAttachmentSheet(account: account, room: room.id, mode: transfer) { messages in
+            IskraXGroupAttachmentSheet(account: account, room: room.id, mode: transfer, didOpenSticker: { id, bytes in
+                if stickerPreviews.count >= 16 { stickerPreviews.removeAll(keepingCapacity: true) }
+                stickerPreviews[id] = bytes
+            }) { messages in
                 guard let presentation else { return }
                 self.presentation = IskraXGroupPresentation(room: presentation.room, lines: messages,
                                                             capabilities: presentation.capabilities)
                 replyingTo = nil
                 syncReport = nil
+            }
+        }
+        .sheet(isPresented: $showingStickers, onDismiss: {
+            if let pickedSticker {
+                attachmentTransfer = .send(replyingTo, sticker: pickedSticker)
+                self.pickedSticker = nil
+            }
+        }) {
+            IskraXStickerPicker(account: account) { sticker in
+                pickedSticker = sticker
+                showingStickers = false
             }
         }
         #endif
@@ -1446,16 +1485,22 @@ struct IskraXGroupConversation: View {
             onReaction: canReact ? { key in beginReaction(line.id, key: key) } : nil,
             favorite: favoriteAction(line), readHere: readHereAction(line), readReceipt: readReceiptAction(line),
             file: attachmentAction(line),
+            stickerPreview: line.deleted ? nil : stickerPreviews[line.id],
+            saveSticker: line.attachment?.sticker == true && !line.deleted ? {
+                if let file = presentation?.visibleAttachment(for: line) {
+                    attachmentTransfer = .download(line.id, file, saveSticker: true)
+                }
+            } : nil,
             onRetry: !busy && line.retryable == true && presentation?.canCompose == true ? {
                 Task { await retry(line.id) }
             } : nil
         )
     }
 
-    private func attachmentAction(_ line: Wire.Line) -> (name: String, size: String, open: () -> Void)? {
+    private func attachmentAction(_ line: Wire.Line) -> (name: String, size: String, sticker: Bool, open: () -> Void)? {
         guard let file = presentation?.visibleAttachment(for: line) else { return nil }
         let size = ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file)
-        return (file.filename, size, { attachmentTransfer = .download(line.id, file) })
+        return (file.filename, size, file.sticker == true, { attachmentTransfer = .download(line.id, file) })
     }
 
     private func retry(_ id: String) async {
@@ -1494,6 +1539,8 @@ struct IskraXGroupConversation: View {
             }
         }, onChooseAttachment: presentation?.capabilities.contains("native_attachments") == true ? {
             attachmentTransfer = .send(replyingTo)
+        } : nil, onChooseSticker: presentation?.capabilities.contains("native_stickers") == true ? {
+            showingStickers = true
         } : nil)
     }
 
@@ -1741,6 +1788,9 @@ private struct IskraXGroupDetails: View {
                     }
                 }
                 #if ISKRA_X_STANDALONE
+                if presentation.capabilities.contains("public_room_directory"), presentation.room.direct == nil, presentation.canCompose {
+                    IskraXRoomListingSettings(account: account, room: presentation.room.id)
+                }
                 if canArchive {
                     Section {
                         NavigationLink {

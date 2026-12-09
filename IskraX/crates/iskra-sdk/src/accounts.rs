@@ -432,6 +432,27 @@ impl AccountStore {
         Ok(())
     }
 
+    pub fn rename_profile(&mut self, expected: Digest, name: &str) -> Result<()> {
+        self.require_idle()?;
+        let mut account = self.active()?;
+        account.assert_active()?;
+        if account.id()? != expected {
+            return Err(AccountStoreError::WrongIdentity);
+        }
+        account.name = profile_name(name)?.to_owned();
+        save(&self.db, &account)
+    }
+
+    pub(crate) fn profile_transport(&self, expected: Digest) -> Result<Keys> {
+        self.require_idle()?;
+        let account = self.active()?;
+        account.assert_active()?;
+        if account.id()? != expected {
+            return Err(AccountStoreError::WrongIdentity);
+        }
+        transport_keys(&account.nsec)
+    }
+
     fn active(&self) -> Result<LocalAccount> {
         let encoded = self
             .db
@@ -1170,6 +1191,14 @@ impl AccountStore {
     }
 }
 
+pub(crate) fn profile_name(value: &str) -> Result<&str> {
+    let name = value.trim();
+    if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+        return Err(AccountStoreError::InvalidRequest);
+    }
+    Ok(name)
+}
+
 fn transport_keys(bytes: &Digest) -> Result<Keys> {
     Ok(Keys::new(
         SecretKey::from_slice(bytes).map_err(|_| AccountStoreError::WrongIdentity)?,
@@ -1314,6 +1343,33 @@ mod tests {
             .confirm_witness(provision, &evidence, now + 1)
             .unwrap();
         (export, pin, witness)
+    }
+
+    #[test]
+    fn profile_rename_checks_selection_and_preserves_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("accounts");
+        let mut store = AccountStore::open(&path, &KEY).unwrap();
+        create(&mut store, "Original", None);
+        let original = store.list().unwrap().remove(0);
+        let id: Digest = hex::decode(&original.id).unwrap().try_into().unwrap();
+        assert_eq!(
+            store.rename_profile([99; 32], "Wrong").unwrap_err(),
+            AccountStoreError::WrongIdentity
+        );
+        assert!(store.rename_profile(id, "bad\nname").is_err());
+        store.rename_profile(id, " Edited ").unwrap();
+        drop(store);
+        let updated = AccountStore::open(&path, &KEY)
+            .unwrap()
+            .list()
+            .unwrap()
+            .remove(0);
+        assert_eq!(updated.name, "Edited");
+        assert_eq!(
+            (updated.id, updated.npub, updated.revision),
+            (original.id, original.npub, original.revision)
+        );
     }
 
     #[test]

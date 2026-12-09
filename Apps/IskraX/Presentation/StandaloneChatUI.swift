@@ -180,7 +180,9 @@ struct IskraXTextMessageRow: View {
     var favorite: (title: LocalizedStringResource, isSaved: Bool, toggle: () -> Void)?
     var readHere: (title: LocalizedStringResource, mark: () -> Void)?
     var readReceipt: (title: LocalizedStringResource, send: () -> Void)?
-    var file: (name: String, size: String, open: () -> Void)?
+    var file: (name: String, size: String, sticker: Bool, open: () -> Void)?
+    var stickerPreview: Data?
+    var saveSticker: (() -> Void)?
     var onRetry: (() -> Void)?
 
     @AppStorage(MessageLayout.storageKey) private var layout: MessageLayout = .default
@@ -226,14 +228,18 @@ struct IskraXTextMessageRow: View {
             Button { onOpenReply(quote.eventID) } label: { quotation(sender: quote.senderName, text: quote.text) }
                 .buttonStyle(.plain)
         }
-        if let file {
+        if let stickerPreview, let image = Image(mediaData: stickerPreview) {
+            image.resizable().scaledToFit().frame(maxWidth: 140, maxHeight: 140)
+                .accessibilityLabel(Text("iskraX.sticker.title"))
+        } else if let file {
             Button(action: file.open) {
                 Label {
                     VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
-                        Text(file.name)
+                        if file.sticker { Text("iskraX.sticker.title") }
+                        else { Text(file.name) }
                         Text(file.size).font(.caption).foregroundStyle(.secondary)
                     }
-                } icon: { Image(systemName: "doc") }
+                } icon: { Image(systemName: file.sticker ? "face.smiling" : "doc") }
             }
             .buttonStyle(.plain)
         } else {
@@ -271,6 +277,11 @@ struct IskraXTextMessageRow: View {
     }
 
     @ViewBuilder private var messageActions: some View {
+        if let saveSticker {
+            Button(action: saveSticker) {
+                Label("iskraX.sticker.save", systemImage: "face.smiling")
+            }
+        }
         if let onRetry {
             Button(action: onRetry) {
                 Label { Text(Strings.Room.tryAgain) } icon: { Image(systemName: "arrow.clockwise") }
@@ -373,6 +384,7 @@ struct IskraXTextComposer: View {
     var onFocusChange: ((Bool) -> Void)?
     let onSend: () -> Void
     var onChooseAttachment: (() -> Void)?
+    var onChooseSticker: (() -> Void)?
     @FocusState private var draftFocused: Bool
     @State private var selection: TextSelection?
     @ScaledSize(Theme.Size.composerControl) private var control
@@ -412,6 +424,13 @@ struct IskraXTextComposer: View {
                         .padding(.vertical, Theme.Spacing.normal)
                         .frame(minHeight: control)
                         .navigationGlass(in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
+                    if let onChooseSticker, context?.isEditing != true {
+                        Button(action: onChooseSticker) {
+                            ComposerControlIcon(symbol: "face.smiling", size: control)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text("iskraX.sticker.picker"))
+                    }
                     Button(action: onSend) {
                         ComposerControlIcon(symbol: context?.isEditing == true ? "checkmark" : "arrow.up",
                                             size: control, isPrimary: true)

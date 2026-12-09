@@ -360,6 +360,61 @@ public actor IskraXAccountClient {
         }
     }
 
+    func savedStickerIDs() throws -> [String] {
+        try Self.lifecycle.withLock {
+            let folder = try stickerDirectory()
+            guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
+            return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [])
+                .filter { $0.pathExtension == "png" }
+                .map(\.lastPathComponent).sorted(by: >)
+        }
+    }
+
+    func savedSticker(_ id: String) throws -> Data {
+        guard id.utf8.count <= 100, id.hasSuffix(".png"),
+              id.dropLast(4).utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) || $0 == 45 }) else {
+            throw IskraXFixtureClient.Failure.invalidResponse
+        }
+        return try Self.lifecycle.withLock {
+            let file = try stickerDirectory().appending(component: id)
+            let values = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink == false, let size = values.fileSize,
+                  (1...512 * 1024).contains(size) else { throw IskraXFixtureClient.Failure.invalidResponse }
+            let bytes = try Data(contentsOf: file)
+            guard PhotoMetadata.cleanEditedExtension(bytes) == "png" else {
+                throw IskraXFixtureClient.Failure.invalidResponse
+            }
+            return bytes
+        }
+    }
+
+    func saveSticker(_ bytes: Data, identity: String) throws {
+        guard bytes.count <= 512 * 1024, PhotoMetadata.cleanEditedExtension(bytes) == "png" else {
+            throw IskraXFixtureClient.Failure.invalidResponse
+        }
+        try Self.lifecycle.withLock {
+            let folder = try stickerDirectory()
+            guard folder.lastPathComponent == identity else { throw IskraXFixtureClient.Failure.storage }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            let entries = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [])
+            if entries.contains(where: { $0.deletingPathExtension().lastPathComponent.hasSuffix("-" + hash) }) { return }
+            let time = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
+            let file = folder.appending(component: "\(time)-\(hash).png")
+            #if os(iOS)
+            try bytes.write(to: file, options: [.atomic, .completeFileProtection])
+            #else
+            try bytes.write(to: file, options: .atomic)
+            #endif
+        }
+    }
+
+    private func stickerDirectory() throws -> URL {
+        guard id != 0, scope.state == nil else { throw IskraXFixtureClient.Failure.storage }
+        return scope.accountDirectory.appending(component: "stickers", directoryHint: .isDirectory)
+            .appending(component: try selectedWorkspaceIdentity(), directoryHint: .isDirectory)
+    }
+
     func supportsVaultCapture() -> Bool {
         Self.lifecycle.withLock {
             id != 0 && scope.state == nil && library.symbol("iskra_x_vault_capture_open") != nil

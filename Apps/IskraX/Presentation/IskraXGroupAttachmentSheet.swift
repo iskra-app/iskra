@@ -14,13 +14,13 @@ enum IskraXGroupAttachmentStrings {
 
 struct IskraXGroupAttachmentSheet: View {
     enum Mode: Identifiable {
-        case send(String?)
-        case download(String, IskraXGroupWire.Attachment)
+        case send(String?, sticker: Data? = nil)
+        case download(String, IskraXGroupWire.Attachment, saveSticker: Bool = false)
 
         var id: String {
             switch self {
             case .send: "send"
-            case .download(let id, _): id
+            case .download(let id, _, _): id
             }
         }
     }
@@ -67,6 +67,7 @@ struct IskraXGroupAttachmentSheet: View {
     let account: IskraXAccountClient
     let room: String
     let mode: Mode
+    var didOpenSticker: (String, Data) -> Void = { _, _ in }
     let didStage: ([IskraXGroupWire.Line]) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -106,6 +107,10 @@ struct IskraXGroupAttachmentSheet: View {
     @State private var failed = false
     @State private var task: Task<Void, Never>?
     @State private var savedFile: URL?
+    @State private var asSticker = false
+    @State private var stickerPreview: Data?
+    @State private var stickerSaved = false
+    @State private var stickerIdentity: String?
     @State private var showRoute = false
     @State private var speechTask: Task<Void, Never>?
     @State private var transcript: String?
@@ -115,7 +120,10 @@ struct IskraXGroupAttachmentSheet: View {
         NavigationStack {
             Form {
                 switch mode {
-                case .send:
+                case .send(_, let sticker):
+                    if let sticker, let image = Image(mediaData: sticker) {
+                        image.resizable().scaledToFit().frame(height: 110).accessibilityLabel(Text("iskraX.sticker.title"))
+                    } else {
                     Button { pick(.file) } label: {
                         if editedPhoto != nil {
                             Label { Text(IskraXGroupAttachmentStrings.label("Edited photo")) } icon: { Image(systemName: "photo") }
@@ -131,7 +139,12 @@ struct IskraXGroupAttachmentSheet: View {
                     photoLibraryActions
                     if mayEditPhoto { photoActions }
                     voiceActions
-                case .download(_, let file):
+                    if mayEditPhoto {
+                        Toggle("iskraX.sticker.send", isOn: $asSticker).accentControl()
+                            .disabled(task != nil || operation != nil)
+                    }
+                    }
+                case .download(_, let file, _):
                     LabeledContent(file.filename,
                                    value: ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file))
                 }
@@ -155,6 +168,22 @@ struct IskraXGroupAttachmentSheet: View {
                 .disabled(task != nil || !routeLoaded)
 
                 if let savedFile {
+                    if let stickerPreview, let image = Image(mediaData: stickerPreview) {
+                        image.resizable().scaledToFit().frame(height: 140).accessibilityLabel(Text("iskraX.sticker.title"))
+                        Button {
+                            Task {
+                                do {
+                                    guard let stickerIdentity else { throw IskraXGroupWire.Failure.rejected }
+                                    try await account.saveSticker(stickerPreview, identity: stickerIdentity)
+                                    stickerSaved = true
+                                } catch { failed = true }
+                            }
+                        } label: {
+                            Label(LocalizedStringKey(stickerSaved ? "iskraX.sticker.saved" : "iskraX.sticker.save"),
+                                  systemImage: "face.smiling")
+                        }
+                        .disabled(stickerSaved)
+                    }
                     ShareLink(item: savedFile) { Text(IskraXGroupAttachmentStrings.label("Share verified file")) }
                     if mayTranscribe(savedFile) {
                         audioPlayback
@@ -184,6 +213,13 @@ struct IskraXGroupAttachmentSheet: View {
         .task {
             if let stored = try? JSONDecoder().decode(Route.self, from: savedRoute) { route = stored }
             await loadRoute()
+            switch mode {
+            case .send(_, let sticker) where sticker != nil:
+                if mayStart { start() }
+            case .download(_, _, let saveSticker) where saveSticker:
+                if mayStart { start() }
+            default: break
+            }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: input == .file ? [.item] : [.data]) { result in
             loadInput(result)
@@ -544,7 +580,7 @@ struct IskraXGroupAttachmentSheet: View {
     }
 
     private func playAudio() {
-        guard playback == nil, task == nil, !speechLocked, case .download(let event, let file) = mode else { return }
+        guard playback == nil, task == nil, !speechLocked, case .download(let event, let file, _) = mode else { return }
         playbackFailed = false
         playback = Task {
             defer {
@@ -595,7 +631,7 @@ struct IskraXGroupAttachmentSheet: View {
     }
 
     private func openVideo() {
-        guard videoTask == nil, task == nil, !speechLocked, case .download(let event, let file) = mode else { return }
+        guard videoTask == nil, task == nil, !speechLocked, case .download(let event, let file, _) = mode else { return }
         videoFailed = false
         videoTask = Task {
             defer { videoTask = nil }
@@ -636,7 +672,7 @@ struct IskraXGroupAttachmentSheet: View {
 
     private func transcribe() {
         guard speechTask == nil, task == nil, let savedFile, mayTranscribe(savedFile),
-              case .download(let event, let file) = mode else { return }
+              case .download(let event, let file, _) = mode else { return }
         clearSpeech()
         speechTask = Task {
             defer { speechTask = nil }
@@ -698,8 +734,8 @@ struct IskraXGroupAttachmentSheet: View {
     private var mayStart: Bool {
         guard routeLoaded, !speechLocked else { return false }
         switch mode {
-        case .send:
-            return (source != nil || voicePrepared) && !recording && route.configured(usingProxy: usingGroupProxy)
+        case .send(_, let sticker):
+            return (source != nil || voicePrepared || sticker != nil) && !recording && route.configured(usingProxy: usingGroupProxy)
                 && photoTask == nil && editing == nil && libraryImport == nil
         case .download: return true
         }
@@ -759,15 +795,28 @@ struct IskraXGroupAttachmentSheet: View {
                 if usingGroupProxy { encodedRoute.removeValue(forKey: "address") }
                 let configured = route.configured(usingProxy: usingGroupProxy)
                 switch mode {
-                case .send(let reply):
-                    sent = try await stage(reply: reply, route: encodedRoute)
-                case .download(let event, let file):
+                case .send(let reply, let sticker):
+                    sent = try await stage(reply: reply, route: encodedRoute, sticker: sticker)
+                case .download(let event, let file, let saveSticker):
+                    let identity = file.sticker == true ? try await account.activeMediaIdentity() : nil
                     let response = try await request(["command":"restore_mls", "room":room, "event_id":event,
                                                       "routes":configured ? [encodedRoute] : []], restoring: true)
                     guard let path = response.path, response.bytes == file.bytes else {
                         throw IskraXGroupWire.Failure.invalid
                     }
-                    savedFile = URL(filePath: path)
+                    let restored = URL(filePath: path)
+                    if let identity {
+                        guard file.bytes <= 512 * 1024 else { throw IskraXGroupWire.Failure.invalid }
+                        let sticker = try IskraXSticker.prepare(restored)
+                        stickerPreview = sticker
+                        stickerIdentity = identity
+                        didOpenSticker(event, sticker)
+                        if saveSticker {
+                            try await account.saveSticker(sticker, identity: identity)
+                            stickerSaved = true
+                        }
+                    }
+                    savedFile = restored
                 }
                 if configured { savedRoute = try JSONEncoder().encode(route) }
             } catch is CancellationError {
@@ -781,14 +830,28 @@ struct IskraXGroupAttachmentSheet: View {
         }
     }
 
-    private func stage(reply: String?, route: Any) async throws -> [IskraXGroupWire.Line] {
+    private func stage(reply: String?, route: Any, sticker: Data?) async throws -> [IskraXGroupWire.Line] {
         if let source, let librarySelection { try await account.validateMediaLease(librarySelection, file: source) }
         let operation = try operation ?? IskraXNativeConversationClient.nonce()
         let nonce = try nonce ?? IskraXNativeConversationClient.nonce()
         self.operation = operation
         self.nonce = nonce
         let filename: String
-        if voicePrepared {
+        let publishAsSticker = sticker != nil || (asSticker && mayEditPhoto)
+        if publishAsSticker {
+            let bytes: Data
+            if let sticker { bytes = sticker }
+            else if let editedPhoto { bytes = try IskraXSticker.prepare(editedPhoto.bytes) }
+            else if let source {
+                let scoped = source.startAccessingSecurityScopedResource()
+                defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+                bytes = try IskraXSticker.prepare(source)
+            } else { throw IskraXGroupWire.Failure.invalid }
+            let prepared = try await account.prepareEditedPhoto(bytes, room: room, operation: operation)
+            guard prepared.fileExtension == "png" else { throw IskraXGroupWire.Failure.invalid }
+            _ = try payload(prepared.reply)
+            filename = "sticker.png"
+        } else if voicePrepared {
             filename = "voice.m4a"
         } else if let source, let voiceSource {
             try await account.validateMediaLease(voiceSource, file: source)
@@ -812,7 +875,7 @@ struct IskraXGroupAttachmentSheet: View {
             throw IskraXGroupWire.Failure.invalid
         }
         let published = try await request(["command":"publish_mls", "room":room, "operation":operation,
-                                           "filename":filename, "route":route])
+                                           "filename":filename, "sticker":publishAsSticker, "route":route])
         guard published.ready == true else { throw IskraXGroupWire.Failure.invalid }
         let response = try await IskraXGroupWire.send(.init(command: "send_attachment", room: room, nonce: nonce,
                                                            replyTo: reply, operation: operation),

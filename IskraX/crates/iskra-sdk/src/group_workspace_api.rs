@@ -47,6 +47,16 @@ struct ActiveSession {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     List,
+    PublicRooms,
+    ListPublicRoom {
+        room: String,
+        listed: bool,
+    },
+    PublishProfile {
+        id: String,
+        name: String,
+        picture: Option<String>,
+    },
     Create {
         name: String,
     },
@@ -275,6 +285,35 @@ impl Session {
         // These entry points validate the selected account themselves at each
         // trust or I/O boundary, so they cannot hold a nested account lock.
         let command = match command {
+            Request::PublicRooms => {
+                return network::directory::list(self.account, &mut self.groups, closed)
+                    .map_err(Into::into);
+            }
+            Request::ListPublicRoom { room, listed } => {
+                return network::directory::set(
+                    self.account,
+                    &mut self.groups,
+                    ConversationId(id(&room).map_err(Error::Storage)?),
+                    listed,
+                    closed,
+                )
+                .map_err(Into::into);
+            }
+            Request::PublishProfile {
+                id: expected,
+                name,
+                picture,
+            } => {
+                return network::publish_profile(
+                    self.account,
+                    &mut self.groups,
+                    id(&expected).map_err(Error::Storage)?,
+                    &name,
+                    picture.as_deref(),
+                    closed,
+                )
+                .map_err(Into::into);
+            }
             Request::SendAttachment {
                 room,
                 nonce,
@@ -434,7 +473,7 @@ impl Session {
             let mut workspace = Workspace::open(self.groups.native_groups(), identity, false)?;
             let response = match command {
                 Request::List => {
-                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_private_transport", "group_private_media_transport", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct", "native_attachments", "group_invitation_policy", "group_search"], "rooms":workspace.rooms()?})
+                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_private_transport", "group_private_media_transport", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct", "native_attachments", "group_invitation_policy", "group_search", "native_stickers", "public_room_directory"], "rooms":workspace.rooms()?})
                 }
                 Request::Create { name } => {
                     let room = workspace.create(&name)?;
@@ -499,7 +538,8 @@ impl Session {
                 Request::ChangeGroupOrganization { nonce, organization_change } => {
                     workspace.change_organization(id(&nonce)?, organization_change)?
                 }
-                Request::TrustContact { .. } | Request::Sync { .. } | Request::PrepareInvite { .. }
+                Request::PublicRooms | Request::ListPublicRoom { .. } | Request::PublishProfile { .. }
+                | Request::TrustContact { .. } | Request::Sync { .. } | Request::PrepareInvite { .. }
                 | Request::DescribeGroup { .. } | Request::ReceiveInvites { .. }
                 | Request::AcceptInvite { .. } | Request::InviteContact { .. } | Request::SyncSettings
                 | Request::RekeyGroup { .. } | Request::RemoveGroupMember { .. } | Request::SendAttachment { .. }

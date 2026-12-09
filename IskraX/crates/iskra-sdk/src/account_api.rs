@@ -56,6 +56,10 @@ enum Request {
     Select {
         id: String,
     },
+    RenameProfile {
+        id: String,
+        name: String,
+    },
     Register {
         name: String,
         device: String,
@@ -204,6 +208,10 @@ impl Session {
             Request::Select { id } => {
                 self.store.select(id_bytes(&id)?)?;
                 json!({"selected": id})
+            }
+            Request::RenameProfile { id, name } => {
+                self.store.rename_profile(id_bytes(&id)?, &name)?;
+                json!({})
             }
             Request::Register {
                 name,
@@ -632,6 +640,10 @@ pub(crate) fn with_selected_native<R>(
     operation: impl FnOnce(NativeIdentity<'_>) -> R,
 ) -> Result<R> {
     with_selected_store(handle, |store| store.with_native_identity(operation))
+}
+
+pub(crate) fn profile_transport(handle: u64, expected: Digest) -> Result<nostr::prelude::Keys> {
+    with_selected_store(handle, |store| store.profile_transport(expected))
 }
 
 pub(crate) fn with_selected_vault<R>(

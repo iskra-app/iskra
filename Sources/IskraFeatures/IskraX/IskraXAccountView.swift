@@ -14,7 +14,7 @@ struct IskraXAccountView: View {
     private enum Page: Hashable {
         case register, existingAccount, recover, verify, devices, pairing, pairingApproval, witness, trust, emergency, classic, groups, connection
         #if ISKRA_X_STANDALONE
-        case appearance, language, reactions, chats, folders, notifications, security, media, storage, about
+        case profile, appearance, language, reactions, chats, folders, notifications, security, media, storage, about
         #endif
     }
 
@@ -118,6 +118,9 @@ struct IskraXAccountView: View {
     @State private var showingSettings = false
     @State private var groupSettings: IskraXGroupWorkspaceView.SettingsContext?
     @State private var showingProfileCode = false
+    #if ISKRA_X_STANDALONE
+    @State private var profilePhoto: Data?
+    #endif
     @State private var confirmingEmergency = false
     @State private var hasEmergencyPIN = false
     @State private var settingEmergencyPIN = false
@@ -136,7 +139,7 @@ struct IskraXAccountView: View {
             if let client, let selected, groupsAvailable, selected.active, !emergencyLocked,
                !selected.conflicted, !selected.quarantined, !selected.needsKeyRefresh,
                path.isEmpty || showingSettings {
-                let workspace = IskraXGroupWorkspaceView(account: client, profileName: selected.name) { context in
+                let workspace = IskraXGroupWorkspaceView(account: client, profileName: selected.name, profilePhoto: profilePhoto) { context in
                     groupSettings = context
                     showingSettings = true
                 }
@@ -164,6 +167,11 @@ struct IskraXAccountView: View {
             #endif
         }
         .task { await open() }
+        #if ISKRA_X_STANDALONE
+        .onChange(of: selectedID, initial: true) { _, id in
+            profilePhoto = id.flatMap { try? Data(contentsOf: Self.profilePhotoURL($0)) }
+        }
+        #endif
         #if !ISKRA_X_STANDALONE
         .onDisappear { IskraXEmergencyPresentation.shared.pinAction = nil }
         #endif
@@ -189,7 +197,7 @@ struct IskraXAccountView: View {
             if let selected {
                 ProfileQRCodeSheet(name: selected.name, subtitle: selected.id, payload: selected.id) {
                     #if ISKRA_X_STANDALONE
-                    IskraXAvatar(name: selected.name, size: Theme.Size.qrCardFace)
+                    IskraXAvatar(name: selected.name, size: Theme.Size.qrCardFace, picture: profilePhoto)
                     #else
                     Avatar(name: selected.name, url: nil, size: Theme.Size.qrCardFace, seed: selected.id)
                     #endif
@@ -284,7 +292,7 @@ struct IskraXAccountView: View {
                 Section {
                     ProfileHeaderLayout(name: selected.name, subtitle: selected.npub, isSubtitleSelectable: true) {
                         #if ISKRA_X_STANDALONE
-                        IskraXAvatar(name: selected.name, size: Theme.Size.avatarProfile)
+                        IskraXAvatar(name: selected.name, size: Theme.Size.avatarProfile, picture: profilePhoto)
                         #else
                         Avatar(name: selected.name, url: nil, size: Theme.Size.avatarProfile, seed: selected.id)
                         #endif
@@ -394,6 +402,17 @@ struct IskraXAccountView: View {
         .formStyle(.groupedRows)
         .profileScreen()
         .toolbar {
+            #if ISKRA_X_STANDALONE
+            if selected?.active == true {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { path.append(.profile) } label: {
+                        Image(systemName: "pencil")
+                    }
+                    .accessibilityLabel(Text(Strings.Account.edit))
+                    .disabled(!ready || pending)
+                }
+            }
+            #endif
             if sheet {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { showingSettings = false } label: {
@@ -434,6 +453,39 @@ struct IskraXAccountView: View {
     }
 
     #if ISKRA_X_STANDALONE
+    private static func profilePhotoURL(_ id: String) throws -> URL {
+        guard id.utf8.count == 64, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw IskraXAccountsWire.Failure.invalid
+        }
+        return AppEnvironment.iskraXAppearanceDirectory.appending(component: "profile-\(id).jpg")
+    }
+
+    private func editProfile(_ account: Account, name: String, photo: Data?, publish: Bool, picture: String?) async throws {
+        guard let client, selectedID == account.id, ready, !pending else { throw IskraXAccountsWire.Failure.invalid }
+        if publish {
+            let result = try await IskraXGroupWire.send(.init(command: "publish_profile", name: name,
+                                                            picture: picture, id: account.id), via: client)
+            guard result.published == true else { throw IskraXAccountsWire.Failure.invalid }
+        }
+        _ = try await command("rename_profile", ["id": account.id, "name": name])
+        guard selectedID == account.id, !emergencyLocked else { throw IskraXAccountsWire.Failure.invalid }
+        if photo != profilePhoto {
+            let url = try Self.profilePhotoURL(account.id)
+            if let photo {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                #if os(iOS)
+                try photo.write(to: url, options: [.atomic, .completeFileProtection])
+                #else
+                try photo.write(to: url, options: .atomic)
+                #endif
+            } else if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+            profilePhoto = photo
+        }
+        try await refresh()
+    }
+
     private func settingsRow(_ title: LocalizedStringResource, _ page: Page, icon: String) -> some View {
         PushRow { path.append(page) } label: { Label(title, systemImage: icon) }
     }
@@ -588,6 +640,12 @@ struct IskraXAccountView: View {
             .scrollBounceBehavior(.basedOnSize)
             .navigationTitle(emergencyLabel("Emergency lock"))
         #if ISKRA_X_STANDALONE
+        case .profile:
+            if let selected {
+                IskraXProfileEditView(npub: selected.npub, name: selected.name, photo: profilePhoto) { name, photo, publish, picture in
+                    try await editProfile(selected, name: name, photo: photo, publish: publish, picture: picture)
+                }
+            }
         case .appearance: AppearanceView()
         case .language:
             #if os(macOS)

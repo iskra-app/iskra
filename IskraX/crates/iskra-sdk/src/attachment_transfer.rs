@@ -111,11 +111,12 @@ impl AttachmentTransfers {
 
     /// Stage the exact descriptor before network I/O; emit its MLS capsule
     /// only once both it and all referenced chunks exist at the selected origin.
-    pub fn publish(
+    pub(crate) fn publish_with_sticker(
         &mut self,
         request: AttachmentUpload<'_>,
         remote: &mut Blossom,
         cancelled: &dyn Fn() -> bool,
+        sticker: bool,
     ) -> Result<AttachmentMessage> {
         self.check()?;
         if request.operation == [0; 32] || request.room.0 == [0; 32] {
@@ -128,7 +129,13 @@ impl AttachmentTransfers {
         manifest
             .validate_context(Profile::Native, request.room.0)
             .map_err(map_attachment)?;
-        let pending = self.stage(request.operation, request.room, request.filename, &manifest)?;
+        let pending = self.stage(
+            request.operation,
+            request.room,
+            request.filename,
+            &manifest,
+            sticker,
+        )?;
         let stopped = || cancelled() || self.check().is_err();
         let mut remote = CheckedUploads {
             remote,
@@ -185,6 +192,7 @@ impl AttachmentTransfers {
         room: ConversationId,
         filename: &str,
         manifest: &iskra_x_core::media::Manifest,
+        sticker: bool,
     ) -> Result<Pending> {
         let source = Zeroizing::new(serde_json::to_vec(manifest).map_err(|_| SdkError::Storage)?);
         let source = digest(&source);
@@ -217,6 +225,7 @@ impl AttachmentTransfers {
             if saved_room != room.0
                 || saved_source != source
                 || message.display().filename != filename
+                || message.display().sticker != sticker
             {
                 return Err(SdkError::OperationConflict);
             }
@@ -228,7 +237,8 @@ impl AttachmentTransfers {
             return Ok(Pending { message, sealed });
         }
         let (message, sealed) =
-            AttachmentMessage::stage(manifest, room, filename.to_owned()).map_err(map_message)?;
+            AttachmentMessage::stage_with_sticker(manifest, room, filename.to_owned(), sticker)
+                .map_err(map_message)?;
         let bytes = message.encode_for_mls().map_err(map_message)?;
         tx.execute(
             "INSERT INTO capsule_outbox(operation,room,source,message,descriptor) VALUES(?1,?2,?3,?4,?5)",

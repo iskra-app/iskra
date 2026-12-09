@@ -19,6 +19,7 @@ const VERSION: u8 = 1;
 const AEAD_OVERHEAD: usize = 40;
 pub const MAX_DESCRIPTOR_BYTES: usize = MAX_DELIVERY_BYTES + AEAD_OVERHEAD;
 pub const MAX_MLS_ATTACHMENT_BYTES: usize = 1024;
+const MAX_STICKER_BYTES: u64 = 512 * 1024;
 type Result<T> = std::result::Result<T, AttachmentMessageError>;
 
 #[derive(Debug, thiserror::Error)]
@@ -52,6 +53,8 @@ impl DescriptorBlob {
 pub struct AttachmentDisplay<'a> {
     pub filename: &'a str,
     pub bytes: u64,
+    #[serde(skip_serializing_if = "is_false")]
+    pub sticker: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -59,6 +62,8 @@ pub struct AttachmentDisplay<'a> {
 pub struct AttachmentMetadata {
     pub filename: String,
     pub bytes: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sticker: bool,
 }
 
 #[derive(Clone, Eq, PartialEq, ZeroizeOnDrop)]
@@ -69,6 +74,8 @@ pub struct AttachmentMessage {
     filename: String,
     #[zeroize(skip)]
     bytes: u64,
+    #[zeroize(skip)]
+    sticker: bool,
     key: Digest,
 }
 
@@ -78,6 +85,8 @@ struct WireRef<'a> {
     blob: DescriptorBlob,
     filename: &'a str,
     bytes: u64,
+    #[serde(skip_serializing_if = "is_false")]
+    sticker: bool,
     key: &'a Digest,
 }
 
@@ -92,6 +101,9 @@ struct Wire {
     filename: String,
     #[zeroize(skip)]
     bytes: u64,
+    #[zeroize(skip)]
+    #[serde(default)]
+    sticker: bool,
     key: Digest,
 }
 
@@ -100,6 +112,16 @@ struct Wire {
 struct NamedDescriptor<M, N> {
     filename: N,
     manifest: M,
+    #[serde(default, skip_serializing_if = "is_false")]
+    sticker: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+fn valid_sticker(filename: &str, bytes: u64) -> bool {
+    (1..=MAX_STICKER_BYTES).contains(&bytes) && filename.ends_with(".png")
 }
 
 pub fn valid_attachment_filename(name: &str) -> bool {
@@ -115,6 +137,7 @@ impl AttachmentMessage {
         AttachmentDisplay {
             filename: &self.filename,
             bytes: self.bytes,
+            sticker: self.sticker,
         }
     }
 
@@ -122,6 +145,7 @@ impl AttachmentMessage {
         AttachmentMetadata {
             filename: self.filename.clone(),
             bytes: self.bytes,
+            sticker: self.sticker,
         }
     }
 
@@ -131,6 +155,7 @@ impl AttachmentMessage {
             blob: self.blob,
             filename: &self.filename,
             bytes: self.bytes,
+            sticker: self.sticker,
             key: &self.key,
         }
     }
@@ -146,7 +171,19 @@ impl AttachmentMessage {
         room: ConversationId,
         filename: String,
     ) -> Result<(Self, Vec<u8>)> {
-        if room.0 == [0; 32] || !valid_attachment_filename(&filename) {
+        Self::stage_with_sticker(manifest, room, filename, false)
+    }
+
+    pub fn stage_with_sticker(
+        manifest: &Manifest,
+        room: ConversationId,
+        filename: String,
+        sticker: bool,
+    ) -> Result<(Self, Vec<u8>)> {
+        if room.0 == [0; 32]
+            || !valid_attachment_filename(&filename)
+            || (sticker && !valid_sticker(&filename, manifest.plaintext_len()))
+        {
             return Err(AttachmentMessageError::Format);
         }
         manifest.validate_context(Profile::Native, room.0)?;
@@ -154,6 +191,7 @@ impl AttachmentMessage {
             serde_json::to_vec(&NamedDescriptor {
                 filename: filename.as_str(),
                 manifest,
+                sticker,
             })
             .map_err(|_| AttachmentMessageError::Format)?,
         );
@@ -172,6 +210,7 @@ impl AttachmentMessage {
                 blob,
                 filename,
                 bytes: manifest.plaintext_len(),
+                sticker,
                 key: *key,
             },
             cipher,
@@ -207,6 +246,7 @@ impl AttachmentMessage {
             || wire.key == [0; 32]
             || wire.bytes > MAX_ATTACHMENT_BYTES
             || !valid_attachment_filename(&wire.filename)
+            || (wire.sticker && !valid_sticker(&wire.filename, wire.bytes))
         {
             return Err(AttachmentMessageError::Format);
         }
@@ -214,6 +254,7 @@ impl AttachmentMessage {
             blob: wire.blob,
             filename: std::mem::take(&mut wire.filename),
             bytes: wire.bytes,
+            sticker: wire.sticker,
             key: wire.key,
         })
     }
@@ -227,7 +268,10 @@ impl AttachmentMessage {
         let inner: NamedDescriptor<Manifest, String> =
             serde_json::from_slice(&clear).map_err(|_| AttachmentMessageError::Format)?;
         inner.manifest.validate_context(Profile::Native, room.0)?;
-        if inner.filename != self.filename || inner.manifest.plaintext_len() != self.bytes {
+        if inner.filename != self.filename
+            || inner.manifest.plaintext_len() != self.bytes
+            || inner.sticker != self.sticker
+        {
             return Err(AttachmentMessageError::Integrity);
         }
         Ok(inner.manifest)
@@ -285,6 +329,34 @@ mod tests {
                 .filter(|cipher| cipher.len() == size)
                 .cloned())
         }
+    }
+
+    #[test]
+    fn sticker_flag_is_bound_to_the_uploaded_descriptor() {
+        let room = ConversationId([31; 32]);
+        let mut chunks = Chunks(BTreeMap::new());
+        let manifest =
+            Manifest::prepare(&b"sealed"[..], room.0, 6, &mut chunks, &|| false).unwrap();
+        let (sticker, encrypted) =
+            AttachmentMessage::stage_with_sticker(&manifest, room, "sticker.png".into(), true)
+                .unwrap();
+        let raw = sticker.encode_for_mls().unwrap();
+        let decoded = AttachmentMessage::decode_mls(&raw).unwrap();
+        assert!(decoded.display().sticker);
+        assert!(decoded.open_descriptor(room, &encrypted).is_ok());
+        assert!(
+            AttachmentMessage::stage_with_sticker(&manifest, room, "sticker.zip".into(), true)
+                .is_err()
+        );
+        let mut changed: Value = serde_json::from_slice(&raw).unwrap();
+        changed.as_object_mut().unwrap().remove("sticker");
+        let altered =
+            AttachmentMessage::decode_mls(&serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert!(!altered.display().sticker);
+        assert!(matches!(
+            altered.open_descriptor(room, &encrypted),
+            Err(AttachmentMessageError::Integrity)
+        ));
     }
 
     #[test]
