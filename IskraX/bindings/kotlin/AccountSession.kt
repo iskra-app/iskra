@@ -4,6 +4,7 @@ import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import java.io.Closeable
+import java.util.concurrent.atomic.AtomicLong
 
 interface IskraAccountAbi : Library {
     fun iskra_x_account_open(path: String, key: ByteArray): Long
@@ -73,17 +74,19 @@ class AccountSession private constructor(private val abi: IskraAccountAbi, priva
 }
 
 /** Close the workspace before closing the account that owns it. */
-class GroupWorkspaceSession internal constructor(private val abi: IskraAccountAbi, private var handle: Long) : Closeable {
-    @Synchronized
+class GroupWorkspaceSession internal constructor(private val abi: IskraAccountAbi, handle: Long) : Closeable {
+    private val handle = AtomicLong(handle)
+
     fun request(commandJson: ByteArray): ByteArray {
-        check(handle != 0L)
-        return readReply(abi.iskra_x_group_workspace_request(handle, commandJson, commandJson.size.toLong()),
+        val id = handle.get()
+        check(id != 0L)
+        return readReply(abi.iskra_x_group_workspace_request(id, commandJson, commandJson.size.toLong()),
             abi::iskra_x_group_workspace_free)
     }
 
-    @Synchronized
+    // Rust accepts concurrent close and observes cancellation during relay I/O.
     override fun close() {
-        if (handle != 0L) abi.iskra_x_group_workspace_close(handle)
-        handle = 0
+        val id = handle.getAndSet(0)
+        if (id != 0L) abi.iskra_x_group_workspace_close(id)
     }
 }
