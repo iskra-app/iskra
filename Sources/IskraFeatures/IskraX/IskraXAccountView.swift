@@ -81,6 +81,12 @@ struct IskraXAccountView: View {
     @State private var vaultHash = ""
     @State private var vaultPreview: IskraXAccountsWire.VaultPreview?
     @State private var vaultFile: URL?
+    #if ISKRA_X_STANDALONE
+    @State private var canOpenWebDAV = false
+    @State private var showingWebDAV = false
+    @State private var vaultPreviewGeneration = UUID()
+    @Environment(\.scenePhase) private var scenePhase
+    #endif
     @State private var vaultExportFormat: IskraXAccountClient.VaultExportFormat = .html
     @State private var confirmingVaultExport = false
     @State private var exportedVaultFile: String?
@@ -449,6 +455,16 @@ struct IskraXAccountView: View {
                 .font(.caption).foregroundStyle(.secondary)
             secondary("Open Vault file", icon: "archivebox") { choose(.vault) }
                 .disabled(vaultCheckpoint == nil)
+            #if ISKRA_X_STANDALONE
+            if canOpenWebDAV {
+                Button { showingWebDAV = true } label: {
+                    Label { Text(IskraXVaultMirrorForm.label("Open WebDAV mirror")) }
+                    icon: { Image(systemName: "server.rack") }
+                }
+                .buttonStyle(.glassSecondary)
+                .disabled(!ready || vaultCheckpoint == nil)
+            }
+            #endif
             if let vaultPreview {
                 VStack(alignment: .leading, spacing: Theme.Spacing.normal) {
                     LabeledContent { Text("\(vaultPreview.total)") } label: { label("Verified archive messages") }
@@ -464,13 +480,15 @@ struct IskraXAccountView: View {
                             .privacySensitive()
                     }
                 }
-                Menu {
-                    Button("HTML") { requestVaultExport(.html) }
-                    Button("JSON") { requestVaultExport(.json) }
-                } label: {
-                    label("Export archive")
+                if vaultFile != nil {
+                    Menu {
+                        Button("HTML") { requestVaultExport(.html) }
+                        Button("JSON") { requestVaultExport(.json) }
+                    } label: {
+                        label("Export archive")
+                    }
+                    .disabled(!ready)
                 }
-                .disabled(!ready || vaultFile == nil)
                 if let exportedVaultFile {
                     LabeledContent { Text(verbatim: exportedVaultFile) } label: { label("Saved archive") }
                 }
@@ -478,6 +496,16 @@ struct IskraXAccountView: View {
         }
         .onChange(of: vaultHash) { clearVaultPreview() }
         .onChange(of: vaultRevision) { clearVaultPreview() }
+        #if ISKRA_X_STANDALONE
+        .onChange(of: scenePhase) { if scenePhase == .background { concealVaultPreview() } }
+        .onChange(of: appLock?.isLocked) { if appLock?.isLocked == true { concealVaultPreview() } }
+        .onReceive(NotificationCenter.default.publisher(for: IskraXAccountClient.mediaScopeChange)) { _ in
+            concealVaultPreview()
+        }
+        .sheet(isPresented: $showingWebDAV) {
+            IskraXVaultMirrorForm(actionTitle: "Open WebDAV mirror", inheritedTransport: nil, action: openWebDAV)
+        }
+        #endif
         .confirmationDialog(label("Export an unencrypted archive?"), isPresented: $confirmingVaultExport) {
             Button { choose(.vaultDestination) } label: { label("Choose destination folder") }
             Button(role: .cancel) {} label: { Text(Strings.Folders.cancel) }
@@ -495,7 +523,32 @@ struct IskraXAccountView: View {
         vaultPreview = nil
         vaultFile = nil
         exportedVaultFile = nil
+        #if ISKRA_X_STANDALONE
+        vaultPreviewGeneration = UUID()
+        #endif
     }
+
+    #if ISKRA_X_STANDALONE
+    private func concealVaultPreview() {
+        showingWebDAV = false
+        clearVaultPreview()
+    }
+
+    private func openWebDAV(_ mirror: IskraXVaultMirrorConfiguration, transport: IskraXGroupWire.Transport) async throws {
+        guard openedArchive, ready, let client, let checkpoint = vaultCheckpoint else {
+            throw IskraXAccountsWire.Failure.invalid
+        }
+        clearVaultPreview()
+        let generation = vaultPreviewGeneration
+        let preview = try await mirror.preview(revision: checkpoint.revision, hash: checkpoint.hash,
+                                               transport: transport, with: client)
+        try Task.checkCancellation()
+        guard openedArchive, generation == vaultPreviewGeneration, scenePhase != .background else {
+            throw CancellationError()
+        }
+        vaultPreview = preview
+    }
+    #endif
 
     private var devices: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.roomy) {
@@ -974,6 +1027,9 @@ struct IskraXAccountView: View {
             if let pin { input["pin"] = pin }
             let result = try await command("open_recovery", input)
             openedArchive = result["access"] as? String == "archive_only"
+            #if ISKRA_X_STANDALONE
+            canOpenWebDAV = result["webdav"] as? Bool == true
+            #endif
             checkpointRequest = result["freshness_request"] as? [String: Any]
             purpose = checkpointRequest == nil ? nil : .restore
             password = ""
@@ -1110,6 +1166,10 @@ struct IskraXAccountView: View {
         vaultRevision = ""
         vaultHash = ""
         clearVaultPreview()
+        #if ISKRA_X_STANDALONE
+        canOpenWebDAV = false
+        showingWebDAV = false
+        #endif
         inputKit = nil
         generatedKit = nil
         pin = nil

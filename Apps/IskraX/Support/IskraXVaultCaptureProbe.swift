@@ -33,6 +33,7 @@ enum IskraXVaultCaptureProbe {
 
     private static func run() async throws {
         let manager = FileManager.default
+        let mirror = try webDAVFixture()
         let probeID = UUID()
         // The folder represents an explicit export to a destination outside the account's erasure tree.
         let folder = manager.temporaryDirectory.appending(component: "Iskra-X-Vault-Capture-Probe-\(probeID)",
@@ -77,6 +78,10 @@ enum IskraXVaultCaptureProbe {
             }
 
             let (lease, head) = try await capture(room: room.id, rootID: rootID, probeID: probeID, client: client, output: output)
+            if let mirror {
+                try await Wire.synchronize(mirror, head: head, lease: lease, to: client)
+                try await Wire.synchronize(mirror, head: head, lease: lease, to: client)
+            }
             let exported = output.appending(component: Wire.filename(head))
             let ciphertext = try await export(head, with: lease, client: client, to: output, texts: texts)
             try await verifyRecovery(proof, file: exported, head: head, client: client, texts: texts, checkWrongHash: true)
@@ -102,6 +107,10 @@ enum IskraXVaultCaptureProbe {
                 throw Failure(stage: "recovery-only reopen")
             }
             try await verifyRecovery(proof, file: exported, head: head, client: client, texts: texts, checkWrongHash: false)
+            if let mirror {
+                try await verifyMirrorRecovery(mirror, proof: proof, head: head, client: client, texts: texts)
+                print("Iskra X Vault capture: WebDAV sync, exact replay and mirror-only Recovery Kit preview verified")
+            }
             let recovered = try await IskraXAccountsWire.send("list", to: client)
             guard recovered["selected"] is NSNull,
                   (recovered["accounts"] as? [[String: Any]])?.isEmpty == true,
@@ -213,6 +222,35 @@ enum IskraXVaultCaptureProbe {
         guard preview.missing == 0, preview.total == texts.count, preview.messages.count == texts.count,
               Set(preview.messages.map(\.text)) == Set(texts), preview.messages.allSatisfy({ !$0.truncated }) else {
             throw Failure(stage: "complete authentic Recovery Kit preview")
+        }
+        _ = try await IskraXAccountsWire.send("close_recovery", to: client)
+    }
+
+    private static func webDAVFixture() throws -> IskraXVaultMirrorConfiguration? {
+        let arguments = CommandLine.arguments
+        guard let index = arguments.firstIndex(of: "--probe-vault-webdav") else { return nil }
+        guard arguments.count >= index + 4 else { throw Failure(stage: "WebDAV fixture arguments") }
+        let collection = arguments[index + 1]
+        let address = arguments[index + 2]
+        let certificate = arguments[index + 3]
+        guard let url = URLComponents(string: collection), url.scheme == "https",
+              url.host == "vault-apple.fixture.invalid", address.hasPrefix("127.0.0.1:") else {
+            throw Failure(stage: "local WebDAV fixture")
+        }
+        return .init(collection: collection, address: address, certificate: certificate,
+                     slot: String(repeating: "9", count: 64),
+                     auth: .init(kind: .basic, username: "fixture", password: "synthetic vault fixture"))
+    }
+
+    private static func verifyMirrorRecovery(_ mirror: IskraXVaultMirrorConfiguration, proof: [String: String],
+                                              head: Wire.Head, client: IskraXAccountClient, texts: [String]) async throws {
+        let recovery = try await IskraXAccountsWire.send("open_recovery", to: client, fields: proof)
+        guard recovery["access"] as? String == "archive_only", recovery["webdav"] as? Bool == true else {
+            throw Failure(stage: "WebDAV Recovery Kit capability")
+        }
+        let preview = try await mirror.preview(revision: head.revision, hash: head.hash, transport: .direct, with: client)
+        guard preview.missing == 0, preview.total == texts.count, Set(preview.messages.map(\.text)) == Set(texts) else {
+            throw Failure(stage: "mirror-only Recovery Kit preview")
         }
         _ = try await IskraXAccountsWire.send("close_recovery", to: client)
     }

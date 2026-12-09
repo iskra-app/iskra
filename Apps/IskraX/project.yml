@@ -103,6 +103,7 @@ targets:
         UILaunchScreen: {}
         NSCameraUsageDescription: Scan a QR code to link a device or verify a contact in Iskra X.
         NSFaceIDUsageDescription: Use Face ID to unlock Iskra X.
+        NSLocalNetworkUsageDescription: Connect to servers or a proxy you chose on your local network.
         NSSpeechRecognitionUsageDescription: Iskra X turns selected audio into text on this device when you ask.
         NSMicrophoneUsageDescription: Record a voice message in Iskra X when you ask.
         UISupportedInterfaceOrientations:
@@ -176,6 +177,7 @@ targets:
         CFBundleDevelopmentRegion: en
         NSSpeechRecognitionUsageDescription: Iskra X turns selected audio into text on this device when you ask.
         NSMicrophoneUsageDescription: Record a voice message in Iskra X when you ask.
+        NSLocalNetworkUsageDescription: Connect to servers or a proxy you chose on your local network.
     entitlements:
       path: IskraXMac.entitlements
       properties:

@@ -23,15 +23,16 @@ enum IskraXVaultCaptureWire {
         let head: Head?
         let pending: Pending?
         let complete: Bool?
+        let webdav: Bool?
     }
 
     enum Failure: Error {
         case invalid, rejected, fileExists
     }
 
-    private struct Reply: Decodable {
+    private struct Reply<Body: Decodable>: Decodable {
         let version: Int
-        let data: State?
+        let data: Body?
         let error: String?
     }
 
@@ -50,7 +51,7 @@ enum IskraXVaultCaptureWire {
         }
         let bytes = try JSONSerialization.data(withJSONObject: request)
         let response = try await account.requestVaultCapture(bytes, lease: lease, folder: folder)
-        let reply = try JSONDecoder().decode(Reply.self, from: response)
+        let reply = try JSONDecoder().decode(Reply<State>.self, from: response)
         guard reply.version == 1 else { throw Failure.invalid }
         if let error = reply.error { throw error == "file_exists" ? Failure.fileExists : Failure.rejected }
         guard let state = reply.data, state.head?.valid != false else { throw Failure.invalid }
@@ -63,6 +64,39 @@ enum IskraXVaultCaptureWire {
             }
         }
         return state
+    }
+
+    static func synchronize(_ mirror: IskraXVaultMirrorConfiguration, head: Head, lease: UInt64,
+                            to account: IskraXAccountClient) async throws {
+        struct Request: Encodable {
+            let command = "sync_webdav"
+            let expected: Head
+            let mirror: IskraXVaultMirrorConfiguration
+        }
+        struct Report: Decodable {
+            let head: Head
+            let confirmed: Int
+            let remaining: Int
+            let complete: Bool
+        }
+
+        var input = try JSONEncoder().encode(Request(expected: head, mirror: mirror))
+        defer { input.resetBytes(in: input.startIndex..<input.endIndex) }
+        var previousRemaining: Int?
+        repeat {
+            try Task.checkCancellation()
+            let response = try await account.requestVaultCapture(input, lease: lease)
+            let reply = try JSONDecoder().decode(Reply<Report>.self, from: response)
+            guard reply.version == 1, reply.error == nil, let report = reply.data, report.head == head,
+                  report.confirmed >= 0, report.remaining >= 0, report.complete == (report.remaining == 0) else {
+                throw Failure.rejected
+            }
+            if report.complete { return }
+            guard report.confirmed > 0, previousRemaining.map({ report.remaining < $0 }) ?? true else {
+                throw Failure.invalid
+            }
+            previousRemaining = report.remaining
+        } while true
     }
 
     static func filename(_ head: Head) -> String { "Iskra-X-\(head.revision).iskravault" }
@@ -83,9 +117,13 @@ struct IskraXVaultCaptureView: View {
     @State private var importing = false
     @State private var error: String.LocalizationValue?
     @State private var exported: Wire.Head?
+    @State private var mirrored: Wire.Head?
+    @State private var showingMirror = false
+    @State private var mirrorTransport: IskraXGroupWire.Transport?
+    @State private var invalidated = false
 
     private var usable: Bool {
-        phase != .background && appLock?.isLocked != true && !IskraXEmergencyPresentation.shared.recoveryOnly
+        !invalidated && phase != .background && appLock?.isLocked != true && !IskraXEmergencyPresentation.shared.recoveryOnly
     }
 
     var body: some View {
@@ -105,6 +143,13 @@ struct IskraXVaultCaptureView: View {
                         Button(label("Save encrypted Vault file")) { importing = true }
                             .disabled(work != nil)
                         if exported == head { Text(Wire.filename(head)).font(.caption).foregroundStyle(.secondary) }
+                        if state.webdav == true {
+                            Button(label("Sync WebDAV mirror"), action: configureMirror)
+                                .disabled(work != nil)
+                            if mirrored == head {
+                                Text(label("WebDAV mirror is up to date")).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                         Text(label("Save this checkpoint separately from the archive."))
                         LabeledContent {
                             Text(head.revision, format: .number.grouping(.never))
@@ -133,6 +178,21 @@ struct IskraXVaultCaptureView: View {
             else { stop() }
         }
         .onDisappear(perform: stop)
+        .onReceive(NotificationCenter.default.publisher(for: IskraXAccountClient.mediaScopeChange)) { _ in
+            invalidated = true
+            stop()
+        }
+        .sheet(isPresented: $showingMirror, onDismiss: { start(refresh) }) {
+            if let transport = mirrorTransport, let head = state?.head, state?.complete == true {
+                IskraXVaultMirrorForm(actionTitle: "Sync WebDAV mirror", inheritedTransport: transport) { mirror, _ in
+                    guard let lease, usable, state?.head == head else { throw Wire.Failure.invalid }
+                    try await Wire.synchronize(mirror, head: head, lease: lease, to: account)
+                    try Task.checkCancellation()
+                    guard usable, self.lease == lease, state?.head == head else { throw Wire.Failure.invalid }
+                    mirrored = head
+                }
+            }
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.folder]) { result in
             guard let folder = try? result.get(), let head = state?.head, state?.complete == true else { return }
             start {
@@ -193,6 +253,16 @@ struct IskraXVaultCaptureView: View {
         }
     }
 
+    private func configureMirror() {
+        start {
+            let settings = try await IskraXGroupWire.send(.init(command: "delivery_settings"), via: account)
+            guard usable, let transport = settings.transport else { throw Wire.Failure.invalid }
+            mirrored = nil
+            mirrorTransport = transport
+            showingMirror = true
+        }
+    }
+
     private func start(_ operation: @escaping @MainActor () async throws -> Void) {
         guard usable, work == nil else { return }
         error = nil
@@ -214,6 +284,9 @@ struct IskraXVaultCaptureView: View {
         lease = nil
         state = nil
         exported = nil
+        mirrored = nil
+        showingMirror = false
+        mirrorTransport = nil
         error = nil
     }
 

@@ -164,8 +164,25 @@ public actor IskraXAccountClient {
         try await requestVaultFile(url, revision: revision, hash: hash, export: (folder, format))
     }
 
+    func previewVaultWebDAV(_ request: Data) async throws -> Data {
+        try await requestVaultRead(request)
+    }
+
     private func requestVaultFile(_ url: URL, revision: UInt64, hash: String,
                                   export: (URL, VaultExportFormat)? = nil) async throws -> Data {
+        var input: [String: Any] = [
+            "command": "preview_vault_file", "path": url.path, "revision": revision, "hash": hash
+        ]
+        if let (folder, format) = export {
+            input["command"] = "export_vault_file"
+            input["destination"] = folder.path
+            input["format"] = format.rawValue
+        }
+        let body = try JSONSerialization.data(withJSONObject: input)
+        return try await requestVaultRead(body, scopedURLs: [url] + (export.map { [$0.0] } ?? []))
+    }
+
+    private func requestVaultRead(_ body: Data, scopedURLs: [URL] = []) async throws -> Data {
         let account = try Self.lifecycle.withLock {
             guard id != 0, scope.state == (recoveryOnly ? .recoveryOnly : nil) else {
                 throw IskraXFixtureClient.Failure.storage
@@ -175,25 +192,9 @@ public actor IskraXAccountClient {
         let library = self.library
         let pending = Task.detached {
             try Task.checkCancellation()
-            let secured = url.startAccessingSecurityScopedResource()
-            defer { if secured { url.stopAccessingSecurityScopedResource() } }
-            let securedDestination = export?.0.startAccessingSecurityScopedResource() == true
-            defer { if securedDestination { export?.0.stopAccessingSecurityScopedResource() } }
-            var input: [String: Any] = [
-                "command": "preview_vault_file", "path": url.path, "revision": revision, "hash": hash
-            ]
-            if let (folder, format) = export {
-                input["command"] = "export_vault_file"
-                input["destination"] = folder.path
-                input["format"] = format.rawValue
-            }
-            let body = try JSONSerialization.data(withJSONObject: input)
-            let output = body.withUnsafeBytes { bytes in
-                library.request(account, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
-            }
-            guard let output else { throw IskraXFixtureClient.Failure.invalidResponse }
-            defer { library.free(output) }
-            return Data(bytes: output, count: strlen(output))
+            let secured = scopedURLs.filter { $0.startAccessingSecurityScopedResource() }
+            defer { secured.forEach { $0.stopAccessingSecurityScopedResource() } }
+            return try Self.accountRequest(library, id: account, body: body)
         }
         let response = try await withTaskCancellationHandler {
             try await pending.value
