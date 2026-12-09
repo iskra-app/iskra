@@ -213,7 +213,7 @@ impl PinnedTls {
     }
 }
 
-fn endpoint_port(authority: &str, host: &str) -> Result<u16, RelayFailure> {
+pub(crate) fn endpoint_port(authority: &str, host: &str) -> Result<u16, RelayFailure> {
     let suffix = authority.strip_prefix(host).ok_or(RelayFailure::Rejected)?;
     if suffix.is_empty() {
         return Ok(443);

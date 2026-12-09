@@ -35,11 +35,11 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::{
-    SdkError,
+    PrivateProxy, SdkError,
     account_api::with_selected_native,
     attachment_store::{AttachmentJobs, AttachmentStore, BlobUploads, publish},
     attachment_transfer::{AttachmentTransfers, AttachmentUpload},
-    blossom::{Blossom, UploadEndpoint, fetch_to_cache},
+    blossom::{Blossom, UploadEndpoint, fetch_to_cache, uniform_routes},
     group_workspace_api::with_visible_attachment,
     storage::apply_key,
 };
@@ -104,9 +104,26 @@ enum DescriptorRequest {
 #[serde(deny_unknown_fields)]
 struct Route {
     origin: String,
-    address: SocketAddr,
+    address: Option<SocketAddr>,
+    proxy: Option<ProxyInput>,
     certificate: String,
     upload: Upload,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum ProxyInput {
+    Socks5 { address: SocketAddr },
+    HttpConnect { address: SocketAddr },
+}
+
+impl From<ProxyInput> for PrivateProxy {
+    fn from(value: ProxyInput) -> Self {
+        match value {
+            ProxyInput::Socks5 { address } => Self::Socks5(address),
+            ProxyInput::HttpConnect { address } => Self::HttpConnect(address),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -128,8 +145,16 @@ impl Route {
             Upload::Bud02 => UploadEndpoint::Bud02,
             Upload::Bud13 => UploadEndpoint::Bud13,
         };
-        Blossom::resolved(&self.origin, self.address, &certificate, keys, endpoint)
-            .map_err(|_| SdkError::InvalidRequest)
+        match (self.address, self.proxy) {
+            (Some(address), None) => {
+                Blossom::resolved(&self.origin, address, &certificate, keys, endpoint)
+            }
+            (None, Some(proxy)) => {
+                Blossom::proxied(&self.origin, proxy.into(), &certificate, keys, endpoint)
+            }
+            _ => return Err(SdkError::InvalidRequest),
+        }
+        .map_err(|_| SdkError::InvalidRequest)
     }
 }
 
@@ -490,10 +515,14 @@ impl Workspace {
         if routes.len() > MAX_ROUTE_COUNT {
             return Err(SdkError::InvalidRequest);
         }
-        routes
+        let servers = routes
             .iter()
             .map(|route| route.connector(self.keys.clone()))
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        if !uniform_routes(&servers) {
+            return Err(SdkError::InvalidRequest);
+        }
+        Ok(servers)
     }
 
     fn restore_verified(

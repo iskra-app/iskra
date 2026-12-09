@@ -21,11 +21,19 @@ use ureq::{
     tls::{Certificate, RootCerts, TlsConfig},
     unversioned::{
         resolver::{ResolvedSocketAddrs, Resolver},
-        transport::{DefaultConnector, NextTimeout},
+        transport::{Connector, DefaultConnector, NextTimeout, RustlsConnector},
     },
 };
 
-use crate::attachment_store::{AttachmentStore, BlobUploads};
+use crate::{
+    PrivateProxy,
+    attachment_store::{AttachmentStore, BlobUploads},
+    pinned::endpoint_port,
+};
+
+#[path = "blossom_route.rs"]
+mod private_route;
+use private_route::{ProxyConnector, ProxyResolver};
 
 const MAX_SEGMENT: usize = CHUNK_BYTES + 16;
 const MAX_DESCRIPTOR: u64 = 8192;
@@ -61,6 +69,13 @@ pub struct Blossom {
     host: String,
     keys: Keys,
     upload_endpoint: UploadEndpoint,
+    is_proxied: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Dial {
+    Direct(SocketAddr),
+    Proxy(PrivateProxy),
 }
 
 impl Blossom {
@@ -73,22 +88,50 @@ impl Blossom {
         keys: Keys,
         upload_endpoint: UploadEndpoint,
     ) -> io::Result<Self> {
+        Self::open(origin, Dial::Direct(address), ca_der, keys, upload_endpoint)
+    }
+
+    /// Connect only through the specified proxy and check TLS for the
+    /// original HTTPS origin. The proxy handles target DNS.
+    pub fn proxied(
+        origin: &str,
+        proxy: PrivateProxy,
+        ca_der: &[u8],
+        keys: Keys,
+        upload_endpoint: UploadEndpoint,
+    ) -> io::Result<Self> {
+        Self::open(origin, Dial::Proxy(proxy), ca_der, keys, upload_endpoint)
+    }
+
+    fn open(
+        origin: &str,
+        dial: Dial,
+        ca_der: &[u8],
+        keys: Keys,
+        upload_endpoint: UploadEndpoint,
+    ) -> io::Result<Self> {
         let uri: Uri = origin.parse().map_err(|_| invalid_origin())?;
         let authority = uri.authority().ok_or_else(invalid_origin)?;
-        let host = uri.host().ok_or_else(invalid_origin)?.to_ascii_lowercase();
+        let host = uri.host().ok_or_else(invalid_origin)?;
+        let port = endpoint_port(authority.as_str(), host).map_err(|_| invalid_origin())?;
+        let usable = match dial {
+            Dial::Direct(address) => {
+                address.port() == port
+                    && !address.ip().is_unspecified()
+                    && !address.ip().is_multicast()
+            }
+            Dial::Proxy(proxy) => proxy.usable(),
+        };
         if origin.len() > 1024
             || uri.scheme_str() != Some("https")
             || uri.path() != "/"
             || uri.query().is_some()
             || origin.contains(['@', '#'])
             || !matches!(
-                rustls::pki_types::ServerName::try_from(host.as_str()),
+                rustls::pki_types::ServerName::try_from(host),
                 Ok(rustls::pki_types::ServerName::DnsName(_))
             )
-            || uri.port_u16().unwrap_or(443) != address.port()
-            || address.port() == 0
-            || address.ip().is_unspecified()
-            || address.ip().is_multicast()
+            || !usable
             || ca_der.is_empty()
             || ca_der.len() > 16 * 1024
             || rustls::RootCertStore::empty()
@@ -113,16 +156,34 @@ impl Blossom {
                     .build(),
             )
             .build();
-        let resolver = SelectedAddress {
-            authority: authority.as_str().to_owned(),
-            address,
+        let agent = match dial {
+            Dial::Direct(address) => Agent::with_parts(
+                config,
+                DefaultConnector::default(),
+                SelectedAddress {
+                    authority: authority.as_str().to_owned(),
+                    address,
+                },
+            ),
+            Dial::Proxy(proxy) => {
+                let authority = authority.as_str().to_owned();
+                let connector = ProxyConnector {
+                    proxy,
+                    authority: authority.clone(),
+                    host: host.to_owned(),
+                    port,
+                }
+                .chain(RustlsConnector::default());
+                Agent::with_parts(config, connector, ProxyResolver(authority))
+            }
         };
         Ok(Self {
-            agent: Agent::with_parts(config, DefaultConnector::default(), resolver),
+            agent,
             origin: format!("https://{authority}"),
-            host,
+            host: host.to_ascii_lowercase(),
             keys,
             upload_endpoint,
+            is_proxied: matches!(dial, Dial::Proxy(_)),
         })
     }
 
@@ -292,6 +353,9 @@ pub fn fetch_to_cache(
     servers: &[Blossom],
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), AttachmentError> {
+    if !uniform_routes(servers) {
+        return Err(AttachmentError::Io(invalid_origin()));
+    }
     let mut buffer = Vec::new();
     for (index, hash) in manifest.validated_addresses()?.enumerate() {
         if cancelled() {
@@ -326,6 +390,14 @@ pub fn fetch_to_cache(
         }
     }
     Ok(())
+}
+
+pub(crate) fn uniform_routes(servers: &[Blossom]) -> bool {
+    servers.first().is_none_or(|first| {
+        servers
+            .iter()
+            .all(|server| server.is_proxied == first.is_proxied)
+    })
 }
 
 fn validate_size(size: usize) -> io::Result<()> {

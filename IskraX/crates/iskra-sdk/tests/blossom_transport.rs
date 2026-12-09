@@ -30,6 +30,9 @@ use nostr::prelude::{Event, Keys, Kind, PublicKey, Timestamp};
 use rustls::{ServerConfig, ServerConnection, StreamOwned, pki_types::PrivatePkcs8KeyDer};
 use serde_json::{Value, json};
 
+#[path = "blossom_cases/proxy.rs"]
+mod proxy;
+
 const HOST: &str = "blossom.fixture.invalid";
 
 struct Request {
@@ -677,6 +680,15 @@ fn route(fixture: &Fixture) -> Value {
 
 #[test]
 fn signed_attachment_abi_resumes_no_plaintext_crosses_https_and_output_is_verified() {
+    signed_attachment_flow(false);
+}
+
+#[test]
+fn signed_attachment_abi_keeps_payloads_on_explicit_socks_and_http_proxies() {
+    signed_attachment_flow(true);
+}
+
+fn signed_attachment_flow(private: bool) {
     let temp = tempfile::tempdir().unwrap();
     let sender = Account::open(&temp.path().join("sender-account"));
     sender.register("Synthetic sender");
@@ -702,7 +714,12 @@ fn signed_attachment_abi_resumes_no_plaintext_crosses_https_and_output_is_verifi
     );
     let rejecting = fixture_with_auth(UploadEndpoint::Bud02, vec![Action::RejectTls], false);
     let unrelated = rcgen::generate_simple_self_signed(vec![HOST.into()]).unwrap();
-    let mut untrusted_route = route(&rejecting);
+    let (mut untrusted_route, rejected_proxy) = if private {
+        let (route, worker) = proxy::selected(&rejecting, proxy::Kind::HttpConnect, 1);
+        (route, Some(worker))
+    } else {
+        (route(&rejecting), None)
+    };
     untrusted_route["certificate"] = json!(STANDARD.encode(unrelated.cert.der()));
     let rejected = attachment_request(
         sending,
@@ -710,23 +727,44 @@ fn signed_attachment_abi_resumes_no_plaintext_crosses_https_and_output_is_verifi
     );
     assert_eq!(rejected["error"], "storage");
     rejecting.server.join().unwrap();
+    if let Some(worker) = rejected_proxy {
+        worker.join().unwrap();
+    }
 
-    let fixture = fixture_with_auth(
-        UploadEndpoint::Bud02,
-        vec![
-            Action::Head,
-            Action::StoreAndDisconnect,
-            Action::Head,
-            Action::Head,
-            Action::Store,
-            Action::Corrupt,
-            Action::Get,
-            Action::Get,
-        ],
-        false,
-    );
-    let upload =
-        json!({"command":"upload","operation":operation,"room":room,"route":route(&fixture)});
+    let mut actions = vec![
+        Action::Head,
+        Action::StoreAndDisconnect,
+        Action::Head,
+        Action::Head,
+        Action::Store,
+        Action::Corrupt,
+    ];
+    if private {
+        actions.push(Action::Redirect);
+    }
+    actions.extend([Action::Get, Action::Get]);
+    let fixture = fixture_with_auth(UploadEndpoint::Bud02, actions, false);
+    let (upload_route, restore_route, proxies) = if private {
+        let (upload, sending_proxy) = proxy::selected(&fixture, proxy::Kind::Socks5, 5);
+        let (restore, receiving_proxy) = proxy::selected(&fixture, proxy::Kind::HttpConnect, 4);
+        (upload, restore, vec![sending_proxy, receiving_proxy])
+    } else {
+        (route(&fixture), route(&fixture), Vec::new())
+    };
+    let upload = json!({"command":"upload","operation":operation,"room":room,"route":upload_route});
+    if private {
+        let mut both = upload.clone();
+        both["route"]["address"] = json!(fixture.address.to_string());
+        assert_eq!(
+            attachment_request(sending, both)["error"],
+            "invalid_request"
+        );
+        let unavailable = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut refused = upload.clone();
+        refused["route"]["proxy"]["address"] = json!(unavailable.local_addr().unwrap().to_string());
+        drop(unavailable);
+        assert_eq!(attachment_request(sending, refused)["error"], "storage");
+    }
     let incomplete = attachment_request(sending, upload.clone());
     assert_eq!(incomplete["error"], "storage", "{incomplete}");
     unsafe { iskra_x_attachment_close(sending) };
@@ -762,7 +800,15 @@ fn signed_attachment_abi_resumes_no_plaintext_crosses_https_and_output_is_verifi
     assert_eq!(imported["data"]["bytes"], clear.len(), "{imported}");
 
     let restore = json!({"command":"restore","operation":operation,"room":room,
-        "routes":[route(&fixture)],"filename":"проверенный.bin"});
+        "routes":[restore_route],"filename":"проверенный.bin"});
+    if private {
+        let mut mixed = restore.clone();
+        mixed["routes"] = json!([restore_route, route(&fixture)]);
+        assert_eq!(
+            attachment_request(receiving, mixed)["error"],
+            "invalid_request"
+        );
+    }
     let mut unsafe_output = restore.clone();
     unsafe_output["filename"] = json!("../escape.bin");
     assert_eq!(
@@ -771,6 +817,10 @@ fn signed_attachment_abi_resumes_no_plaintext_crosses_https_and_output_is_verifi
     );
     let corrupt = attachment_request(receiving, restore.clone());
     assert!(corrupt["data"].is_null(), "{corrupt}");
+    if private {
+        let redirect = attachment_request(receiving, restore.clone());
+        assert_eq!(redirect["error"], "storage");
+    }
     assert_eq!(
         std::fs::read_dir(receiver_path.join("verified-exports"))
             .unwrap()
@@ -790,6 +840,9 @@ fn signed_attachment_abi_resumes_no_plaintext_crosses_https_and_output_is_verifi
     assert_eq!(std::fs::read(path).unwrap(), clear);
     unsafe { iskra_x_attachment_close(receiving) };
     fixture.server.join().unwrap();
+    for proxy in proxies {
+        proxy.join().unwrap();
+    }
 }
 
 #[test]

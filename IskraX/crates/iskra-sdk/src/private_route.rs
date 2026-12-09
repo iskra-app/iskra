@@ -20,6 +20,31 @@ pub enum PrivateProxy {
     HttpConnect(SocketAddr),
 }
 
+impl PrivateProxy {
+    pub(crate) fn usable(self) -> bool {
+        Dialer::Proxy(self).usable()
+    }
+
+    pub(crate) fn open_stream(
+        self,
+        host: &str,
+        port: u16,
+        timeout: Duration,
+    ) -> Result<TcpStream, RelayFailure> {
+        let socket = Dialer::Proxy(self)
+            .open(host, port, timeout, &|| false)?
+            .socket;
+        // The streaming HTTP transport supplies its own per-phase limits.
+        socket
+            .set_read_timeout(None)
+            .map_err(|_| RelayFailure::Unavailable)?;
+        socket
+            .set_write_timeout(None)
+            .map_err(|_| RelayFailure::Unavailable)?;
+        Ok(socket)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Dialer {
     Direct(SocketAddr),

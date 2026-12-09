@@ -257,7 +257,7 @@ impl AttachmentTransfers {
         if proof.member != self.member {
             return Err(SdkError::Policy);
         }
-        if mirrors.len() > MAX_MIRRORS {
+        if mirrors.len() > MAX_MIRRORS || !crate::blossom::uniform_routes(mirrors) {
             return Err(SdkError::InvalidRequest);
         }
         let stopped = || cancelled() || self.check().is_err();
