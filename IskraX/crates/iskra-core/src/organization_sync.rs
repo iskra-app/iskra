@@ -529,3 +529,52 @@ impl OrganizationSync {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+
+    use super::*;
+
+    #[test]
+    fn account_organization_frames_match_the_draft_iip_vectors() {
+        let anchor = GroupAnchor {
+            room: ConversationId([1; 32]),
+            owner: [2; 32],
+        };
+        for (text, length, sha256) in [
+            (
+                Some("Привет\n"),
+                339,
+                "784d2408088285a538bae0f7b241e50fd66e7266afd5605c81ab4978b8486f3c",
+            ),
+            (
+                None,
+                327,
+                "b5a89dab6b0284028d692c9c64b87f8e71ff5ca94daccdf652ceec6ba1d6ac98",
+            ),
+        ] {
+            let frame = Frame {
+                version: VERSION,
+                purpose: Purpose::AccountOrganization,
+                anchor,
+                counter: 7,
+                change: Change::Draft {
+                    room: ConversationId([3; 32]),
+                    text: text.map(str::to_owned),
+                },
+            };
+            frame.check(anchor).unwrap();
+            let bytes = frame.bytes().unwrap();
+            assert_eq!(bytes.len(), length);
+            let mut hex = String::new();
+            for byte in digest(&bytes) {
+                write!(hex, "{byte:02x}").unwrap();
+            }
+            assert_eq!(hex, sha256);
+            let decoded: Frame = serde_json::from_slice(&bytes).unwrap();
+            assert!(decoded.change == frame.change);
+            assert_eq!(decoded.change.clears(), text.is_none());
+        }
+    }
+}
