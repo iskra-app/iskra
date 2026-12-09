@@ -28,7 +28,7 @@ use crate::{
     accounts::{AccountStoreError, NativeIdentity},
     native_contacts::CurrentContact,
     native_delivery,
-    native_groups::{GroupStatus, GroupStore, install_group, map_mls},
+    native_groups::{GroupStatus, GroupStore, Schedule, install_group, map_mls},
 };
 
 type Result<T> = std::result::Result<T, SdkError>;
@@ -85,6 +85,7 @@ pub(crate) struct WorkspaceMessage {
     sender_name: Option<String>,
     outgoing: bool,
     status: Option<&'static str>,
+    retryable: bool,
     edited: bool,
     deleted: bool,
     reply_to: Option<String>,
@@ -303,6 +304,7 @@ impl<'db, 'account> Workspace<'db, 'account> {
     pub(crate) fn timeline(&self, room: ConversationId) -> Result<Vec<WorkspaceMessage>> {
         self.local_package(room)?;
         let projection = self.groups.projection(room)?;
+        let retryable = self.groups.retryable_messages(room)?;
         let mut query = self
             .groups
             .db
@@ -336,6 +338,8 @@ impl<'db, 'account> Workspace<'db, 'account> {
                         OutgoingStatus::Read => "read",
                         OutgoingStatus::Failed => "failed",
                     }),
+                    retryable: message.outgoing_status == Some(OutgoingStatus::Failed)
+                        && retryable.contains(&reference.event),
                     edited: message.edited,
                     deleted: message.deleted,
                     reply_to: message.reply_to.map(|reply| hex::encode(reply.event.0)),
@@ -456,6 +460,17 @@ impl<'db, 'account> Workspace<'db, 'account> {
         self.stage_message(room, nonce, MessageAction::Read { target })
     }
 
+    pub(crate) fn retry_message(
+        &mut self,
+        room: ConversationId,
+        event: EventId,
+    ) -> Result<Vec<WorkspaceMessage>> {
+        let local = self.authority(&self.local_package(room)?)?;
+        self.groups
+            .retry_application(room, local.trusted(), event)?;
+        self.timeline(room)
+    }
+
     fn stage_message(
         &mut self,
         room: ConversationId,
@@ -545,12 +560,19 @@ pub fn publish_selected_group<C: Clock>(
         if cancelled() {
             return Err(SdkError::Cancelled.into());
         }
-        with_selected_native(account, |identity| -> Result<()> {
+        let schedule = with_selected_native(account, |identity| -> Result<_> {
             let workspace = Workspace::open(store.native_groups(), identity, false)?;
             let author = workspace.authority(&workspace.local_package(room)?)?;
             workspace.groups.application_route(room, author.trusted())?;
-            Ok(())
+            workspace
+                .groups
+                .application_schedule(room, item.relay, now()?)
         })??;
+        match schedule {
+            Schedule::Ready => {}
+            Schedule::Deferred => break,
+            Schedule::Exhausted => continue,
+        }
         let event = native_delivery::checked_group_event(&item)?;
         match relay.publish_event(&event, cancelled) {
             Ok(()) if !cancelled() => {
@@ -563,7 +585,20 @@ pub fn publish_selected_group<C: Clock>(
                 published += usize::from(accepted);
             }
             Ok(()) | Err(RelayFailure::Cancelled) => return Err(SdkError::Cancelled.into()),
-            Err(_) => break,
+            Err(_) => {
+                if cancelled() {
+                    return Err(SdkError::Cancelled.into());
+                }
+                with_selected_native(account, |identity| -> Result<()> {
+                    let mut workspace = Workspace::open(store.native_groups(), identity, false)?;
+                    let author = workspace.authority(&workspace.local_package(room)?)?;
+                    workspace.groups.application_route(room, author.trusted())?;
+                    workspace
+                        .groups
+                        .note_application_failure(room, item.relay, now()?)
+                })??;
+                break;
+            }
         }
     }
     Ok(published)

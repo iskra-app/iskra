@@ -65,6 +65,10 @@ enum Request {
         nonce: String,
         event_id: String,
     },
+    RetryMessage {
+        room: String,
+        event_id: String,
+    },
     Timeline {
         room: String,
     },
@@ -436,6 +440,10 @@ impl Session {
                 }
                 Request::SendReadReceipt { room, nonce, event_id } => {
                     let messages = workspace.send_read_receipt(ConversationId(id(&room)?), id(&nonce)?, EventId(id(&event_id)?))?;
+                    json!({"messages":messages})
+                }
+                Request::RetryMessage { room, event_id } => {
+                    let messages = workspace.retry_message(ConversationId(id(&room)?), EventId(id(&event_id)?))?;
                     json!({"messages":messages})
                 }
                 Request::Timeline { room } => {

@@ -42,6 +42,7 @@ enum IskraXGroupWire {
         let senderName: String?
         let outgoing: Bool
         let status: Status?
+        let retryable: Bool?
         let edited: Bool
         let deleted: Bool
         let replyTo: String?
@@ -1074,7 +1075,10 @@ struct IskraXGroupConversation: View {
             } : nil,
             onReaction: canReact ? { key in beginReaction(line.id, key: key) } : nil,
             favorite: favoriteAction(line), readHere: readHereAction(line), readReceipt: readReceiptAction(line),
-            file: attachmentAction(line)
+            file: attachmentAction(line),
+            onRetry: !busy && line.retryable == true && presentation?.canCompose == true ? {
+                Task { await retry(line.id) }
+            } : nil
         )
     }
 
@@ -1083,6 +1087,22 @@ struct IskraXGroupConversation: View {
               presentation?.capabilities.contains("native_attachments") == true else { return nil }
         let size = ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file)
         return (file.filename, size, { attachmentTransfer = .download(line.id, file) })
+    }
+
+    private func retry(_ id: String) async {
+        guard !busy, let current = presentation, current.canCompose,
+              current.lines.first(where: { $0.id == id })?.retryable == true else { return }
+        busy = true
+        do {
+            let result = try await Wire.send(.init(command: "retry_message", room: room.id, eventId: id), via: account)
+            guard let messages = result.messages else { throw Wire.Failure.invalid }
+            presentation = IskraXGroupPresentation(room: current.room, lines: messages, capabilities: current.capabilities)
+            busy = false
+            await synchronize()
+        } catch {
+            busy = false
+            if !Task.isCancelled { failed = true }
+        }
     }
 
     private var standaloneComposer: some View {

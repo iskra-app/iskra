@@ -531,6 +531,11 @@ impl GroupStore<'_> {
             "UPDATE native_group_app_outbox SET status=1 WHERE room=?1 AND relay_event=?2",
             params![&room.0[..], &relay.0[..]],
         )?;
+        tx.execute(
+            "DELETE FROM native_group_retries WHERE room=?1 AND nonce=(
+               SELECT nonce FROM native_group_app_outbox WHERE room=?1 AND relay_event=?2)",
+            params![&room.0[..], &relay.0[..]],
+        )?;
         tx.commit()?;
         Ok(true)
     }

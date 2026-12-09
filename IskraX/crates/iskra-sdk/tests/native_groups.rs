@@ -116,6 +116,7 @@ fn install(db: &mut Connection) {
     contacts::migrate(&migration).unwrap();
     store::migrate(&migration).unwrap();
     store::migrate_direct(&migration).unwrap();
+    store::migrate_retry(&migration).unwrap();
     store::organization_sync_store::migrate(&migration).unwrap();
     store::migrate_forks(&migration).unwrap();
     store::migrate_regular_group_carriers(&migration).unwrap();
@@ -186,6 +187,91 @@ fn test_carrier(envelope: &ApplicationEnvelope) -> Result<Event, SdkError> {
     EventBuilder::new(Kind::Custom(26_110), payload)
         .finalize(&Keys::generate())
         .map_err(|_| SdkError::Mls)
+}
+
+#[test]
+fn retry_budget_persists_and_manual_retry_uses_the_same_signed_carrier() {
+    let mut alice = Member::new("Alice", 8);
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("retry.sqlite3");
+    let room;
+    let original;
+    {
+        let mut db = open(&path);
+        install(&mut db);
+        let mut groups = GroupStore::new(&mut db);
+        let group = NativeGroup::create(alice.prepared.take().unwrap(), alice.leaf()).unwrap();
+        room = groups.install(&group).unwrap().room;
+        let message = MessageOperation::new(
+            [23; 32],
+            1,
+            MessageAction::Text {
+                text: "Test reliable queue".into(),
+                reply_to: None,
+            },
+        )
+        .unwrap();
+        original = groups
+            .stage_application(room, alice.leaf(), &message, test_carrier)
+            .unwrap();
+        for attempt in 0..5 {
+            let now = 1_000 + i64::from(attempt) * 10_000;
+            assert!(
+                groups
+                    .application_schedule(room, original.relay, now)
+                    .unwrap()
+                    == store::Schedule::Ready
+            );
+            groups
+                .note_application_failure(room, original.relay, now)
+                .unwrap();
+            if attempt < 4 {
+                assert!(
+                    groups
+                        .application_schedule(room, original.relay, now + 1)
+                        .unwrap()
+                        == store::Schedule::Deferred
+                );
+            }
+        }
+        assert_eq!(groups.pending_count(room).unwrap(), 0);
+    }
+
+    let mut db = open(&path);
+    let mut groups = GroupStore::new(&mut db);
+    assert!(
+        groups
+            .application_schedule(room, original.relay, 70_000)
+            .unwrap()
+            == store::Schedule::Exhausted
+    );
+    assert!(
+        groups
+            .retryable_messages(room)
+            .unwrap()
+            .contains(&original.message)
+    );
+    assert_eq!(
+        groups.projection(room).unwrap().messages()[0].outgoing_status,
+        Some(OutgoingStatus::Failed)
+    );
+    groups
+        .retry_application(room, alice.leaf(), original.message)
+        .unwrap();
+    let queue = groups.pending_application(room, alice.leaf()).unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].relay, original.relay);
+    assert_eq!(queue[0].bytes(), original.bytes());
+    assert!(
+        groups
+            .acknowledge_application(room, original.relay)
+            .unwrap()
+    );
+    assert_eq!(groups.pending_count(room).unwrap(), 0);
+    assert_eq!(
+        groups.projection(room).unwrap().messages()[0].outgoing_status,
+        Some(OutgoingStatus::Sent)
+    );
 }
 
 fn text(nonce: u8, value: &str) -> MessageOperation {

@@ -747,11 +747,7 @@ impl Workspace<'_, '_> {
     ) -> Result<Value> {
         let name = self.group_name(room)?;
         let messages = self.timeline(room)?;
-        let queued: i64 = self.groups.db.query_row(
-            "SELECT count(*) FROM native_group_app_outbox WHERE room=?1 AND status=0",
-            [&room.0[..]],
-            |row| row.get(0),
-        )?;
+        let queued = self.groups.pending_count(room)?;
         Ok(json!({
             "room": self.summary(room, name)?,
             "messages": messages,

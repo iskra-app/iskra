@@ -29,6 +29,9 @@ pub(crate) use application::{
 #[path = "native_group_direct.rs"]
 mod direct;
 pub(crate) use direct::{DirectContact, migrate_direct};
+#[path = "native_group_retry.rs"]
+mod retry;
+pub(crate) use retry::{Schedule, migrate_retry};
 #[path = "native_group_forks.rs"]
 mod fork;
 #[cfg(test)]

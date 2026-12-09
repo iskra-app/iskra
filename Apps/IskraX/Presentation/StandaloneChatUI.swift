@@ -157,6 +157,7 @@ struct IskraXTextMessageRow: View {
     var readHere: (title: LocalizedStringResource, mark: () -> Void)?
     var readReceipt: (title: LocalizedStringResource, send: () -> Void)?
     var file: (name: String, size: String, open: () -> Void)?
+    var onRetry: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .bottom, spacing: Theme.Spacing.close) {
@@ -207,6 +208,11 @@ struct IskraXTextMessageRow: View {
     }
 
     @ViewBuilder private var messageActions: some View {
+        if let onRetry {
+            Button(action: onRetry) {
+                Label { Text(Strings.Room.tryAgain) } icon: { Image(systemName: "arrow.clockwise") }
+            }
+        }
         if let onReply {
             Button(action: onReply) {
                 Label { Text(Strings.MessageMenu.reply) } icon: { Image(systemName: "arrowshape.turn.up.left") }
