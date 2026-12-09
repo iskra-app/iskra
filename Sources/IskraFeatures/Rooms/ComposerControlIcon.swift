@@ -37,3 +37,18 @@ struct ComposerControlIcon: View {
         }
     }
 }
+
+struct ComposerAttachmentLabel: View {
+    let title: LocalizedStringResource
+    let systemImage: String
+
+    var body: some View {
+        Label {
+            Text(title).font(.body)
+        } icon: {
+            Image(systemName: systemImage).font(.body.weight(.semibold))
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, Theme.Spacing.roomy)
+    }
+}

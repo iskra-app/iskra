@@ -1316,16 +1316,8 @@ struct MessageComposer: View {
                               action: @escaping () -> Void) -> some View {
         let isOpen = kind != nil && panel == kind
         return Button(action: action) {
-            Label {
-                Text(label)
-                    .font(.body)
-            } icon: {
-                Image(systemName: systemImage)
-                    .font(.body.weight(.semibold))
-            }
-            .foregroundStyle(.primary)
+            ComposerAttachmentLabel(title: label, systemImage: systemImage)
             .opacity(isOpen ? 0 : 1)
-            .padding(.horizontal, Theme.Spacing.roomy)
             .frame(width: isOpen ? panelSize.width : nil,
                    height: isOpen ? panelSize.height : control,
                    alignment: .leading)

@@ -1,5 +1,4 @@
 import SwiftUI
-import IskraCore
 import IskraDesign
 
 /// The drawing of the message menu — see `MessageMenu` for what it is and why it is ours.

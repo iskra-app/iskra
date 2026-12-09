@@ -1,5 +1,7 @@
 import SwiftUI
+#if !ISKRA_X_STANDALONE
 import IskraCore
+#endif
 import IskraDesign
 
 /// The menu a long press on a message opens — ours, drawn by us, rather than the system's.
@@ -553,6 +555,7 @@ private struct MessageMenuLayer: ViewModifier {
     }
 }
 
+#if !ISKRA_X_STANDALONE
 extension Message {
     /// See `MessageMenuPresentation.isPicture`.
     var isPicture: Bool {
@@ -562,3 +565,4 @@ extension Message {
         }
     }
 }
+#endif
