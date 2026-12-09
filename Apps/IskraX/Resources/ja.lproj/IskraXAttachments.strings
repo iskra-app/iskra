@@ -18,3 +18,5 @@
 "Edited photo" = "編集済みの写真";
 "Use original photo" = "元の写真を使う";
 "Could not open this photo for editing." = "この写真を編集用に開けませんでした。";
+"Choose from photo library" = "フォトライブラリから選択";
+"Could not import this photo." = "この写真を読み込めませんでした。";

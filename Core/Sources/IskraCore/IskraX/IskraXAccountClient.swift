@@ -189,6 +189,10 @@ public actor IskraXAccountClient {
     }
 
     private func accountRequest(_ body: Data) throws -> Data {
+        try Self.accountRequest(library, id: id, body: body)
+    }
+
+    private static func accountRequest(_ library: IskraXLibrary, id: UInt64, body: Data) throws -> Data {
         let output = body.withUnsafeBytes { buffer in
             library.request(id, buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count)
         }
@@ -339,13 +343,18 @@ public actor IskraXAccountClient {
     }
 
     private func selectedWorkspaceIdentity() throws -> String {
+        try Self.workspaceIdentity(accountRequest(Self.accountList))
+    }
+
+    private static let accountList = Data(#"{"command":"list"}"#.utf8)
+
+    private static func workspaceIdentity(_ data: Data) throws -> String {
         struct Device: Decodable { let id: String; let local: Bool }
         struct Account: Decodable { let id: String; let active: Bool; let devices: [Device] }
         struct List: Decodable { let selected: String?; let accounts: [Account] }
         struct Reply: Decodable { let version: Int; let data: List? }
 
-        let body = Data(#"{"command":"list"}"#.utf8)
-        let reply = try JSONDecoder().decode(Reply.self, from: accountRequest(body))
+        let reply = try JSONDecoder().decode(Reply.self, from: data)
         guard reply.version == 1, let list = reply.data, let root = list.selected,
               let record = list.accounts.first(where: { $0.id == root && $0.active }),
               let device = record.devices.first(where: \.local)?.id,
@@ -354,6 +363,39 @@ public actor IskraXAccountClient {
               }) else { throw IskraXFixtureClient.Failure.invalidResponse }
         return "\(root)-\(device)"
     }
+
+    #if ISKRA_X_STANDALONE
+    func reservePhotoImport() throws -> IskraXPhotoImport {
+        try Task.checkCancellation()
+        return try Self.lifecycle.withLock {
+            guard id != 0, !recoveryOnly, scope.state == nil else { throw IskraXFixtureClient.Failure.storage }
+            let identity = try selectedWorkspaceIdentity()
+            let directory = scope.accountDirectory.appending(component: "Photo-Pick-\(UUID())", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            return IskraXPhotoImport(account: id, directory: directory) { [account = id, library, scope] in
+                try Self.lifecycle.withLock {
+                    guard scope.state == nil, FileManager.default.fileExists(atPath: directory.path),
+                          try Self.workspaceIdentity(Self.accountRequest(library, id: account, body: Self.accountList)) == identity else {
+                        throw IskraXFixtureClient.Failure.storage
+                    }
+                }
+            }
+        }
+    }
+
+    func validatePhotoImport(_ handoff: IskraXPhotoImport, file: URL) throws {
+        try Task.checkCancellation()
+        guard id == handoff.account, !recoveryOnly, file.deletingLastPathComponent() == handoff.directory else {
+            throw IskraXFixtureClient.Failure.storage
+        }
+        try handoff.validate()
+        let attributes = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard attributes.isRegularFile == true, attributes.isSymbolicLink != true else {
+            throw IskraXFixtureClient.Failure.storage
+        }
+    }
+    #endif
 
     public func requestGroupWorkspace(_ body: Data) async throws -> Data {
         try await requestWorkspace(body, sessions: Self.groupSessions, sessionID: groupSessionID)

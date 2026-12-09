@@ -46,8 +46,8 @@ enum IskraXAttachmentProbe {
         let client = try IskraXAccountClient()
         try await client.open(probeID: probeID)
         do {
-            _ = try await IskraXClassicProbe.activate(client, kit: folder.appending(component: "recovery.iskra"),
-                                                     name: "Attachment probe")
+            let first = try await IskraXClassicProbe.activate(client, kit: folder.appending(component: "recovery.iskra"),
+                                                             name: "Attachment probe")
             try await client.openGroupWorkspace()
             let created = try await IskraXGroupWire.send(.init(command: "create", name: "Test attachment room"), via: client)
             let other = try await IskraXGroupWire.send(.init(command: "create", name: "Different attachment room"), via: client)
@@ -94,12 +94,32 @@ enum IskraXAttachmentProbe {
                 throw CheckFailure(check: "private verified export")
             }
             let editedCopy = try await checkEditedPhoto(client: client, room: room, stored: stored, fixtureFolder: folder)
+            let library = try await checkPhotoLibrary(client: client, room: room, stored: stored, fixtureFolder: folder)
+            let stale = try await client.reservePhotoImport()
+            defer { stale.discard() }
+            let second = try await IskraXClassicProbe.activate(client, kit: folder.appending(component: "second-recovery.iskra"),
+                                                              name: "Other attachment probe account")
+            guard first != second else { throw CheckFailure(check: "photo account scope fixture") }
+            do {
+                _ = try stale.copyStillPhoto(from: folder.appending(component: "provider.jpg"))
+                throw CheckFailure(check: "stale library handoff after account switch")
+            } catch IskraXFixtureClient.Failure.storage {}
+            do {
+                try await client.validatePhotoImport(library.handoff, file: library.file)
+                throw CheckFailure(check: "copied photo from another account")
+            } catch IskraXFixtureClient.Failure.storage {}
+            print("Iskra X attachments: stale photo transfer and re-use rejected after account switch")
             try await client.emergencyLock()
             let erased = try await client.erasureProbeState(probeID)
             guard !erased.hasKey, !manager.fileExists(atPath: root.path), !manager.fileExists(atPath: editedCopy.path),
+                  !manager.fileExists(atPath: library.file.path),
                   try Data(contentsOf: source) == fixture else {
                 throw CheckFailure(check: "emergency erasure boundary")
             }
+            do {
+                _ = try library.handoff.copyStillPhoto(from: source)
+                throw CheckFailure(check: "stale library handoff after erasure")
+            } catch IskraXFixtureClient.Failure.storage {}
             do {
                 _ = try await request("status", to: client, fields: fields)
                 throw CheckFailure(check: "pre-erasure attachment handle")
@@ -118,6 +138,66 @@ enum IskraXAttachmentProbe {
             try? await client.removeProbeData(probeID)
             throw error
         }
+    }
+
+    private static func checkPhotoLibrary(client: IskraXAccountClient, room: String, stored: URL, fixtureFolder: URL) async throws
+        -> (file: URL, handoff: IskraXPhotoImport) {
+        let manager = FileManager.default
+        let fixture = try taggedPhoto()
+        let original = fixtureFolder.appending(component: "provider.jpg")
+        try fixture.write(to: original)
+        let provider = NSItemProvider()
+        provider.registerFileRepresentation(forTypeIdentifier: UTType.jpeg.identifier, fileOptions: [], visibility: .all) { completion in
+            completion(original, false, nil)
+            return nil
+        }
+        let selected = try await client.reservePhotoImport()
+        let file = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, any Error>) in
+            if IskraXPhotoLibraryPicker.copySelection(provider, into: selected, completion: {
+                continuation.resume(with: $0)
+            }) == nil {
+                continuation.resume(throwing: CheckFailure(check: "image file provider"))
+            }
+        }
+        try await client.validatePhotoImport(selected, file: file)
+        guard file.deletingLastPathComponent().deletingLastPathComponent() == stored,
+              try permissions(file) == 0o600, try permissions(selected.directory) == 0o700,
+              try Data(contentsOf: file) == fixture else { throw CheckFailure(check: "private exact photo copy") }
+
+        let originalOperation = try IskraXNativeConversationClient.nonce()
+        let result = try await request("prepare", to: client, fields: [
+            "room": room, "operation": originalOperation, "source": file.path
+        ])
+        guard result["bytes"] as? Int == fixture.count else { throw CheckFailure(check: "library file encrypted in SDK") }
+
+        let canceled = try await client.reservePhotoImport()
+        canceled.discard()
+        do {
+            _ = try canceled.copyStillPhoto(from: original)
+            throw CheckFailure(check: "canceled library handoff")
+        } catch IskraXFixtureClient.Failure.storage {}
+
+        let oversized = fixtureFolder.appending(component: "oversized.jpg")
+        guard manager.createFile(atPath: oversized.path, contents: nil) else { throw CheckFailure(check: "size fixture") }
+        let writer = try FileHandle(forWritingTo: oversized)
+        try writer.truncate(atOffset: UInt64(IskraXPhotoImport.maximumBytes) + 1)
+        try writer.close()
+        let rejected = try await client.reservePhotoImport()
+        defer { rejected.discard() }
+        do {
+            _ = try rejected.copyStillPhoto(from: oversized)
+            throw CheckFailure(check: "photo size bound")
+        } catch IskraXFixtureClient.Failure.invalidResponse {}
+        let wrongType = fixtureFolder.appending(component: "not-an-image.jpg")
+        try Data("Synthetic nonimage".utf8).write(to: wrongType)
+        do {
+            _ = try rejected.copyStillPhoto(from: wrongType)
+            throw CheckFailure(check: "image format bound")
+        } catch IskraXFixtureClient.Failure.invalidResponse {}
+        guard try manager.contentsOfDirectory(atPath: rejected.directory.path).isEmpty,
+              try Data(contentsOf: original) == fixture else { throw CheckFailure(check: "temporary library cleanup") }
+        print("Iskra X attachments: system file representation, private bounded still copy, type refusal and cancel verified")
+        return (file, selected)
     }
 
     private static func checkEditedPhoto(client: IskraXAccountClient, room: String, stored: URL,
