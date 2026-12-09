@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::{Envelope, RelayFailure, Transport};
 
-const VERSION: u32 = 17;
+const VERSION: u32 = 18;
 const MAX_TEXT: usize = 16_384;
 const MAX_ATTEMPTS: u32 = 5;
 
@@ -113,7 +113,7 @@ impl<C: Clock> Store<C> {
         let version =
             migration.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
         match version {
-            VERSION | 12..=16 => {}
+            VERSION | 12..=17 => {}
             0..=11 => {
                 if version == 0 {
                     migration.execute_batch(include_str!("schema.sql"))?;
@@ -174,6 +174,9 @@ impl<C: Clock> Store<C> {
         }
         if version < 17 {
             crate::group_workspace::migrate_settings_bootstrap(&migration)?;
+        }
+        if version < 18 {
+            crate::group_workspace::network::migrate_group_transport(&migration)?;
         }
         if version < VERSION {
             migration.pragma_update(None, "user_version", VERSION)?;
@@ -796,6 +799,46 @@ mod tests {
             upgraded.messages(ROOM).unwrap()[0].delivery,
             Delivery::Queued
         );
+    }
+
+    #[test]
+    fn migrating_v17_preserves_legacy_relay_rows_without_selecting_a_proxy() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("v17.sqlite3");
+        let (original, _, _) = fixture(&path);
+        let legacy =
+            br#"{"relay":"wss://localhost:443/","address":"127.0.0.1:443","ca_der":"fixture"}"#;
+        original
+            .db
+            .execute(
+                "INSERT INTO native_group_network VALUES (1,?1)",
+                [legacy.as_slice()],
+            )
+            .unwrap();
+        original
+            .db
+            .execute("DROP TABLE native_group_transport", [])
+            .unwrap();
+        original.db.pragma_update(None, "user_version", 17).unwrap();
+        drop(original);
+
+        let upgraded = Store::open(&path, KEY, TestClock::default()).unwrap();
+        let route: Vec<u8> = upgraded
+            .db
+            .query_row(
+                "SELECT route FROM native_group_network WHERE slot=1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let policies: i64 = upgraded
+            .db
+            .query_row("SELECT count(*) FROM native_group_transport", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(route, legacy);
+        assert_eq!(policies, 0);
     }
 
     #[test]

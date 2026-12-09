@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeSet,
-    net::SocketAddr,
     time::{Duration, Instant},
 };
 
@@ -17,7 +16,6 @@ use iskra_x_core::{
     native_mls::group::{GroupAction, MemberIdentity, TransitionIntent},
 };
 use nostr::prelude::Timestamp;
-use rustls::{RootCertStore, pki_types::CertificateDer};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -31,6 +29,10 @@ const SYNC_DEADLINE: Duration = Duration::from_secs(12);
 
 #[path = "group_settings.rs"]
 pub(crate) mod settings;
+#[path = "group_transport.rs"]
+mod transport;
+use transport::TransportPurpose;
+pub(crate) use transport::{GroupTransport, migrate_group_transport};
 
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(
@@ -69,7 +71,8 @@ pub(crate) fn widen_v11_routes(db: &Connection) -> Result<()> {
 
 #[cfg(test)]
 pub(crate) fn drop_schema(db: &Connection) -> Result<()> {
-    db.execute_batch("DROP TABLE native_group_drafts; DROP TABLE native_group_public_invite; DROP TABLE native_group_contact_cards; DROP TABLE native_group_network;")?;
+    db.execute_batch("DROP TABLE IF EXISTS native_group_transport;
+         DROP TABLE native_group_drafts; DROP TABLE native_group_public_invite; DROP TABLE native_group_contact_cards; DROP TABLE native_group_network;")?;
     Ok(())
 }
 
@@ -77,38 +80,23 @@ pub(crate) fn drop_schema(db: &Connection) -> Result<()> {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RouteInput {
     relay: String,
-    address: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    address: Option<String>,
     ca_der: String,
 }
 
-fn tls(endpoint: &str, address: &str, certificate: &str) -> Result<(PinnedTls, Digest)> {
-    if endpoint.len() > 1024 || address.len() > 64 || certificate.len() > 16 * 1024 {
-        return Err(SdkError::InvalidRequest);
-    }
-    let address: SocketAddr = address.parse().map_err(|_| SdkError::InvalidRequest)?;
-    if address.port() == 0 || address.ip().is_unspecified() || address.ip().is_multicast() {
-        return Err(SdkError::InvalidRequest);
-    }
-    let der = STANDARD
-        .decode(certificate)
-        .map_err(|_| SdkError::InvalidRequest)?;
-    let fingerprint = digest(&der);
-    let mut anchors = RootCertStore::empty();
-    anchors
-        .add(CertificateDer::from(der))
-        .map_err(|_| SdkError::InvalidRequest)?;
-    let relay =
-        PinnedTls::resolved(address, endpoint, anchors).map_err(|_| SdkError::InvalidRequest)?;
-    Ok((relay, fingerprint))
-}
-
 impl RouteInput {
-    fn connector(&self) -> Result<(PinnedTls, Digest)> {
-        tls(&self.relay, &self.address, &self.ca_der)
+    fn connector(&self, transport: GroupTransport) -> Result<(PinnedTls, Digest)> {
+        transport.connector(
+            TransportPurpose::Relay,
+            &self.relay,
+            self.address.as_deref(),
+            &self.ca_der,
+        )
     }
 
-    fn summary(&self, slot: u8) -> Result<Value> {
-        let (_, fingerprint) = self.connector()?;
+    fn summary(&self, slot: u8, transport: GroupTransport) -> Result<Value> {
+        let (_, fingerprint) = self.connector(transport)?;
         Ok(
             json!({"slot": slot, "relay": self.relay, "address": self.address, "tls_fingerprint": hex::encode(fingerprint)}),
         )
@@ -125,7 +113,7 @@ struct WitnessRoute {
 }
 
 impl WitnessRoute {
-    fn connector(&self) -> Result<(PinnedTls, Digest)> {
+    fn connector(&self, transport: GroupTransport) -> Result<(PinnedTls, Digest)> {
         // PinnedTls binds the origin and socket; the witness uses a fixed HTTPS
         // path and never takes URLs or redirects from the remote response.
         let suffix = self
@@ -136,7 +124,12 @@ impl WitnessRoute {
         if authority.contains('/') {
             return Err(SdkError::InvalidRequest);
         }
-        tls(&format!("wss://{authority}/"), &self.address, &self.ca_der)
+        transport.connector(
+            TransportPurpose::Witness,
+            &format!("https://{authority}/"),
+            Some(&self.address),
+            &self.ca_der,
+        )
     }
 }
 
@@ -176,7 +169,7 @@ impl ContactCard {
         serde_json::from_str(source).map_err(|_| SdkError::InvalidRequest)
     }
 
-    fn validate(&self) -> Result<CheckedCard> {
+    fn validate(&self, transport: GroupTransport) -> Result<CheckedCard> {
         if self.version != 1 || self.package.len() > 32 * 1024 || self.ledger.conflicted() {
             return Err(SdkError::Policy);
         }
@@ -197,7 +190,7 @@ impl ContactCard {
             .key
             .fingerprint(b"iskra-x-group-contact-witness")
             .map_err(|_| SdkError::Policy)?;
-        let (witness, tls_fingerprint) = self.witness.connector()?;
+        let (witness, tls_fingerprint) = self.witness.connector(transport)?;
         let binding = serde_json::to_vec(&(
             "iskra-x/group-contact/v1",
             checkpoint.account,
@@ -233,11 +226,16 @@ fn load_routes(db: &Connection) -> Result<Vec<(u8, RouteInput)>> {
     .collect()
 }
 
-fn load_relay(db: &Connection) -> Result<Option<PinnedRelayPool>> {
-    let routes = load_routes(db)?
+fn connected_routes(db: &Connection) -> Result<Vec<PinnedTls>> {
+    let transport = GroupTransport::load(db)?;
+    load_routes(db)?
         .into_iter()
-        .map(|(_, input)| input.connector().map(|(route, _)| route))
-        .collect::<Result<Vec<_>>>()?;
+        .map(|(_, input)| input.connector(transport).map(|(route, _)| route))
+        .collect()
+}
+
+fn load_relay(db: &Connection) -> Result<Option<PinnedRelayPool>> {
+    let routes = connected_routes(db)?;
     if routes.is_empty() {
         return Ok(None);
     }
@@ -282,7 +280,7 @@ fn lease<'a, C: Clock>(
     elapsed: &dyn Fn() -> u64,
     cancelled: &dyn Fn() -> bool,
 ) -> std::result::Result<CurrentContact<'a>, WorkspaceError> {
-    let checked = card.validate()?;
+    let checked = card.validate(GroupTransport::load(store.native_groups().db)?)?;
     let pending = store.start_native_contact(checked.account, elapsed())?;
     let proof = checked
         .witness
@@ -303,7 +301,7 @@ fn lease<'a, C: Clock>(
         .map_err(WorkspaceError::Group)
 }
 
-fn public_invite(db: &Connection) -> Result<Option<Value>> {
+fn public_invite(db: &Connection, transport: GroupTransport) -> Result<Option<Value>> {
     let public = db
         .query_row(
             "SELECT handle,descriptor FROM native_group_public_invite WHERE slot=1 AND expires>?1",
@@ -313,7 +311,7 @@ fn public_invite(db: &Connection) -> Result<Option<Value>> {
         .optional()?;
     public
         .map(|(handle, descriptor)| {
-            let checked = ContactCard::parse(&descriptor)?.validate()?;
+            let checked = ContactCard::parse(&descriptor)?.validate(transport)?;
             Ok(json!({
                 "id":hex::encode(handle),
                 "descriptor":descriptor,
@@ -334,7 +332,8 @@ pub(crate) fn prepare_invite<C: Clock>(
 ) -> std::result::Result<Value, WorkspaceError> {
     let witness: WitnessRoute =
         serde_json::from_str(witness).map_err(|_| SdkError::InvalidRequest)?;
-    witness.connector()?;
+    let transport = GroupTransport::load(store.native_groups().db)?;
+    witness.connector(transport)?;
     let unix = wall_seconds()?;
     let expires = unix.checked_add(86_400).ok_or(SdkError::Storage)?;
     let prepared = prepare_selected_group_invite(
@@ -354,7 +353,7 @@ pub(crate) fn prepare_invite<C: Clock>(
             witness,
             advertisement: Some(prepared.advertisement),
         };
-        let checked = card.validate()?;
+        let checked = card.validate(transport)?;
         let descriptor = serde_json::to_string(&card).map_err(|_| SdkError::Storage)?;
         if descriptor.len() > 100 * 1024 {
             return Err(SdkError::InvalidRequest);
@@ -376,7 +375,8 @@ pub(crate) fn describe_group<C: Clock>(
 ) -> std::result::Result<Value, WorkspaceError> {
     let witness: WitnessRoute =
         serde_json::from_str(witness).map_err(|_| SdkError::InvalidRequest)?;
-    witness.connector()?;
+    let transport = GroupTransport::load(store.native_groups().db)?;
+    witness.connector(transport)?;
     let unix = wall_seconds()?;
     let expires = unix.checked_add(86_400).ok_or(SdkError::Storage)?;
     let data = describe_selected_group_room_delivery(account, store, room, unix, expires)?;
@@ -391,7 +391,7 @@ pub(crate) fn describe_group<C: Clock>(
             witness,
             advertisement: Some(data.advertisement),
         };
-        let checked = card.validate()?;
+        let checked = card.validate(transport)?;
         let descriptor = serde_json::to_string(&card).map_err(|_| SdkError::Storage)?;
         if descriptor.len() > 100 * 1024 {
             return Err(SdkError::InvalidRequest);
@@ -434,7 +434,7 @@ pub(crate) fn apply_control<C: Clock>(
                         return Err(SdkError::Policy);
                     }
                     let card = contact_for_target(workspace.groups.db, account, device)?;
-                    let checked = card.validate()?;
+                    let checked = card.validate(GroupTransport::load(workspace.groups.db)?)?;
                     let member = MemberIdentity {
                         account: checked.account,
                         device: checked.device,
@@ -695,33 +695,14 @@ impl Workspace<'_, '_> {
     }
 
     pub(crate) fn delivery_settings(&self) -> Result<Value> {
-        let routes = load_routes(self.groups.db)?
-            .into_iter()
-            .map(|(slot, route)| route.summary(slot))
-            .collect::<Result<Vec<_>>>()?;
-        let mut statement = self
-            .groups
-            .db
-            .prepare("SELECT card FROM native_group_contact_cards ORDER BY account,device")?;
-        let cards = statement.query_map([], |row| row.get::<_, String>(0))?;
-        let mut contacts = Vec::new();
-        for card in cards {
-            let checked = ContactCard::parse(&card?)?.validate()?;
-            contacts.push(checked.summary());
-        }
-        Ok(json!({
-            "route": routes.first(),
-            "routes": routes,
-            "contacts": contacts,
-            "invite": public_invite(self.groups.db)?,
-        }))
+        delivery_settings(self.groups.db)
     }
 
     pub(crate) fn set_route(&mut self, slot: u8, route: RouteInput) -> Result<Value> {
         if !(1..=4).contains(&slot) {
             return Err(SdkError::InvalidRequest);
         }
-        route.connector()?;
+        route.connector(GroupTransport::load(self.groups.db)?)?;
         let wire = serde_json::to_vec(&route).map_err(|_| SdkError::Storage)?;
         let tx = self
             .groups
@@ -729,8 +710,9 @@ impl Workspace<'_, '_> {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("INSERT INTO native_group_network VALUES (?1,?2) ON CONFLICT(slot) DO UPDATE SET route=excluded.route", params![slot, wire])?;
         load_relay(&tx)?;
+        let response = delivery_settings(&tx)?;
         tx.commit()?;
-        self.delivery_settings()
+        Ok(response)
     }
 
     pub(crate) fn remove_route(&self, slot: u8) -> Result<Value> {
@@ -743,8 +725,23 @@ impl Workspace<'_, '_> {
         self.delivery_settings()
     }
 
+    pub(crate) fn set_transport(&mut self, transport: GroupTransport) -> Result<Value> {
+        let tx = self
+            .groups
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transport.save(&tx)?;
+        // An endpoint without a direct address cannot be silently reconfigured.
+        // Test the whole pool before publishing a change to the local policy.
+        load_relay(&tx)?;
+        let response = delivery_settings(&tx)?;
+        tx.commit()?;
+        Ok(response)
+    }
+
     pub(crate) fn preview_contact(&self, source: &str) -> Result<Value> {
-        Ok(json!({"contact": ContactCard::parse(source)?.validate()?.summary()}))
+        let transport = GroupTransport::load(self.groups.db)?;
+        Ok(json!({"contact": ContactCard::parse(source)?.validate(transport)?.summary()}))
     }
 
     fn sync_projection(
@@ -765,6 +762,29 @@ impl Workspace<'_, '_> {
     }
 }
 
+fn delivery_settings(db: &Connection) -> Result<Value> {
+    let transport = GroupTransport::load(db)?;
+    let routes = load_routes(db)?
+        .into_iter()
+        .map(|(slot, route)| route.summary(slot, transport))
+        .collect::<Result<Vec<_>>>()?;
+    let mut statement =
+        db.prepare("SELECT card FROM native_group_contact_cards ORDER BY account,device")?;
+    let cards = statement.query_map([], |row| row.get::<_, String>(0))?;
+    let mut contacts = Vec::new();
+    for card in cards {
+        let checked = ContactCard::parse(&card?)?.validate(transport)?;
+        contacts.push(checked.summary());
+    }
+    Ok(json!({
+        "route": routes.first(),
+        "routes": routes,
+        "contacts": contacts,
+        "invite": public_invite(db, transport)?,
+        "transport": transport,
+    }))
+}
+
 pub(crate) fn trust_contact<C: Clock>(
     account: u64,
     store: &mut Store<C>,
@@ -772,7 +792,7 @@ pub(crate) fn trust_contact<C: Clock>(
     expected: Digest,
 ) -> std::result::Result<Value, WorkspaceError> {
     let card = ContactCard::parse(source)?;
-    let checked = card.validate()?;
+    let checked = card.validate(GroupTransport::load(store.native_groups().db)?)?;
     if checked.fingerprint != expected {
         return Err(SdkError::Policy.into());
     }
@@ -826,6 +846,7 @@ fn pending_addition_cards<C: Clock>(
             return Err(SdkError::Policy);
         }
         let active = workspace.groups.load_active(batch.room)?;
+        let transport = GroupTransport::load(workspace.groups.db)?;
         let mut added = BTreeSet::new();
         let mut cards = Vec::new();
         for envelope in &batch.envelopes {
@@ -853,7 +874,7 @@ fn pending_addition_cards<C: Clock>(
             let Some(card) = load_card(workspace.groups.db, member)? else {
                 continue;
             };
-            let checked = card.validate()?;
+            let checked = card.validate(transport)?;
             if digest(&checked.package) != package_digest {
                 continue;
             }

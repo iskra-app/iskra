@@ -95,6 +95,9 @@ enum Request {
         change: MessageChangeWire,
     },
     DeliverySettings,
+    SetTransport {
+        transport: network::GroupTransport,
+    },
     SetRoute {
         route: network::RouteInput,
         slot: Option<u8>,
@@ -423,7 +426,7 @@ impl Session {
             let mut workspace = Workspace::open(self.groups.native_groups(), identity, false)?;
             let response = match command {
                 Request::List => {
-                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct", "native_attachments", "group_invitation_policy", "group_search"], "rooms":workspace.rooms()?})
+                    json!({"capabilities":["native_groups", "group_delivery", "group_contacts", "group_invites", "group_message_actions", "group_relay_pool", "group_private_transport", "group_shared_drafts", "group_membership_controls", "group_organization", "native_direct", "native_attachments", "group_invitation_policy", "group_search"], "rooms":workspace.rooms()?})
                 }
                 Request::Create { name } => {
                     let room = workspace.create(&name)?;
@@ -469,6 +472,7 @@ impl Session {
                     json!({"messages":messages})
                 }
                 Request::DeliverySettings => workspace.delivery_settings()?,
+                Request::SetTransport { transport } => workspace.set_transport(transport)?,
                 Request::SetRoute { route, slot } => workspace.set_route(slot.unwrap_or(1), route)?,
                 Request::RemoveRoute { slot } => workspace.remove_route(slot.unwrap_or(1))?,
                 Request::PreviewContact { descriptor } => workspace.preview_contact(&descriptor)?,
@@ -687,6 +691,10 @@ pub extern "C" fn iskra_x_group_workspace_close(handle: u64) {
 }
 
 #[cfg(test)]
+#[path = "group_workspace_proxy_tests.rs"]
+mod proxy;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::account_api::{
@@ -706,7 +714,7 @@ mod tests {
     // Account registration exercises the production KDF and holds the
     // process-wide account state while it commits. Keep these timing-sensitive
     // relay fixtures from competing with other fixture registrations.
-    static ACCOUNT_FIXTURES: Mutex<()> = Mutex::new(());
+    pub(super) static ACCOUNT_FIXTURES: Mutex<()> = Mutex::new(());
 
     fn call(
         handle: u64,
@@ -733,7 +741,7 @@ mod tests {
         )
     }
 
-    fn group(handle: u64, command: Value) -> Value {
+    pub(super) fn group(handle: u64, command: Value) -> Value {
         call(
             handle,
             command,
@@ -742,7 +750,7 @@ mod tests {
         )
     }
 
-    fn register(handle: u64, name: &str) -> String {
+    pub(super) fn register(handle: u64, name: &str) -> String {
         let password = "workspace fixture verified account password";
         let export = account(
             handle,
@@ -762,7 +770,11 @@ mod tests {
     }
 
     fn test_tls() -> (String, Arc<ServerConfig>, TcpListener, SocketAddr) {
-        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        test_tls_at("localhost")
+    }
+
+    fn test_tls_at(host: &str) -> (String, Arc<ServerConfig>, TcpListener, SocketAddr) {
+        let certificate = rcgen::generate_simple_self_signed(vec![host.to_owned()]).unwrap();
         let encoded = STANDARD.encode(certificate.cert.der());
         let config =
             ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -827,16 +839,25 @@ mod tests {
     }
 
     fn relay_with_history(rounds: usize) -> (Value, std::thread::JoinHandle<()>) {
-        let (cert, config, listener, address) = test_tls();
+        relay_with_history_at("localhost", rounds)
+    }
+
+    pub(super) fn relay_with_history_at(
+        host: &'static str,
+        rounds: usize,
+    ) -> (Value, std::thread::JoinHandle<()>) {
+        let (cert, config, listener, address) = test_tls_at(host);
         let thread = std::thread::spawn(move || {
             let mut events = Vec::<Event>::new();
             for _ in 0..rounds {
                 let (socket, _) = listener.accept().unwrap();
+                socket.set_nodelay(true).unwrap();
                 socket
                     .set_read_timeout(Some(Duration::from_secs(3)))
                     .unwrap();
                 let tls = StreamOwned::new(ServerConnection::new(config.clone()).unwrap(), socket);
                 let mut ws = tungstenite::accept(tls).unwrap();
+                assert_eq!(ws.get_ref().conn.server_name(), Some(host));
                 let request: Value =
                     serde_json::from_str(&ws.read().unwrap().into_text().unwrap()).unwrap();
                 let mut send = |frame: Value| {
@@ -867,13 +888,18 @@ mod tests {
                             }
                         }
                         send(json!(["EOSE", request[1]]));
+                        if let Ok(frame) = ws.read() {
+                            let close: Value =
+                                serde_json::from_str(&frame.into_text().unwrap()).unwrap();
+                            assert_eq!(close, json!(["CLOSE", request[1]]));
+                        }
                     }
                     other => panic!("unexpected relay command {other}"),
                 }
             }
         });
         (
-            json!({"relay":format!("wss://localhost:{}/", address.port()),"address":address.to_string(),"ca_der":cert}),
+            json!({"relay":format!("wss://{host}:{}/", address.port()),"address":address.to_string(),"ca_der":cert}),
             thread,
         )
     }
@@ -883,7 +909,16 @@ mod tests {
         accounts: &[u64],
         rounds: usize,
     ) -> (Vec<String>, std::thread::JoinHandle<()>) {
-        let (cert, config, listener, address) = test_tls();
+        witness_api_at("localhost", dir, accounts, rounds)
+    }
+
+    pub(super) fn witness_api_at(
+        host: &'static str,
+        dir: &Path,
+        accounts: &[u64],
+        rounds: usize,
+    ) -> (Vec<String>, std::thread::JoinHandle<()>) {
+        let (cert, config, listener, address) = test_tls_at(host);
         let mut witness =
             crate::witness_store::WitnessStore::open(&dir.join("witness.sqlite3"), &[89; 32])
                 .unwrap();
@@ -892,7 +927,7 @@ mod tests {
             let ledger: iskra_x_core::accounts::registry::Ledger = serde_json::from_value(data["data"]["ledger"].clone()).unwrap();
             let pin = witness.provision_live(ledger.state().unwrap().checkpoint.account).unwrap();
             witness.advance_live(&ledger).unwrap();
-            json!({"origin": format!("https://localhost:{}/", address.port()), "address":address.to_string(), "ca_der":cert, "key":pin.public_key()}).to_string()
+            json!({"origin": format!("https://{host}:{}/", address.port()), "address":address.to_string(), "ca_der":cert, "key":pin.public_key()}).to_string()
         }).collect();
         let thread = std::thread::spawn(move || {
             use std::io::Read;
@@ -926,6 +961,7 @@ mod tests {
                         .unwrap();
                     serde_json::to_vec(&proof).unwrap()
                 };
+                assert_eq!(tls.conn.server_name(), Some(host));
                 write!(
                     tls,
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -1984,6 +2020,7 @@ mod tests {
                 "group_invites",
                 "group_message_actions",
                 "group_relay_pool",
+                "group_private_transport",
                 "group_shared_drafts",
                 "group_membership_controls",
                 "group_organization",

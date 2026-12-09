@@ -2,7 +2,7 @@
 //! endpoint on this device and reads only the framed tunnel handshake.
 
 use std::{
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::{IpAddr, SocketAddr, TcpStream},
     time::{Duration, Instant},
 };
@@ -151,22 +151,23 @@ fn http_connect(io: &mut (impl Read + Write), host: &str, port: u16) -> io::Resu
         io,
         "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n"
     )?;
+    let mut input = BufReader::new(io).take(MAX_PROXY_HEADER as u64);
     let mut header = Vec::new();
-    // Bound the entire status/header sequence. Read only through CRLFCRLF
-    // so the origin stream starts at the exact byte after the proxy headers.
-    for _ in 0..MAX_PROXY_HEADER {
-        let mut byte = [0];
-        io.read_exact(&mut byte)?;
-        header.push(byte[0]);
+    loop {
+        let line = header.len();
+        if input.read_until(b'\n', &mut header)? == 0 || !header[line..].ends_with(b"\r\n") {
+            return Err(rejected());
+        }
         if header.ends_with(b"\r\n\r\n") {
             match proxy_status(&header)? {
-                200..=299 => return Ok(()),
+                // Every origin in this connector speaks TLS after our
+                // ClientHello. An early payload cannot belong to that stream.
+                200..=299 if input.get_ref().buffer().is_empty() => return Ok(()),
                 100 | 102..=199 => header.clear(),
                 _ => return Err(rejected()),
             }
         }
     }
-    Err(rejected())
 }
 
 fn proxy_status(header: &[u8]) -> io::Result<u16> {
@@ -278,5 +279,52 @@ impl Write for DeadlineSocket<'_> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.socket.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ProxyReply<'a> {
+        input: &'a [u8],
+        reads: usize,
+    }
+
+    impl Read for ProxyReply<'_> {
+        fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
+            self.input.read(data)
+        }
+    }
+
+    impl Write for ProxyReply<'_> {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn connect_parses_buffered_http_responses_without_consuming_early_origin_data() {
+        let mut accepted = ProxyReply {
+            input: b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n\r\n",
+            reads: 0,
+        };
+        http_connect(&mut accepted, "relay.invalid", 443).unwrap();
+        assert_eq!(accepted.reads, 1);
+        let mut early = ProxyReply {
+            input: b"HTTP/1.1 200 OK\r\n\r\nearly origin data",
+            reads: 0,
+        };
+        assert_eq!(
+            http_connect(&mut early, "relay.invalid", 443)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData,
+        );
     }
 }

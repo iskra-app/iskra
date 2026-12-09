@@ -132,7 +132,7 @@ pub(crate) fn synchronize_settings<C: Clock>(
                 local.leaf,
                 ledger,
                 peers,
-                load_routes(workspace.groups.db)?,
+                connected_routes(workspace.groups.db)?,
             ))
         })??;
     if routes.is_empty() {
@@ -178,11 +178,10 @@ pub(crate) fn synchronize_settings<C: Clock>(
     let mut received = 0;
     let mut outbound_ok = false;
     let mut inbound_ok = false;
-    for (_, route) in routes {
+    for relay in routes {
         if cancelled() {
             break;
         }
-        let (relay, _) = route.connector()?;
         let mut groups = store.native_groups();
         if !outbound_ok {
             match groups.flush_organization_sync(room, local, &relay, created_at, &cancelled) {
