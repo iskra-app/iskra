@@ -2177,7 +2177,10 @@ mod tests {
                 "native_direct",
                 "native_attachments",
                 "group_invitation_policy",
-                "group_search"
+                "group_search",
+                "native_stickers",
+                "public_room_directory",
+                "group_room_preview"
             ])
         );
         assert_eq!(initial["data"]["rooms"], json!([]));
