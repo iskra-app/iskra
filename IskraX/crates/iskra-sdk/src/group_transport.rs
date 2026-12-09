@@ -63,7 +63,7 @@ impl GroupTransport {
         Ok(self)
     }
 
-    pub(super) fn load(db: &Connection) -> Result<Self> {
+    pub(crate) fn load(db: &Connection) -> Result<Self> {
         let value: Option<Vec<u8>> = db
             .query_row(
                 "SELECT policy FROM native_group_transport WHERE slot=1",

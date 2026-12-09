@@ -7,6 +7,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -42,6 +43,7 @@ struct Control {
     disconnected: Option<Digest>,
     lose_next_put_reply: bool,
     redirect: Option<String>,
+    pause_next_get: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
 }
 
 struct Fixture {
@@ -120,6 +122,25 @@ impl Fixture {
             credentials,
         )
         .unwrap()
+    }
+
+    fn description(&self, basic: bool, slot: u8) -> Value {
+        let auth = if basic {
+            json!({"kind":"basic", "username":"fixture", "password":BASIC_PASSWORD})
+        } else {
+            json!({"kind":"bearer", "token":BEARER})
+        };
+        json!({
+            "collection":self.url(HOST), "address":self.address, "certificate":STANDARD.encode(&self.ca),
+            "slot":hex::encode([slot; 32]), "auth":auth,
+        })
+    }
+
+    fn pause_next_read(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (entered, wait) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        self.state.lock().unwrap().pause_next_get = Some((entered, paused));
+        (wait, resume)
     }
 }
 
@@ -218,7 +239,16 @@ fn serve(tls: &Arc<ServerConfig>, socket: TcpStream, state: &Mutex<Control>, aut
         }
         _ => panic!("unexpected WebDAV method"),
     };
+    let pause = if method == "GET" {
+        control.pause_next_get.take()
+    } else {
+        None
+    };
     drop(control);
+    if let Some((entered, resume)) = pause {
+        entered.send(()).unwrap();
+        resume.recv_timeout(Duration::from_secs(8)).unwrap();
+    }
     assert_eq!(tls.conn.server_name(), Some(HOST));
     write!(
         tls,
@@ -237,33 +267,58 @@ fn serve(tls: &Arc<ServerConfig>, socket: TcpStream, state: &Mutex<Control>, aut
 
 unsafe extern "C" {
     fn iskra_x_account_open(path: *const c_char, key: *const u8) -> u64;
+    fn iskra_x_account_open_recovery(path: *const c_char, key: *const u8) -> u64;
     fn iskra_x_account_close(id: u64);
     fn iskra_x_account_request(id: u64, bytes: *const u8, length: usize) -> *mut c_char;
     fn iskra_x_account_free(reply: *mut c_char);
+    fn iskra_x_group_workspace_open(account: u64, path: *const c_char, key: *const u8) -> u64;
+    fn iskra_x_group_workspace_request(id: u64, bytes: *const u8, length: usize) -> *mut c_char;
+    fn iskra_x_group_workspace_free(reply: *mut c_char);
+    fn iskra_x_group_workspace_close(id: u64);
+    fn iskra_x_vault_capture_open(
+        account: u64,
+        group: u64,
+        path: *const c_char,
+        key: *const u8,
+    ) -> u64;
+    fn iskra_x_vault_capture_request(id: u64, bytes: *const u8, length: usize) -> *mut c_char;
+    fn iskra_x_vault_capture_free(reply: *mut c_char);
+    fn iskra_x_vault_capture_close(id: u64);
 }
 
 struct Account(u64);
 
 impl Account {
     fn open(path: &Path) -> Self {
+        Self::open_using(path, iskra_x_account_open)
+    }
+
+    fn open_using(
+        path: &Path,
+        open: unsafe extern "C" fn(*const c_char, *const u8) -> u64,
+    ) -> Self {
         let path = CString::new(path.to_str().unwrap()).unwrap();
-        let id = unsafe { iskra_x_account_open(path.as_ptr(), [35; 32].as_ptr()) };
+        let id = unsafe { open(path.as_ptr(), [35; 32].as_ptr()) };
         assert_ne!(id, 0);
         Self(id)
     }
 
     fn request(&self, request: Value) -> Value {
-        let bytes = serde_json::to_vec(&request).unwrap();
-        let reply = unsafe { iskra_x_account_request(self.0, bytes.as_ptr(), bytes.len()) };
-        assert!(!reply.is_null());
-        let value: Value =
-            serde_json::from_slice(unsafe { CStr::from_ptr(reply) }.to_bytes()).unwrap();
-        unsafe { iskra_x_account_free(reply) };
+        let value = self.call(request);
         assert!(
             value["error"].is_null(),
             "Vault test account request failed"
         );
         value["data"].clone()
+    }
+
+    fn call(&self, request: Value) -> Value {
+        abi(
+            self.0,
+            request,
+            iskra_x_account_request,
+            iskra_x_account_free,
+        )
     }
 }
 
@@ -271,6 +326,20 @@ impl Drop for Account {
     fn drop(&mut self) {
         unsafe { iskra_x_account_close(self.0) };
     }
+}
+
+fn abi(
+    handle: u64,
+    request: Value,
+    send: unsafe extern "C" fn(u64, *const u8, usize) -> *mut c_char,
+    free: unsafe extern "C" fn(*mut c_char),
+) -> Value {
+    let bytes = serde_json::to_vec(&request).unwrap();
+    let reply = unsafe { send(handle, bytes.as_ptr(), bytes.len()) };
+    assert!(!reply.is_null());
+    let value = serde_json::from_slice(unsafe { CStr::from_ptr(reply) }.to_bytes()).unwrap();
+    unsafe { free(reply) };
+    value
 }
 
 fn message(revision: u64) -> MessageSnapshot {
@@ -497,4 +566,224 @@ fn webdav_rejects_ambiguous_collection_and_header_values() {
     assert!(WebDavCredentials::basic("fixture", "password\nwrong").is_err());
     assert!(WebDavCredentials::bearer("abc=def").is_err());
     assert!(WebDavCredentials::bearer("\r\n").is_err());
+}
+
+struct Group(u64);
+
+impl Group {
+    fn open(account: &Account, file: &Path) -> Self {
+        let file = CString::new(file.to_str().unwrap()).unwrap();
+        let handle =
+            unsafe { iskra_x_group_workspace_open(account.0, file.as_ptr(), [40; 32].as_ptr()) };
+        assert_ne!(handle, 0);
+        Self(handle)
+    }
+
+    fn call(&self, request: Value) -> Value {
+        abi(
+            self.0,
+            request,
+            iskra_x_group_workspace_request,
+            iskra_x_group_workspace_free,
+        )
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        unsafe { iskra_x_group_workspace_close(self.0) }
+    }
+}
+
+struct Capture(u64);
+
+impl Capture {
+    fn open(account: &Account, group: &Group, file: &Path) -> Self {
+        let file = CString::new(file.to_str().unwrap()).unwrap();
+        let handle = unsafe {
+            iskra_x_vault_capture_open(account.0, group.0, file.as_ptr(), [41; 32].as_ptr())
+        };
+        assert_ne!(handle, 0);
+        Self(handle)
+    }
+
+    fn call(&self, request: Value) -> Value {
+        capture_call(self.0, request)
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        unsafe { iskra_x_vault_capture_close(self.0) }
+    }
+}
+
+fn capture_call(handle: u64, request: Value) -> Value {
+    abi(
+        handle,
+        request,
+        iskra_x_vault_capture_request,
+        iskra_x_vault_capture_free,
+    )
+}
+
+fn success(reply: Value) -> Value {
+    assert_eq!(reply["version"], 1);
+    assert!(
+        reply["error"].is_null(),
+        "Vault fixture operation failed: {:?}",
+        reply["error"]
+    );
+    reply["data"].clone()
+}
+
+#[test]
+fn app_abi_captures_syncs_and_previews_webdav_under_live_scopes() {
+    let folder = tempfile::tempdir().unwrap();
+    let account = Account::open(&folder.path().join("selected"));
+    let kit = account.request(json!({"command":"register","name":"Vault C fixture","device":"Primary","password":PASSWORD}));
+    let _ = account.request(json!({"command":"confirm_export","file":kit["file"],"recovery_key":kit["recovery_key"],"password":PASSWORD}));
+    let group = Group::open(&account, &folder.path().join("group"));
+    let room = success(group.call(json!({"command":"create","name":"Synthetic native chat"})))["room"]["id"].clone();
+    let sent = success(group.call(
+        json!({"command":"send","room":room,"nonce":hex::encode([42;32]),"text":SECRET_TEXT}),
+    ));
+    assert_eq!(sent["messages"][0]["text"], SECRET_TEXT);
+    let journal = folder.path().join("vault");
+    let capture = Capture::open(&account, &group, &journal);
+    assert_eq!(
+        success(capture.call(json!({"command":"status"})))["webdav"],
+        true
+    );
+    let head = success(capture.call(json!({"command":"step","room":room,"expected":null})))["head"]
+        .clone();
+    assert_eq!(head["revision"], 1);
+
+    let primary = Fixture::new(true);
+    let mirror = primary.description(true, 51);
+    let sync = |mirror: &Value| json!({"command":"sync_webdav","expected":head,"mirror":mirror});
+    let wrong = json!({"command":"sync_webdav", "expected":{"revision":2,"hash":head["hash"]}, "mirror":mirror});
+    assert_eq!(capture.call(wrong)["error"], "checkpoint");
+    assert!(primary.state.lock().unwrap().reads.is_empty());
+    primary.state.lock().unwrap().lose_next_put_reply = true;
+    assert_eq!(capture.call(sync(&mirror))["error"], "webdav_transfer");
+    let uncertain = primary.state.lock().unwrap().disconnected.unwrap();
+    drop(capture);
+
+    let capture = Capture::open(&account, &group, &journal);
+    let saved = success(capture.call(sync(&mirror)));
+    assert_eq!(
+        saved,
+        json!({"head":head,"confirmed":2,"remaining":0,"complete":true})
+    );
+    assert_eq!(primary.state.lock().unwrap().puts[&uncertain], 1);
+    assert_eq!(success(capture.call(sync(&mirror)))["confirmed"], 0);
+
+    let fallback = Fixture::new(false);
+    let fallback_mirror = fallback.description(false, 52);
+    let (observed, resume) = fallback.pause_next_read();
+    let pending = sync(&fallback_mirror);
+    thread::scope(|scope| {
+        let capture_handle = capture.0;
+        let request = scope.spawn(move || capture_call(capture_handle, pending));
+        observed.recv_timeout(Duration::from_secs(8)).unwrap();
+        let changed = group.call(json!({"command":"set_transport", "transport":{"mode":"direct"}}));
+        assert_eq!(changed["error"], "busy");
+        unsafe { iskra_x_vault_capture_close(capture_handle) };
+        resume.send(()).unwrap();
+        assert_eq!(request.join().unwrap()["error"], "cancelled");
+    });
+    assert!(fallback.state.lock().unwrap().puts.is_empty());
+    drop(capture);
+    let capture = Capture::open(&account, &group, &journal);
+    assert_eq!(
+        success(capture.call(sync(&fallback_mirror)))["confirmed"],
+        2
+    );
+
+    let unavailable_proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_address = unavailable_proxy.local_addr().unwrap();
+    drop(unavailable_proxy);
+    let private =
+        json!({"mode":"private", "proxy":{"kind":"http_connect", "address":proxy_address}});
+    assert_eq!(
+        success(group.call(json!({"command":"set_transport", "transport":private})))["transport"],
+        private
+    );
+    let primary_reads = primary.state.lock().unwrap().reads.clone();
+    assert_eq!(capture.call(sync(&mirror))["error"], "policy");
+    let mut private_mirror = primary.description(true, 53);
+    private_mirror.as_object_mut().unwrap().remove("address");
+    assert_eq!(
+        capture.call(sync(&private_mirror))["error"],
+        "webdav_transfer"
+    );
+    assert_eq!(primary.state.lock().unwrap().reads, primary_reads);
+
+    let recovery = Account::open_using(
+        &folder.path().join("dedicated-kit"),
+        iskra_x_account_open_recovery,
+    );
+    let open = || {
+        recovery.request(json!({"command":"open_recovery", "file":kit["file"], "password":PASSWORD, "recovery_key":kit["recovery_key"]}))
+    };
+    let preview = |transport: Value, mirrors: Vec<Value>| {
+        json!({
+            "command":"preview_vault_webdav", "revision":head["revision"], "hash":head["hash"], "transport":transport, "mirrors":mirrors,
+        })
+    };
+    let direct = json!({"mode":"direct"});
+    assert_eq!(
+        recovery.call(preview(direct.clone(), vec![mirror.clone()]))["error"],
+        "no_account"
+    );
+    assert_eq!(
+        open(),
+        json!({"access":"archive_only", "freshness_request":null, "webdav":true})
+    );
+    assert_eq!(
+        recovery.call(preview(
+            private.clone(),
+            vec![private_mirror.clone(), fallback_mirror.clone()]
+        ))["error"],
+        "invalid_request"
+    );
+    assert_eq!(
+        recovery.call(preview(private, vec![private_mirror]))["error"],
+        "webdav_transfer"
+    );
+    assert_eq!(primary.state.lock().unwrap().reads, primary_reads);
+    let checkpoint: Digest = hex::decode(head["hash"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    primary.state.lock().unwrap().corrupt = Some(checkpoint);
+    let mut wrong = preview(direct.clone(), vec![mirror.clone()]);
+    wrong["hash"] = json!(hex::encode([99; 32]));
+    let missing = success(recovery.call(wrong));
+    assert_eq!(missing["missing"], 1);
+    assert_eq!(missing["messages"], json!([]));
+    assert_eq!(
+        recovery.call(preview(direct.clone(), vec![mirror.clone()]))["error"],
+        "webdav_transfer"
+    );
+    let fallback_query = preview(direct.clone(), vec![mirror, fallback_mirror.clone()]);
+    let shown = success(recovery.call(fallback_query));
+    assert_eq!(shown["total"], 1);
+    assert_eq!(shown["missing"], 0);
+    assert_eq!(shown["messages"][0]["text"], SECRET_TEXT);
+    assert!(recovery.request(json!({"command":"list"}))["selected"].is_null());
+
+    let (observed, resume) = fallback.pause_next_read();
+    let current = preview(direct, vec![fallback_mirror]);
+    thread::scope(|scope| {
+        let result = scope.spawn(|| recovery.call(current));
+        observed.recv_timeout(Duration::from_secs(8)).unwrap();
+        let _ = recovery.request(json!({"command":"close_recovery"}));
+        resume.send(()).unwrap();
+        let response = result.join().unwrap();
+        assert_eq!(response["error"], "no_account");
+        assert!(response["data"].is_null());
+    });
+    assert_eq!(open()["webdav"], true);
 }

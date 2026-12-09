@@ -626,6 +626,21 @@ impl VaultWorkspace {
         self.with_store(|session| operation(&mut session.groups))
     }
 
+    pub(crate) fn with_transport<R, E: From<SdkError>>(
+        &self,
+        operation: impl FnOnce(network::GroupTransport) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let active = self.0.upgrade().ok_or(SdkError::Cancelled)?;
+        let _policy = active
+            .media_transport
+            .try_read()
+            .map_err(|_| SdkError::Busy)?;
+        let transport = self.with_groups(|source| {
+            network::GroupTransport::load(source.native_groups().db).map_err(E::from)
+        })?;
+        operation(transport)
+    }
+
     fn with_store<R, E: From<SdkError>>(
         &self,
         operation: impl FnOnce(&mut Session) -> Result<R, E>,

@@ -93,7 +93,7 @@ pub(super) fn capture_and_export(
     assert!(!path.exists());
     let journal = Journal::open(guest, &workspace, &path, &key);
     assert_ne!(journal.0, 0);
-    let empty = json!({"head": null, "pending": null, "complete": true});
+    let empty = json!({"head": null, "pending": null, "complete": true, "webdav": true});
     assert_eq!(journal.send(json!({"command": "status"})), empty);
     let room = hex::encode(room.0);
     assert_eq!(

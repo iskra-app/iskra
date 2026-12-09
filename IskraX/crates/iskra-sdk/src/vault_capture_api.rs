@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    VaultStore, VaultStoreError,
+    Replica, RequestBudget, VaultStore, VaultStoreError, WebDavInput, WebDavReplica,
     capture::{VaultAuthority, check_cancelled},
 };
 use crate::{
@@ -26,7 +26,7 @@ use crate::{
 };
 
 const VERSION: u8 = 1;
-const MAX_REQUEST: usize = 8 * 1024;
+const MAX_REQUEST: usize = 32 * 1024;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static SESSIONS: LazyLock<Mutex<BTreeMap<u64, Arc<ActiveSession>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
@@ -59,6 +59,10 @@ enum Request {
     Export {
         expected: WireHead,
         destination: PathBuf,
+    },
+    SyncWebdav {
+        expected: WireHead,
+        mirror: WebDavInput,
     },
 }
 
@@ -119,6 +123,7 @@ enum ArchiveError {
     Checkpoint,
     Conflict,
     FileExists,
+    WebdavTransfer,
 }
 
 impl From<SdkError> for Error {
@@ -225,6 +230,9 @@ impl Session {
                 let head = self.export(expected.decode()?, &destination, authority, &stopped)?;
                 return Ok(json!({"head": WireHead::from(head)}));
             }
+            Request::SyncWebdav { expected, mirror } => {
+                return self.sync_webdav(expected.decode()?, mirror, authority, &stopped);
+            }
         };
         authority
             .while_current(self.account, &stopped, || Ok(status))
@@ -239,6 +247,7 @@ impl Session {
                 .map_or((None, true), |(head, complete)| (Some(head), complete)),
         };
         Ok(json!({
+            "webdav": true,
             "head": head.map(WireHead::from),
             "pending": pending.map(|pending| json!({
                 "room": hex::encode(pending.room.0),
@@ -247,6 +256,47 @@ impl Session {
             })),
             "complete": complete,
         }))
+    }
+
+    fn sync_webdav(
+        &self,
+        expected: Head,
+        mirror: WebDavInput,
+        authority: VaultAuthority,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value, Error> {
+        self.vault.require_replicable(expected)?;
+        self.workspace.with_transport(|transport| {
+            let current = || {
+                authority
+                    .while_current(self.account, cancelled, || Ok(()))
+                    .is_ok()
+            };
+            let target = mirror.connector(transport.proxy())?;
+            let mut replica = WebDavReplica::new(target, RequestBudget::new(&current));
+            let result = self
+                .vault
+                .flush_guarded(&mut replica, cancelled, |target, hash| {
+                    authority.while_current(self.account, cancelled, || {
+                        self.vault.record_ack(target, hash)
+                    })
+                });
+            authority
+                .while_current(self.account, cancelled, || {
+                    let confirmed = result?;
+                    let remaining = self.vault.queued_for(&replica.replica_id())?;
+                    Ok(json!({
+                        "head": WireHead::from(expected),
+                        "confirmed": confirmed,
+                        "remaining": remaining,
+                        "complete": remaining == 0,
+                    }))
+                })
+                .map_err(|error| match error {
+                    VaultStoreError::Transfer(_) => Error::Archive(ArchiveError::WebdavTransfer),
+                    other => other.into(),
+                })
+        })
     }
 
     fn export(

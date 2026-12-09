@@ -27,12 +27,16 @@ use crate::{
 
 use super::Replica;
 
+#[path = "vault_webdav_wire.rs"]
+mod wire;
+pub(crate) use wire::{RequestBudget, WebDavInput, WebDavPreview, WebDavReplica};
+
 const MAX_CREDENTIAL_BYTES: usize = 2048;
 const REQUEST_LIMIT: Duration = Duration::from_secs(8);
 
 /// Credentials are consumed by the mirror and retained only in memory.
 /// Source them from the host's protected credential store.
-pub struct WebDavCredentials(Option<HeaderValue>);
+pub struct WebDavCredentials(Option<Zeroizing<String>>);
 
 impl WebDavCredentials {
     pub fn anonymous() -> Self {
@@ -53,7 +57,7 @@ impl WebDavCredentials {
         let plain = Zeroizing::new(format!("{username}:{password}"));
         let mut header = Zeroizing::new(String::from("Basic "));
         STANDARD.encode_string(plain.as_bytes(), &mut header);
-        Self::authorization(&header)
+        Ok(Self(Some(header)))
     }
 
     pub fn bearer(token: &str) -> io::Result<Self> {
@@ -67,13 +71,19 @@ impl WebDavCredentials {
         {
             return Err(invalid_configuration());
         }
-        Self::authorization(&Zeroizing::new(format!("Bearer {token}")))
+        Ok(Self(Some(Zeroizing::new(format!("Bearer {token}")))))
     }
 
-    fn authorization(value: &str) -> io::Result<Self> {
-        let mut value = HeaderValue::from_str(value).map_err(|_| invalid_configuration())?;
-        value.set_sensitive(true);
-        Ok(Self(Some(value)))
+    fn authorization(&self) -> io::Result<Option<HeaderValue>> {
+        self.0
+            .as_ref()
+            .map(|secret| {
+                let mut value =
+                    HeaderValue::from_str(secret).map_err(|_| invalid_configuration())?;
+                value.set_sensitive(true);
+                Ok(value)
+            })
+            .transpose()
     }
 }
 
@@ -155,14 +165,24 @@ impl VaultWebDav {
         format!("{}{}", self.collection, hex::encode(hash))
     }
 
-    fn read_address(&self, hash: &Digest, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    fn read_address(
+        &self,
+        hash: &Digest,
+        limit: usize,
+        timeout: Duration,
+    ) -> io::Result<Option<Vec<u8>>> {
         let limit = limit.min(MAX_KIT_BYTES);
         if limit == 0 {
             return Err(invalid_object());
         }
-        let mut request = self.agent.get(self.object_url(hash));
-        if let Some(value) = &self.credentials.0 {
-            request = request.header(header::AUTHORIZATION, value.clone());
+        let mut request = self
+            .agent
+            .get(self.object_url(hash))
+            .config()
+            .timeout_global(Some(timeout))
+            .build();
+        if let Some(value) = self.credentials.authorization()? {
+            request = request.header(header::AUTHORIZATION, value);
         }
         let mut response = request.call().map_err(transport_error)?;
         match response.status().as_u16() {
@@ -192,14 +212,11 @@ impl VaultWebDav {
         }
         Ok(Some(ciphertext))
     }
-}
-
-impl BlobUploads for VaultWebDav {
-    fn present(&mut self, hash: &Digest, length: usize) -> io::Result<bool> {
+    fn present_with(&self, hash: &Digest, length: usize, timeout: Duration) -> io::Result<bool> {
         if !(1..=MAX_KIT_BYTES).contains(&length) {
             return Err(invalid_object());
         }
-        let Some(ciphertext) = self.read_address(hash, length)? else {
+        let Some(ciphertext) = self.read_address(hash, length, timeout)? else {
             return Ok(false);
         };
         if ciphertext.len() != length {
@@ -208,17 +225,25 @@ impl BlobUploads for VaultWebDav {
         Ok(true)
     }
 
-    fn upload(&mut self, hash: Digest, ciphertext: &[u8]) -> io::Result<(Digest, usize)> {
+    fn upload_with(
+        &self,
+        hash: Digest,
+        ciphertext: &[u8],
+        request_timeout: impl Fn() -> io::Result<Duration>,
+    ) -> io::Result<(Digest, usize)> {
         if !(1..=MAX_KIT_BYTES).contains(&ciphertext.len()) || digest(ciphertext) != hash {
             return Err(invalid_object());
         }
         let mut request = self
             .agent
             .put(self.object_url(&hash))
+            .config()
+            .timeout_global(Some(request_timeout()?))
+            .build()
             .header(header::IF_NONE_MATCH, "*")
             .header(header::CONTENT_TYPE, "application/octet-stream");
-        if let Some(value) = &self.credentials.0 {
-            request = request.header(header::AUTHORIZATION, value.clone());
+        if let Some(value) = self.credentials.authorization()? {
+            request = request.header(header::AUTHORIZATION, value);
         }
         let response = request.send(ciphertext).map_err(transport_error)?;
         // A conditional PUT may race with an existing valid object. A 2xx
@@ -228,7 +253,7 @@ impl BlobUploads for VaultWebDav {
             status => return Err(unexpected_status(status)),
         }
         drop(response);
-        if self.present(&hash, ciphertext.len())? {
+        if self.present_with(&hash, ciphertext.len(), request_timeout()?)? {
             Ok((hash, ciphertext.len()))
         } else {
             Err(invalid_object())
@@ -236,9 +261,19 @@ impl BlobUploads for VaultWebDav {
     }
 }
 
+impl BlobUploads for VaultWebDav {
+    fn present(&mut self, hash: &Digest, length: usize) -> io::Result<bool> {
+        self.present_with(hash, length, REQUEST_LIMIT)
+    }
+
+    fn upload(&mut self, hash: Digest, ciphertext: &[u8]) -> io::Result<(Digest, usize)> {
+        self.upload_with(hash, ciphertext, || Ok(REQUEST_LIMIT))
+    }
+}
+
 impl Mirror for VaultWebDav {
     fn get(&self, hash: &Digest, limit: usize) -> Option<Vec<u8>> {
-        self.read_address(hash, limit).ok().flatten()
+        self.read_address(hash, limit, REQUEST_LIMIT).ok().flatten()
     }
 }
 

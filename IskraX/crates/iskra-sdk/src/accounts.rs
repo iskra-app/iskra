@@ -47,6 +47,8 @@ pub enum AccountStoreError {
     InvalidAccount,
     #[error("the request is malformed")]
     InvalidRequest,
+    #[error("the Vault WebDAV transfer failed")]
+    WebdavTransfer,
     #[error("a newer or conflicting checkpoint was observed")]
     Checkpoint,
     #[error("the account has conflicting updates")]

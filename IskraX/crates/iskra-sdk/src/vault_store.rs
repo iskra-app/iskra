@@ -26,6 +26,7 @@ pub use capture::{HistoryCapture, PendingHistoryCapture};
 mod capture_api;
 #[path = "vault_webdav.rs"]
 mod webdav;
+pub(crate) use webdav::{RequestBudget, WebDavInput, WebDavPreview, WebDavReplica};
 pub use webdav::{VaultWebDav, WebDavCredentials};
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"IXVT");
@@ -313,6 +314,17 @@ impl VaultStore {
     /// Send a bounded number of exact local objects in append order. The
     /// page follows its segments. Acknowledgements are local to one replica.
     pub fn flush(&self, replica: &mut impl Replica, cancelled: &dyn Fn() -> bool) -> Result<usize> {
+        self.flush_guarded(replica, cancelled, |target, hash| {
+            self.record_ack(target, hash)
+        })
+    }
+
+    fn flush_guarded(
+        &self,
+        replica: &mut impl Replica,
+        cancelled: &dyn Fn() -> bool,
+        acknowledge: impl Fn(&Digest, &Digest) -> Result<usize>,
+    ) -> Result<usize> {
         capture::require_complete(&self.db)?;
         let target = replica.replica_id();
         let mut query = self.db.prepare(
@@ -341,12 +353,46 @@ impl VaultStore {
                 )
                 .into());
             }
-            confirmed += self.db.execute(
-                "INSERT OR IGNORE INTO vault_ack(replica,object) VALUES (?1,?2)",
-                params![&target[..], &hash[..]],
-            )?;
+            capture::check_cancelled(cancelled)?;
+            confirmed += acknowledge(&target, &hash)?;
         }
         Ok(confirmed)
+    }
+
+    fn record_ack(&self, target: &Digest, hash: &Digest) -> Result<usize> {
+        Ok(self.db.execute(
+            "INSERT OR IGNORE INTO vault_ack(replica,object) VALUES (?1,?2)",
+            params![&target[..], &hash[..]],
+        )?)
+    }
+
+    fn require_replicable(&self, expected: Head) -> Result<()> {
+        capture::require_complete(&self.db)?;
+        if state(&self.db)? != Some((expected, true)) {
+            return Err(VaultError::Checkpoint.into());
+        }
+        // A restored journal can contain authenticated objects without a
+        // publication queue. Never report such a head as replicated.
+        let queued = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM vault_outbox WHERE hash=?1)
+                AND NOT EXISTS(SELECT 1 FROM vault_objects obj WHERE NOT EXISTS
+                               (SELECT 1 FROM vault_outbox pending WHERE pending.hash=obj.hash))",
+            [&expected.hash[..]],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !queued {
+            return Err(VaultError::Checkpoint.into());
+        }
+        Ok(())
+    }
+
+    fn queued_for(&self, replica: &Digest) -> Result<i64> {
+        Ok(self.db.query_row(
+            "SELECT count(*) FROM vault_outbox outbox WHERE NOT EXISTS
+              (SELECT 1 FROM vault_ack ack WHERE ack.object=outbox.hash AND ack.replica=?1)",
+            [&replica[..]],
+            |row| row.get(0),
+        )?)
     }
 
     /// Use the selected head only if it matches an independently trusted

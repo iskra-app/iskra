@@ -29,7 +29,10 @@ use crate::accounts::{
     AccountStore, AccountStoreError, Export, NativeIdentity, Opening, PairingApproval,
     WitnessSettlement,
 };
-use crate::vault_store::VaultFile;
+use crate::{
+    group_workspace::network::GroupTransport,
+    vault_store::{RequestBudget, VaultFile, WebDavInput, WebDavPreview},
+};
 
 const MAX_REQUEST: usize = 16 * 1024 * 1024;
 const MAX_PAIRING_CODE: usize = 512;
@@ -105,6 +108,12 @@ enum Request {
         path: String,
         revision: u64,
         hash: String,
+    },
+    PreviewVaultWebdav {
+        revision: u64,
+        hash: String,
+        transport: GroupTransport,
+        mirrors: Vec<WebDavInput>,
     },
     ExportVaultFile {
         path: String,
@@ -280,7 +289,7 @@ impl Session {
                 )?;
                 let request = opening.request();
                 self.opened = Some(opening);
-                json!({"access": "archive_only", "freshness_request": request})
+                json!({"access": "archive_only", "freshness_request": request, "webdav": true})
             }
             Request::CloseRecovery => {
                 self.opened = None;
@@ -291,7 +300,9 @@ impl Session {
                 let plaintext = opening.read_archive(&segment)?;
                 json!({"archive_segment": STANDARD.encode(&plaintext[..])})
             }
-            Request::PreviewVaultFile { .. } | Request::ExportVaultFile { .. } => {
+            Request::PreviewVaultFile { .. }
+            | Request::PreviewVaultWebdav { .. }
+            | Request::ExportVaultFile { .. } => {
                 return Err(AccountStoreError::InvalidRequest);
             }
             Request::Recover {
@@ -420,17 +431,54 @@ static SESSIONS: LazyLock<Mutex<BTreeMap<u64, Session>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-struct RecoveryVault<'a> {
-    file: VaultFile<File>,
+struct ArchiveLease {
     session: u64,
-    reader: &'a Arc<ArchiveReader>,
+    reader: Arc<ArchiveReader>,
 }
 
-impl RecoveryVault<'_> {
-    fn open_session(&self) -> bool {
+impl ArchiveLease {
+    fn open(session: u64) -> Result<Self> {
+        let sessions = SESSIONS.lock().map_err(|_| AccountStoreError::Storage)?;
+        let opening = sessions
+            .get(&session)
+            .and_then(|entry| entry.opened.as_ref())
+            .ok_or(AccountStoreError::NoAccount)?;
+        Ok(Self {
+            session,
+            reader: Arc::clone(opening.archive_reader()),
+        })
+    }
+
+    fn is_current(&self) -> bool {
         SESSIONS
             .lock()
-            .is_ok_and(|sessions| current_archive(&sessions, self.session, self.reader))
+            .is_ok_and(|sessions| current_archive(&sessions, self.session, &self.reader))
+    }
+
+    fn read(&self, advertised: Head, trusted: Head, mirror: &dyn Mirror) -> Result<Archive> {
+        let source = GuardedArchiveSource {
+            lease: self,
+            mirror,
+        };
+        let restored = self
+            .reader
+            .restore_vault(advertised, trusted, None, &[&source]);
+        self.while_current(|| {
+            restored.map_err(|error| match error {
+                VaultError::Checkpoint => AccountStoreError::Checkpoint,
+                VaultError::Authentication => AccountStoreError::InvalidAccount,
+                VaultError::Format => AccountStoreError::InvalidRequest,
+                VaultError::Conflict => AccountStoreError::Conflict,
+            })
+        })
+    }
+
+    fn while_current<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+        let sessions = SESSIONS.lock().map_err(|_| AccountStoreError::Storage)?;
+        if !current_archive(&sessions, self.session, &self.reader) {
+            return Err(AccountStoreError::NoAccount);
+        }
+        operation()
     }
 }
 
@@ -445,21 +493,23 @@ fn current_archive(
         .is_some_and(|opening| Arc::ptr_eq(opening.archive_reader(), reader))
 }
 
-impl Mirror for RecoveryVault<'_> {
+struct GuardedArchiveSource<'a> {
+    lease: &'a ArchiveLease,
+    mirror: &'a dyn Mirror,
+}
+
+impl Mirror for GuardedArchiveSource<'_> {
     fn get(&self, hash: &Digest, limit: usize) -> Option<Vec<u8>> {
-        self.open_session().then(|| self.file.get(hash, limit))?
+        if !self.lease.is_current() {
+            return None;
+        }
+        let bytes = self.mirror.get(hash, limit)?;
+        self.lease.is_current().then_some(bytes)
     }
 }
 
 fn read_vault(session: u64, path: &Path, trusted: Head) -> Result<(Archive, Arc<ArchiveReader>)> {
-    let reader = {
-        let sessions = SESSIONS.lock().map_err(|_| AccountStoreError::Storage)?;
-        let opening = sessions
-            .get(&session)
-            .and_then(|entry| entry.opened.as_ref())
-            .ok_or(AccountStoreError::NoAccount)?;
-        Arc::clone(opening.archive_reader())
-    };
+    let lease = ArchiveLease::open(session)?;
     if !path.is_absolute() || !path.metadata().is_ok_and(|info| info.is_file()) {
         return Err(AccountStoreError::InvalidRequest);
     }
@@ -467,29 +517,38 @@ fn read_vault(session: u64, path: &Path, trusted: Head) -> Result<(Archive, Arc<
     if !file.metadata().is_ok_and(|info| info.is_file()) {
         return Err(AccountStoreError::InvalidRequest);
     }
-    let source = RecoveryVault {
-        file: VaultFile::open(file).map_err(|_| AccountStoreError::InvalidRequest)?,
-        session,
-        reader: &reader,
-    };
-    let restored = reader.restore_vault(source.file.advertised_head(), trusted, None, &[&source]);
-    if !source.open_session() {
-        return Err(AccountStoreError::NoAccount);
-    }
-    let archive = restored.map_err(|error| match error {
-        VaultError::Checkpoint => AccountStoreError::Checkpoint,
-        VaultError::Authentication => AccountStoreError::InvalidAccount,
-        VaultError::Format => AccountStoreError::InvalidRequest,
-        VaultError::Conflict => AccountStoreError::Conflict,
-    })?;
-    Ok((archive, reader))
+    let source = VaultFile::open(file).map_err(|_| AccountStoreError::InvalidRequest)?;
+    let archive = lease.read(source.advertised_head(), trusted, &source)?;
+    Ok((archive, lease.reader))
 }
 
-fn preview_vault(session: u64, path: &Path, trusted: Head) -> Result<Value> {
+fn preview_webdav(
+    session: u64,
+    trusted: Head,
+    transport: GroupTransport,
+    mirrors: Vec<WebDavInput>,
+) -> Result<Value> {
+    if trusted.revision == 0 || trusted.hash == [0; 32] {
+        return Err(AccountStoreError::InvalidRequest);
+    }
+    let lease = ArchiveLease::open(session)?;
+    let current = || lease.is_current();
+    let sources = WebDavPreview::new(mirrors, transport.proxy(), RequestBudget::new(&current))
+        .map_err(|_| AccountStoreError::InvalidRequest)?;
+    let archive = lease.read(trusted, trusted, &sources)?;
+    let preview = vault_preview(&archive);
+    lease.while_current(|| {
+        if sources.failed() {
+            return Err(AccountStoreError::WebdavTransfer);
+        }
+        Ok(preview)
+    })
+}
+
+fn vault_preview(archive: &Archive) -> Value {
     const PREVIEW_MESSAGES: usize = 50;
     const PREVIEW_CHARACTERS: usize = 2_000;
 
-    let (archive, _) = read_vault(session, path, trusted)?;
     let mut total = 0;
     let mut messages = Vec::new();
     for record in archive.records() {
@@ -508,7 +567,7 @@ fn preview_vault(session: u64, path: &Path, trusted: Head) -> Result<Value> {
             }
         }
     }
-    Ok(json!({"messages": messages, "total": total, "missing": archive.missing.len()}))
+    json!({"messages": messages, "total": total, "missing": archive.missing.len()})
 }
 
 fn export_vault(
@@ -730,13 +789,30 @@ pub unsafe extern "C" fn iskra_x_account_request(
                     path,
                     revision,
                     hash,
-                } => preview_vault(
+                } => {
+                    let (archive, _) = read_vault(
+                        id,
+                        Path::new(&path),
+                        Head {
+                            revision,
+                            hash: id_bytes(&hash)?,
+                        },
+                    )?;
+                    Ok(vault_preview(&archive))
+                }
+                Request::PreviewVaultWebdav {
+                    revision,
+                    hash,
+                    transport,
+                    mirrors,
+                } => preview_webdav(
                     id,
-                    Path::new(&path),
                     Head {
                         revision,
                         hash: id_bytes(&hash)?,
                     },
+                    transport,
+                    mirrors,
                 ),
                 Request::ExportVaultFile {
                     path,
