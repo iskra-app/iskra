@@ -19,6 +19,11 @@ use crate::{
     attachment_message::{AttachmentMessage, AttachmentMetadata},
 };
 
+#[path = "messages_poll.rs"]
+mod polls;
+use polls::{PollActivity, valid_choices};
+pub use polls::{PollDefinition, PollTally};
+
 const WIRE_VERSION: u8 = 1;
 const SNAPSHOT_VERSION: u8 = 1;
 const MAX_WIRE_BYTES: usize = 128 * 1024;
@@ -88,6 +93,32 @@ pub enum MessageAction {
         attachment: AttachmentMessage,
         reply_to: Option<MessageRef>,
     },
+    ThreadText {
+        root: MessageRef,
+        text: String,
+        reply_to: Option<MessageRef>,
+    },
+    ThreadAttachment {
+        root: MessageRef,
+        #[serde(with = "crate::attachment_message::mls_fields")]
+        attachment: AttachmentMessage,
+        reply_to: Option<MessageRef>,
+    },
+    ForwardText {
+        text: String,
+        origin: ForwardOrigin,
+    },
+    Poll {
+        poll: PollDefinition,
+        root: Option<MessageRef>,
+    },
+    PollVote {
+        target: MessageRef,
+        choices: Vec<u8>,
+    },
+    PollEnd {
+        target: MessageRef,
+    },
     Edit {
         target: MessageRef,
         text: String,
@@ -103,6 +134,13 @@ pub enum MessageAction {
     Read {
         target: MessageRef,
     },
+}
+
+/// Forward the content and its original date, without identifiers from the source room.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForwardOrigin {
+    pub timestamp_ms: Option<i64>,
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -130,13 +168,19 @@ impl MessageOperation {
     pub fn creates_message(&self) -> bool {
         matches!(
             self.action,
-            MessageAction::Text { .. } | MessageAction::Attachment { .. }
+            MessageAction::Text { .. }
+                | MessageAction::Attachment { .. }
+                | MessageAction::ThreadText { .. }
+                | MessageAction::ThreadAttachment { .. }
+                | MessageAction::ForwardText { .. }
+                | MessageAction::Poll { .. }
         )
     }
 
     pub fn attachment(&self) -> Option<&AttachmentMessage> {
         match &self.action {
-            MessageAction::Attachment { attachment, .. } => Some(attachment),
+            MessageAction::Attachment { attachment, .. }
+            | MessageAction::ThreadAttachment { attachment, .. } => Some(attachment),
             _ => None,
         }
     }
@@ -153,12 +197,12 @@ impl MessageOperation {
     }
 
     fn text_change(&self, author: ActorId, event: EventId) -> Option<MessageRef> {
+        if self.creates_message() {
+            return Some(MessageRef { author, event });
+        }
         match self.action {
-            MessageAction::Text { .. } | MessageAction::Attachment { .. } => {
-                Some(MessageRef { author, event })
-            }
             MessageAction::Edit { target, .. } | MessageAction::Delete { target } => Some(target),
-            MessageAction::Reaction { .. } | MessageAction::Read { .. } => None,
+            _ => None,
         }
     }
 
@@ -219,7 +263,10 @@ impl MessageOperation {
             return Err(ProjectionError::Format);
         }
         match &self.action {
-            MessageAction::Text { text, .. } | MessageAction::Edit { text, .. } => {
+            MessageAction::Text { text, .. }
+            | MessageAction::Edit { text, .. }
+            | MessageAction::ThreadText { text, .. }
+            | MessageAction::ForwardText { text, .. } => {
                 if text.trim().is_empty() {
                     return Err(ProjectionError::Format);
                 }
@@ -235,9 +282,11 @@ impl MessageOperation {
                     return Err(ProjectionError::Format);
                 }
             }
-            MessageAction::Attachment { .. }
-            | MessageAction::Delete { .. }
-            | MessageAction::Read { .. } => {}
+            MessageAction::Poll { poll, .. } => poll.validate()?,
+            MessageAction::PollVote { choices, .. } if !valid_choices(choices) => {
+                return Err(ProjectionError::Format);
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -330,6 +379,30 @@ struct Created {
     reply_to: Option<MessageRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attachment: Option<AttachmentMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root: Option<MessageRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forward: Option<ForwardOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    poll: Option<PollDefinition>,
+}
+
+impl Created {
+    fn new(order: Order, text: String, reply_to: Option<MessageRef>) -> Self {
+        Self {
+            order,
+            text,
+            reply_to,
+            attachment: None,
+            root: None,
+            forward: None,
+            poll: None,
+        }
+    }
+
+    fn is_text(&self) -> bool {
+        self.attachment.is_none() && self.poll.is_none()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -362,6 +435,8 @@ struct Row {
     reactions: Vec<Reaction>,
     read_by: Option<ActorId>,
     outbox: Option<Outbox>,
+    #[serde(default, skip_serializing_if = "PollActivity::is_empty")]
+    poll_activity: PollActivity,
 }
 
 impl Row {
@@ -370,7 +445,13 @@ impl Row {
             created.text.zeroize();
             created.reply_to = None;
             created.attachment = None;
+            if let Some(mut poll) = created.poll.take() {
+                poll.question.zeroize();
+                poll.answers.zeroize();
+            }
+            created.forward = None;
         }
+        self.poll_activity = PollActivity::default();
         if let Some(mut edit) = self.edit.take() {
             edit.text.zeroize();
         }
@@ -418,6 +499,9 @@ pub struct ProjectedMessage<'a> {
     pub text: Option<&'a str>,
     pub attachment: Option<&'a AttachmentMetadata>,
     pub reply_to: Option<MessageRef>,
+    pub thread_root: Option<MessageRef>,
+    pub forward: Option<&'a ForwardOrigin>,
+    pub poll: Option<(&'a PollDefinition, PollTally)>,
     pub edited: bool,
     pub deleted: bool,
     pub reactions: Vec<(ActorId, &'a str)>,
@@ -498,6 +582,7 @@ impl Projection {
                     || row.tombstone
                     || row.hidden
                     || !row.reactions.is_empty()
+                    || !row.poll_activity.is_empty()
             });
             self.orphans = self
                 .rows
@@ -520,23 +605,36 @@ impl Projection {
         operation: &MessageOperation,
     ) -> Result<(), ProjectionError> {
         let target = match operation.action {
-            MessageAction::Text { reply_to: None, .. }
-            | MessageAction::Attachment { reply_to: None, .. } => return Ok(()),
-            MessageAction::Text {
-                reply_to: Some(target),
-                ..
+            MessageAction::Text { reply_to, .. } | MessageAction::Attachment { reply_to, .. } => {
+                reply_to
             }
-            | MessageAction::Attachment {
-                reply_to: Some(target),
-                ..
+            MessageAction::ThreadText { root, reply_to, .. }
+            | MessageAction::ThreadAttachment { root, reply_to, .. } => {
+                self.require_thread_root(root)?;
+                if let Some(target) = reply_to
+                    && target != root
+                    && self.live_created(target).and_then(|created| created.root) != Some(root)
+                {
+                    return Err(ProjectionError::Format);
+                }
+                reply_to
             }
-            | MessageAction::Edit { target, .. }
+            MessageAction::Poll { root, .. } => {
+                return root.map_or(Ok(()), |root| self.require_thread_root(root));
+            }
+            MessageAction::ForwardText { .. } => return Ok(()),
+            MessageAction::Edit { target, .. }
             | MessageAction::Delete { target }
             | MessageAction::Reaction { target, .. }
-            | MessageAction::Read { target } => target,
+            | MessageAction::Read { target }
+            | MessageAction::PollVote { target, .. }
+            | MessageAction::PollEnd { target } => Some(target),
         };
+        let Some(target) = target else { return Ok(()) };
         match operation.action {
-            MessageAction::Edit { .. } | MessageAction::Delete { .. }
+            MessageAction::Edit { .. }
+            | MessageAction::Delete { .. }
+            | MessageAction::PollEnd { .. }
                 if target.author != self.local_actor =>
             {
                 return Err(ProjectionError::Authority);
@@ -551,17 +649,65 @@ impl Projection {
             }
             _ => {}
         }
-        if self.rows.get(&target).is_some_and(|row| {
-            row.created.as_ref().is_some_and(|message| {
-                message.attachment.is_none()
-                    || !matches!(operation.action, MessageAction::Edit { .. })
-            }) && !row.tombstone
-                && !row.hidden
-        }) {
+        let created = self.live_created(target).ok_or(ProjectionError::Format)?;
+        match &operation.action {
+            MessageAction::Edit { .. } if !created.is_text() => Err(ProjectionError::Format),
+            MessageAction::PollVote { choices, .. } => {
+                let poll = created.poll.as_ref().ok_or(ProjectionError::Format)?;
+                if !poll.accepts(choices)
+                    || self.rows[&target]
+                        .poll_activity
+                        .ended(created.order)
+                        .is_some()
+                {
+                    return Err(ProjectionError::Format);
+                }
+                Ok(())
+            }
+            MessageAction::PollEnd { .. }
+                if created.poll.is_none()
+                    || self.rows[&target]
+                        .poll_activity
+                        .ended(created.order)
+                        .is_some() =>
+            {
+                Err(ProjectionError::Format)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn live_created(&self, target: MessageRef) -> Option<&Created> {
+        let row = self.rows.get(&target)?;
+        if row.hidden || row.tombstone {
+            return None;
+        }
+        row.created.as_ref()
+    }
+
+    fn require_thread_root(&self, root: MessageRef) -> Result<(), ProjectionError> {
+        if self
+            .live_created(root)
+            .is_some_and(|created| created.root.is_none())
+        {
             Ok(())
         } else {
             Err(ProjectionError::Format)
         }
+    }
+
+    pub fn poll_clock(&self, target: MessageRef) -> Option<u64> {
+        let created = self.live_created(target)?;
+        created.poll.as_ref()?;
+        Some(self.rows[&target].poll_activity.clock(created.order))
+    }
+
+    pub fn message(&self, reference: MessageRef) -> Option<ProjectedMessage<'_>> {
+        let row = self.rows.get(&reference)?;
+        if row.hidden {
+            return None;
+        }
+        Some(self.project_message(reference, row, row.created.as_ref()?))
     }
 
     /// Apply only bytes obtained from the verified MLS application message.
@@ -618,31 +764,72 @@ impl Projection {
         let order = Order(operation.logical_time, id);
         match operation.action {
             MessageAction::Text { text, reply_to } => {
-                self.create_message(
-                    actor,
-                    id,
-                    Created {
-                        order,
-                        text,
-                        reply_to,
-                        attachment: None,
-                    },
-                )?;
+                self.create_message(actor, id, Created::new(order, text, reply_to))?;
             }
             MessageAction::Attachment {
                 attachment,
                 reply_to,
             } => {
-                self.create_message(
-                    actor,
-                    id,
-                    Created {
-                        order,
-                        text: String::new(),
-                        reply_to,
-                        attachment: Some(attachment.metadata()),
-                    },
-                )?;
+                let mut created = Created::new(order, String::new(), reply_to);
+                created.attachment = Some(attachment.metadata());
+                self.create_message(actor, id, created)?;
+            }
+            MessageAction::ThreadText {
+                root,
+                text,
+                reply_to,
+            } => {
+                let mut created = Created::new(order, text, reply_to);
+                created.root = Some(root);
+                self.create_message(actor, id, created)?;
+            }
+            MessageAction::ThreadAttachment {
+                root,
+                attachment,
+                reply_to,
+            } => {
+                let mut created = Created::new(order, String::new(), reply_to);
+                created.root = Some(root);
+                created.attachment = Some(attachment.metadata());
+                self.create_message(actor, id, created)?;
+            }
+            MessageAction::ForwardText { text, origin } => {
+                let mut created = Created::new(order, text, None);
+                created.forward = Some(origin);
+                self.create_message(actor, id, created)?;
+            }
+            MessageAction::Poll { poll, root } => {
+                let mut created = Created::new(order, String::new(), None);
+                created.root = root;
+                created.poll = Some(poll);
+                self.create_message(actor, id, created)?;
+            }
+            MessageAction::PollVote { target, choices } => {
+                let row = self.related_row(target)?;
+                if !row.tombstone
+                    && !row.hidden
+                    && row
+                        .created
+                        .as_ref()
+                        .is_none_or(|created| created.poll.is_some())
+                {
+                    row.poll_activity.vote(actor, order, choices);
+                }
+            }
+            MessageAction::PollEnd { target } => {
+                if target.author != actor {
+                    return Err(ProjectionError::Authority);
+                }
+                let row = self.related_row(target)?;
+                if !row.tombstone
+                    && !row.hidden
+                    && row
+                        .created
+                        .as_ref()
+                        .is_none_or(|created| created.poll.is_some() && created.order < order)
+                {
+                    row.poll_activity.end(order);
+                }
             }
             MessageAction::Edit { target, text } => {
                 if target.author != actor {
@@ -654,7 +841,7 @@ impl Projection {
                     && row
                         .created
                         .as_ref()
-                        .is_none_or(|created| created.attachment.is_none() && created.order < order)
+                        .is_none_or(|created| created.is_text() && created.order < order)
                     && row.edit.as_ref().is_none_or(|edit| edit.order < order)
                 {
                     if let Some(created) = &mut row.created {
@@ -714,7 +901,7 @@ impl Projection {
         mut created: Created,
     ) -> Result<(), ProjectionError> {
         let reference = MessageRef { author, event };
-        if created.reply_to == Some(reference) {
+        if created.reply_to == Some(reference) || created.root == Some(reference) {
             return Err(ProjectionError::Format);
         }
         if self
@@ -727,7 +914,7 @@ impl Projection {
         let row = self.rows.entry(reference).or_default();
         row.reactions
             .retain(|reaction| reaction.order > created.order);
-        if (created.attachment.is_some()
+        if (!created.is_text()
             || row
                 .edit
                 .as_ref()
@@ -739,6 +926,14 @@ impl Projection {
         if row.tombstone || row.hidden {
             created.reply_to = None;
             created.attachment = None;
+            if let Some(mut poll) = created.poll.take() {
+                poll.question.zeroize();
+                poll.answers.zeroize();
+            }
+            created.forward = None;
+        }
+        if created.poll.is_none() {
+            row.poll_activity = PollActivity::default();
         }
         if row.tombstone || row.hidden || row.edit.is_some() {
             created.text.zeroize();
@@ -886,7 +1081,7 @@ impl Projection {
     pub fn visible_text(&self, target: MessageRef) -> Option<&str> {
         let row = self.rows.get(&target)?;
         let created = row.created.as_ref()?;
-        (!row.hidden && !row.tombstone && created.attachment.is_none()).then(|| {
+        (!row.hidden && !row.tombstone && created.is_text()).then(|| {
             row.edit
                 .as_ref()
                 .map_or(&created.text, |edit| &edit.text)
@@ -911,7 +1106,7 @@ impl Projection {
                     return Some(ProjectedHistory::Deleted(reference));
                 }
                 let created = row.created.as_ref()?;
-                if row.hidden || created.attachment.is_some() {
+                if row.hidden || !created.is_text() {
                     return None;
                 }
                 let (order, text) = row
@@ -963,7 +1158,7 @@ impl Projection {
             .flatten();
         ProjectedMessage {
             reference,
-            text: (!row.tombstone && created.attachment.is_none()).then(|| {
+            text: (!row.tombstone && created.is_text()).then(|| {
                 row.edit
                     .as_ref()
                     .map_or(&created.text, |edit| &edit.text)
@@ -973,6 +1168,15 @@ impl Projection {
                 .then_some(created.attachment.as_ref())
                 .flatten(),
             reply_to: created.reply_to,
+            thread_root: created.root,
+            forward: created.forward.as_ref(),
+            poll: created.poll.as_ref().map(|poll| {
+                (
+                    poll,
+                    row.poll_activity
+                        .tally(poll, created.order, self.local_actor),
+                )
+            }),
             edited: row.edit.is_some(),
             deleted: row.tombstone,
             reactions: row
@@ -1042,6 +1246,98 @@ mod tests {
     const BOB: ActorId = ActorId([2; 32]);
     const CAROL: ActorId = ActorId([3; 32]);
     const RELAY: RelayEventId = RelayEventId([8; 32]);
+
+    #[test]
+    fn closing_a_poll_projects_the_same_votes_after_reordering_and_reload() {
+        let operation =
+            |nonce, time, action| MessageOperation::new([nonce; 32], time, action).unwrap();
+        let create = operation(
+            1,
+            10,
+            MessageAction::Poll {
+                poll: PollDefinition {
+                    question: "Lunch?".into(),
+                    answers: vec!["Soup".into(), "Salad".into(), "Pasta".into()],
+                    max_selections: 2,
+                    undisclosed: true,
+                },
+                root: None,
+            },
+        );
+        let target = create.message_ref(ROOM, ALICE).unwrap();
+        let vote = |nonce, time, choices| {
+            operation(nonce, time, MessageAction::PollVote { target, choices })
+        };
+        let close = operation(6, 20, MessageAction::PollEnd { target });
+        let timeline = vec![
+            (ALICE, create),
+            (BOB, vote(2, 11, vec![0])),
+            (CAROL, vote(3, 12, vec![1])),
+            (BOB, vote(4, 17, vec![1, 2])),
+            (CAROL, vote(5, 18, vec![])),
+            (ALICE, close.clone()),
+            (BOB, vote(7, 21, vec![0])),
+        ];
+        for items in [timeline.clone(), timeline.into_iter().rev().collect()] {
+            let mut projection = Projection::new(ROOM, BOB, ReceiptPolicy::Disabled);
+            for (sender, action) in items {
+                projection
+                    .ingest_operation(VerifiedSender::from_mls_member(ROOM, sender), action)
+                    .unwrap();
+            }
+            assert_eq!(
+                projection
+                    .ingest_operation(VerifiedSender::from_mls_member(ROOM, CAROL), close.clone()),
+                Err(ProjectionError::Authority)
+            );
+            assert!(
+                projection
+                    .validate_outgoing_target(&vote(9, 22, vec![1]))
+                    .is_err()
+            );
+            let bytes = projection.snapshot().unwrap();
+            let reopened = Projection::restore(ROOM, BOB, &bytes).unwrap();
+            let (_, tally) = reopened.message(target).unwrap().poll.unwrap();
+            assert!(tally.ended);
+            assert_eq!(tally.voters, 1);
+            assert_eq!(tally.chosen, vec![1, 2]);
+            assert_eq!(tally.counts, vec![0, 1, 1]);
+        }
+    }
+
+    #[test]
+    fn thread_targets_are_local_and_retained_through_reply_deletion() {
+        let root = text(1, 1, "Topic", None);
+        let reference = root.message_ref(ROOM, ALICE).unwrap();
+        let reply = operation(
+            2,
+            2,
+            MessageAction::ThreadText {
+                root: reference,
+                text: "Thread answer".into(),
+                reply_to: None,
+            },
+        );
+        let reply_ref = reply.message_ref(ROOM, BOB).unwrap();
+        let sender = VerifiedSender::from_mls_member(ROOM, BOB);
+        let mut projection = Projection::new(ROOM, BOB, ReceiptPolicy::Disabled);
+        assert!(projection.validate_outgoing_target(&reply).is_err());
+        projection
+            .ingest_operation(VerifiedSender::from_mls_member(ROOM, ALICE), root)
+            .unwrap();
+        projection.validate_outgoing_target(&reply).unwrap();
+        projection.ingest_operation(sender, reply).unwrap();
+        projection
+            .ingest_operation(
+                sender,
+                operation(3, 3, MessageAction::Delete { target: reply_ref }),
+            )
+            .unwrap();
+        let deleted = projection.message(reply_ref).unwrap();
+        assert!(deleted.deleted);
+        assert_eq!(deleted.thread_root, Some(reference));
+        assert!(deleted.text.is_none());
+    }
 
     fn operation(nonce: u8, time: u64, action: MessageAction) -> MessageOperation {
         MessageOperation::new([nonce; 32], time, action).unwrap()
