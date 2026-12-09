@@ -169,8 +169,11 @@ struct IskraXGroupOrganizationView: View {
     var embedded = false
 
     @Environment(\.dismiss) private var dismiss
-    @State private var creating = false
     @State private var name = ""
+    @State private var editing: Settings.Folder?
+    @State private var newFolderID: String?
+    @State private var folderRooms: Set<String> = []
+    @State private var savingFolder = false
     @State private var removal: Settings.Folder?
     @State private var confirmRemoval = false
 
@@ -180,13 +183,23 @@ struct IskraXGroupOrganizationView: View {
     }
 
     private var list: some View {
-        List {
+        Form {
             switch page {
-            case .folders: folderRows
+            case .folders:
+                Section {
+                    folderRows
+                    if organization.shared {
+                        Button {
+                            startFolder()
+                        } label: {
+                            Label(IskraXGroupStrings.text("New folder"), systemImage: "plus")
+                        }
+                    }
+                }
             case .favorites: favoriteRows
             }
         }
-        .listStyle(.plain)
+        .formStyle(.groupedRows)
         .disabled(organization.busy)
         .navigationTitle(IskraXGroupStrings.text(page == .folders ? "Folders" : "Saved messages"))
         .toolbar {
@@ -195,24 +208,13 @@ struct IskraXGroupOrganizationView: View {
                     Button(String(app: Strings.Folders.done)) { dismiss() }
                 }
             }
-            if page == .folders, organization.shared {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        name = ""
-                        creating = true
-                    } label: {
-                        Image(systemName: "folder.badge.plus").accessibilityLabel(IskraXGroupStrings.text("New folder"))
-                    }
-                    .disabled(organization.busy)
-                }
-            }
         }
         .task { await organization.refresh() }
         .refreshable { await organization.refresh() }
-        .alert(IskraXGroupStrings.text("New folder"), isPresented: $creating) {
-            TextField(IskraXGroupStrings.text("Folder name"), text: $name)
-            Button(String(app: Strings.Folders.add)) { Task { await create() } }.disabled(folderName == nil)
-            Button(String(app: Strings.Folders.cancel), role: .cancel) {}
+        .pageSheet(item: $editing, onDismiss: { newFolderID = nil }) { folder in
+            NavigationStack {
+                folderEditor(folder)
+            }
         }
         .alert(IskraXGroupStrings.text("Delete folder?"), isPresented: $confirmRemoval, presenting: removal) { folder in
             Button(IskraXGroupStrings.text("Delete folder"), role: .destructive) {
@@ -232,14 +234,86 @@ struct IskraXGroupOrganizationView: View {
         let folders = organization.settings?.folders ?? []
         if folders.isEmpty { Text(IskraXGroupStrings.text("No folders")).foregroundStyle(.secondary) }
         ForEach(folders) { folder in
-            Label(folder.name, systemImage: "folder")
-                .contextMenu {
-                    Button(role: .destructive) {
-                        removal = folder
-                        confirmRemoval = true
-                    } label: { Label(IskraXGroupStrings.text("Delete folder"), systemImage: "trash") }
+            Button {
+                name = folder.name
+                folderRooms = Set(folder.rooms)
+                editing = folder
+            } label: {
+                LabeledContent {
+                    Text(folder.rooms.count, format: .number)
+                } label: {
+                    Label(folder.name, systemImage: "folder")
                 }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button(role: .destructive) {
+                    removal = folder
+                    confirmRemoval = true
+                } label: { Label(IskraXGroupStrings.text("Delete folder"), systemImage: "trash") }
+            }
         }
+    }
+
+    private func folderEditor(_ folder: Settings.Folder) -> some View {
+        Form {
+            Section {
+                TextField(IskraXGroupStrings.text("Folder name"), text: $name)
+            }
+            Section {
+                ForEach(rooms.filter { $0.status == .active }) { room in
+                    Toggle(room.name, isOn: Binding(
+                        get: { folderRooms.contains(room.id) },
+                        set: { present in
+                            if present { folderRooms.insert(room.id) }
+                            else { folderRooms.remove(room.id) }
+                        }
+                    ))
+                    .accentControl()
+                }
+            } header: {
+                Text(Strings.RoomList.title)
+            }
+        }
+        .formStyle(.groupedRows)
+        .navigationTitle(IskraXGroupStrings.text(newFolderID == folder.id ? "New folder" : "Folders"))
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button(String(app: Strings.Folders.cancel)) { editing = nil }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button(String(app: Strings.Folders.done)) {
+                    Task { await saveFolder(folder.id) }
+                }
+                .disabled(folderName == nil)
+            }
+        }
+        .disabled(savingFolder || organization.busy || !organization.shared)
+        .interactiveDismissDisabled(savingFolder)
+        .alert(String(app: Strings.Problem.title), isPresented: $organization.failed) {
+            Button(String(app: Strings.Problem.ok), role: .cancel) {}
+        }
+    }
+
+    private func saveFolder(_ id: String) async {
+        guard !savingFolder, !organization.busy, organization.shared, let folderName else { return }
+        let current = organization.settings?.folders.first { $0.id == id }
+        guard current != nil || newFolderID == id else {
+            organization.failed = true
+            return
+        }
+        savingFolder = true
+        defer { savingFolder = false }
+        if current?.name != folderName {
+            await organization.apply(.folder(id: id, name: folderName))
+            guard !organization.failed else { return }
+        }
+        for room in Set(current?.rooms ?? []).symmetricDifference(folderRooms).sorted() {
+            await organization.apply(.folderRoom(folder: id, room: room, present: folderRooms.contains(room)))
+            guard !organization.failed else { return }
+        }
+        editing = nil
     }
 
     @ViewBuilder private var favoriteRows: some View {
@@ -271,11 +345,13 @@ struct IskraXGroupOrganizationView: View {
         return trimmed
     }
 
-    private func create() async {
-        guard let folderName else { return }
+    private func startFolder() {
         do {
             let id = try IskraXNativeConversationClient.nonce()
-            await organization.apply(.folder(id: id, name: folderName))
+            newFolderID = id
+            name = ""
+            folderRooms = []
+            editing = Settings.Folder(id: id, name: "", rooms: [])
         } catch { organization.failed = true }
     }
 }
