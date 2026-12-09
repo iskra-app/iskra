@@ -1,15 +1,66 @@
 //! Browser-only trust checks and read-only recovery. No device activation,
 //! credential export, relay use or live MLS operations are exported here.
 
+use std::{cell::Cell, io::Cursor};
+
 use js_sys::Uint8Array;
+use serde::Serialize;
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
-use crate::accounts::{
-    Digest, digest,
-    recovery::{ArchiveReader, ArchiveSegment, MAX_KIT_BYTES, OpenedKit, RecoveryKey},
-    registry::{Checkpoint, Ledger},
+use crate::{
+    accounts::{
+        Digest, digest,
+        recovery::{ArchiveReader, ArchiveSegment, MAX_KIT_BYTES, OpenedKit, RecoveryKey},
+        registry::{Checkpoint, Ledger},
+    },
+    vault::{Head, Mirror, SnapshotValue},
+    vault_file::VaultFile,
 };
+
+const MAX_VAULT_REVISION: u64 = 4_096;
+const MAX_VAULT_OBJECTS: u64 = 8_192;
+const MAX_VAULT_READ_BYTES: usize = 2 * MAX_KIT_BYTES;
+const PREVIEW_MESSAGES: usize = 50;
+const PREVIEW_CHARACTERS: usize = 2_000;
+
+struct PreviewSource<'a> {
+    file: VaultFile<Cursor<&'a [u8]>>,
+    // The total budget also covers repeated references to the same encrypted object.
+    remaining: Cell<Option<(u64, usize)>>,
+}
+
+impl Mirror for PreviewSource<'_> {
+    fn get(&self, hash: &Digest, limit: usize) -> Option<Vec<u8>> {
+        let (lookups, bytes) = self.remaining.get()?;
+        let Some(lookups) = lookups.checked_sub(1) else {
+            self.remaining.set(None);
+            return None;
+        };
+        self.remaining.set(Some((lookups, bytes)));
+        let object = self.file.get(hash, limit)?;
+        self.remaining.set(
+            bytes
+                .checked_sub(object.len())
+                .map(|bytes| (lookups, bytes)),
+        );
+        self.remaining.get().map(|_| object)
+    }
+}
+
+#[derive(Serialize)]
+struct PreviewMessage<'a> {
+    id: Digest,
+    text: &'a str,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
+struct Preview<'a> {
+    total: usize,
+    missing: usize,
+    messages: Vec<PreviewMessage<'a>>,
+}
 
 fn invalid_input() -> JsValue {
     JsValue::from_str("invalid_input")
@@ -88,5 +139,60 @@ impl WebArchiveReader {
             .read_segment(&segment)
             .map_err(|_| authority_refused())?;
         Ok(Uint8Array::from(plaintext.as_slice()))
+    }
+
+    /// Preview a local ISKRVLT1 package against an independently saved exact head.
+    pub fn preview_vault_file(
+        &self,
+        bytes: &[u8],
+        revision: u64,
+        expected_hash: &[u8],
+    ) -> Result<Uint8Array, JsValue> {
+        let hash: Digest = expected_hash.try_into().map_err(|_| invalid_input())?;
+        if bytes.len() > MAX_KIT_BYTES
+            || !(1..=MAX_VAULT_REVISION).contains(&revision)
+            || hash == [0; 32]
+        {
+            return Err(invalid_input());
+        }
+        let source = PreviewSource {
+            file: VaultFile::open_with_max_entries(Cursor::new(bytes), MAX_VAULT_OBJECTS)
+                .map_err(|_| invalid_input())?,
+            remaining: Cell::new(Some((MAX_VAULT_OBJECTS, MAX_VAULT_READ_BYTES))),
+        };
+        let restored = self.0.restore_vault(
+            source.file.advertised_head(),
+            Head { revision, hash },
+            None,
+            &[&source],
+        );
+        if source.remaining.get().is_none() {
+            return Err(invalid_input());
+        }
+        let archive = restored.map_err(|_| authority_refused())?;
+        let mut preview = Preview {
+            total: 0,
+            missing: archive.missing.len(),
+            messages: Vec::new(),
+        };
+        for record in archive.records() {
+            let SnapshotValue::Text(text) = &record.value else {
+                continue;
+            };
+            preview.total += 1;
+            if preview.messages.len() < PREVIEW_MESSAGES {
+                let end = text
+                    .char_indices()
+                    .nth(PREVIEW_CHARACTERS)
+                    .map(|(index, _)| index);
+                preview.messages.push(PreviewMessage {
+                    id: record.id,
+                    text: &text[..end.unwrap_or(text.len())],
+                    truncated: end.is_some(),
+                });
+            }
+        }
+        let encoded = Zeroizing::new(serde_json::to_vec(&preview).map_err(|_| invalid_input())?);
+        Ok(Uint8Array::from(encoded.as_slice()))
     }
 }

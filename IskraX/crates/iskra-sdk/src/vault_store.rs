@@ -11,14 +11,13 @@ use std::{
 use iskra_x_core::{
     accounts::{Digest, digest, recovery::MAX_KIT_BYTES},
     vault::{Archive, Head, MessageSnapshot, Mirror, Vault, VaultError},
+    vault_file as portable,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use zeroize::Zeroizing;
 
 use crate::{SdkError, attachment_store::BlobUploads, blossom::Blossom, storage::apply_key};
 
-#[path = "vault_file.rs"]
-mod portable;
 pub use portable::VaultFile;
 #[path = "vault_capture.rs"]
 mod capture;

@@ -1,9 +1,13 @@
 //! Synthetic input for the browser SDK integration test. Never takes user data.
 
-use iskra_x_core::accounts::{
-    HybridSecret, digest,
-    recovery::{ArchiveSegment, Material, RecoveryKey, seal},
-    registry::{Authority, Change, Device, DeviceRole, Ledger},
+use iskra_x_core::{
+    accounts::{
+        Digest, HybridSecret, digest,
+        recovery::{ArchiveSegment, Material, RecoveryKey, seal},
+        registry::{Authority, Change, Device, DeviceRole, Ledger},
+    },
+    vault::{Head, MessageSnapshot, SnapshotValue, Vault},
+    vault_file::{write_entry, write_header},
 };
 use serde_json::{Value, json};
 
@@ -13,6 +17,81 @@ fn device(name: &str, role: DeviceRole) -> Device {
         key: HybridSecret::generate().unwrap().public_key().clone(),
         role,
     }
+}
+
+fn portable_file(head: Head, objects: &[(Digest, Vec<u8>)]) -> Vec<u8> {
+    let mut objects: Vec<_> = objects.iter().collect();
+    objects.sort_by_key(|(hash, _)| hash);
+    let mut bytes = Vec::new();
+    let mut offset = write_header(&mut bytes, head, objects.len() as u64).unwrap();
+    for (hash, object) in &objects {
+        offset = write_entry(&mut bytes, *hash, offset, object.len() as u32).unwrap();
+    }
+    for (_, object) in objects {
+        bytes.extend_from_slice(object);
+    }
+    bytes
+}
+
+fn portable_fixture(account: Digest, vault_key: Digest) -> Value {
+    let vault = Vault::new(account, vault_key);
+    let first = vault
+        .append(
+            None,
+            vec![vec![
+                MessageSnapshot {
+                    id: [2; 32],
+                    revision: 1,
+                    value: SnapshotValue::Text("deleted portable text".into()),
+                },
+                MessageSnapshot {
+                    id: [3; 32],
+                    revision: 1,
+                    value: SnapshotValue::Text("verified portable text".into()),
+                },
+                MessageSnapshot {
+                    id: [4; 32],
+                    revision: 1,
+                    value: SnapshotValue::ViewOnce,
+                },
+            ]],
+        )
+        .unwrap();
+    let mut changes = vec![
+        MessageSnapshot {
+            id: [1; 32],
+            revision: 2,
+            value: SnapshotValue::Text("🔒".repeat(2_001)),
+        },
+        MessageSnapshot {
+            id: [2; 32],
+            revision: 2,
+            value: SnapshotValue::Deleted,
+        },
+    ];
+    for index in 0..50 {
+        let mut id = [25; 32];
+        id[31] = index;
+        changes.push(MessageSnapshot {
+            id,
+            revision: 2,
+            value: SnapshotValue::Text(format!("portable text {index}")),
+        });
+    }
+    let latest = vault.append(Some(first.head), vec![changes]).unwrap();
+    let mut objects = first.objects.clone();
+    objects.extend(latest.objects.iter().cloned());
+    let current_bytes = portable_file(latest.head, &objects);
+    // Missing the newest segment must suppress even otherwise decryptable previous text.
+    objects.retain(|(hash, _)| {
+        *hash == latest.head.hash || first.objects.iter().any(|(old, _)| hash == old)
+    });
+    json!({
+       "head": latest.head,
+       "bytes": current_bytes,
+       "previous": portable_file(first.head, &first.objects),
+       "partial": portable_file(latest.head, &objects),
+    })
 }
 
 fn main() {
@@ -66,6 +145,7 @@ fn main() {
        "segment": segment_bytes,
        "segmentHash": digest(&segment_bytes),
        "plaintext": message,
+       "portable": portable_fixture(account, vault_key),
     });
     println!("{archive}");
 }

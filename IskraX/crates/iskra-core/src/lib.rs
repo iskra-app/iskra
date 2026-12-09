@@ -35,6 +35,7 @@ pub mod accounts;
 pub mod attachment_message;
 pub mod media;
 pub mod vault;
+pub mod vault_file;
 #[cfg(target_arch = "wasm32")]
 mod web_archive;
 #[cfg(all(target_arch = "wasm32", feature = "web-pairing-lab"))]

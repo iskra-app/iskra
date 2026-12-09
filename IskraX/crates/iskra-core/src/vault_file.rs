@@ -3,7 +3,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
 };
 
-use iskra_x_core::{
+use crate::{
     accounts::{Digest, recovery::MAX_KIT_BYTES},
     vault::{Head, Mirror},
 };
@@ -22,7 +22,8 @@ fn read<const N: usize>(source: &mut impl Read) -> io::Result<[u8; N]> {
     Ok(buffer)
 }
 
-pub(super) fn write_header(mut output: impl Write, head: Head, count: u64) -> io::Result<u64> {
+/// Write the portable file header and return the first object's offset.
+pub fn write_header(mut output: impl Write, head: Head, count: u64) -> io::Result<u64> {
     let start = count
         .checked_mul(ENTRY_BYTES)
         .and_then(|index| HEADER_BYTES.checked_add(index))
@@ -34,7 +35,8 @@ pub(super) fn write_header(mut output: impl Write, head: Head, count: u64) -> io
     Ok(start)
 }
 
-pub(super) fn write_entry(
+/// Write one index entry and return the next object's offset.
+pub fn write_entry(
     mut output: impl Write,
     hash: Digest,
     offset: u64,
@@ -66,7 +68,7 @@ impl Entry {
     }
 }
 
-/// Portable encrypted Vault package. Both the index and the blob data stay on disk.
+/// Portable encrypted Vault package. Index entries and objects are read on demand.
 pub struct VaultFile<R> {
     source: RefCell<R>,
     advertised: Head,
@@ -76,7 +78,11 @@ pub struct VaultFile<R> {
 }
 
 impl<R: Read + Seek> VaultFile<R> {
-    pub fn open(mut source: R) -> io::Result<Self> {
+    pub fn open(source: R) -> io::Result<Self> {
+        Self::open_with_max_entries(source, u64::MAX)
+    }
+
+    pub fn open_with_max_entries(mut source: R, max_entries: u64) -> io::Result<Self> {
         let file_end = source.seek(SeekFrom::End(0))?;
         source.seek(SeekFrom::Start(0))?;
         if read(&mut source)? != MAGIC {
@@ -87,7 +93,11 @@ impl<R: Read + Seek> VaultFile<R> {
             hash: read(&mut source)?,
         };
         let count = u64::from_be_bytes(read(&mut source)?);
-        if advertised.revision == 0 || count == 0 || count > file_end / (ENTRY_BYTES + 1) {
+        if advertised.revision == 0
+            || count == 0
+            || count > max_entries
+            || count > file_end / (ENTRY_BYTES + 1)
+        {
             return Err(invalid());
         }
         let data_start = HEADER_BYTES + count * ENTRY_BYTES;
@@ -188,6 +198,8 @@ mod tests {
         assert_eq!(file.get(&[2; 32], 2).as_deref(), Some(&b"de"[..]));
         assert!(file.get(&[1; 32], 2).is_none());
         assert!(file.get(&[3; 32], 2).is_none());
+        assert!(VaultFile::open_with_max_entries(Cursor::new(&fixture), 2).is_ok());
+        assert!(VaultFile::open_with_max_entries(Cursor::new(&fixture), 1).is_err());
 
         for end in 0..fixture.len() {
             assert!(
