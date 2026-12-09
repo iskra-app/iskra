@@ -29,12 +29,20 @@ struct IskraXApp: App {
         if CommandLine.arguments.contains("--probe-iskra-x-attachments") {
             IskraXAttachmentProbe.runAndExit()
         }
+        if IskraXSpeechProbe.wasRequested {
+            IskraXSpeechProbe.runAndExit()
+        }
         #endif
     }
 
     var body: some Scene {
         WindowGroup {
+            #if DEBUG
+            if CommandLine.arguments.contains("--iskra-x-speech-lab") { IskraXSpeechLab() }
+            else { IskraXRoot() }
+            #else
             IskraXRoot()
+            #endif
         }
     }
 }

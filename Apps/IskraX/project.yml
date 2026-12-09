@@ -37,6 +37,8 @@ targets:
       - path: Resources
         optional: true
       - path: ../../Core/Sources/IskraCore/IskraX
+      - path: ../../Core/Sources/IskraCore/Media/OnDeviceSpeech.swift
+      - path: ../../Core/Sources/IskraCore/Support/Timeout.swift
       - path: ../../Core/Sources/IskraCore/Security/Keychain.swift
       - path: ../../Core/Sources/IskraCore/Security/AppLock.swift
       - path: ../../Core/Sources/IskraCore/Transport/Nostr/Bech32.swift
@@ -93,6 +95,7 @@ targets:
         UILaunchScreen: {}
         NSCameraUsageDescription: Scan a QR code to link a device or verify a contact in Iskra X.
         NSFaceIDUsageDescription: Use Face ID to unlock Iskra X.
+        NSSpeechRecognitionUsageDescription: Iskra X turns selected audio into text on this device when you ask.
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -162,6 +165,7 @@ targets:
         CFBundleShortVersionString: "0.3.0"
         CFBundleVersion: "1"
         CFBundleDevelopmentRegion: en
+        NSSpeechRecognitionUsageDescription: Iskra X turns selected audio into text on this device when you ask.
     entitlements:
       path: IskraXMac.entitlements
       properties:
