@@ -765,6 +765,9 @@ pub extern "C" fn iskra_x_group_workspace_close(handle: u64) {
 mod proxy;
 
 #[cfg(test)]
+pub(crate) use tests::{ACCOUNT_FIXTURES, account as fixture_account_request};
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::account_api::{
@@ -784,7 +787,7 @@ mod tests {
     // Account registration exercises the production KDF and holds the
     // process-wide account state while it commits. Keep these timing-sensitive
     // relay fixtures from competing with other fixture registrations.
-    pub(super) static ACCOUNT_FIXTURES: Mutex<()> = Mutex::new(());
+    pub(crate) static ACCOUNT_FIXTURES: Mutex<()> = Mutex::new(());
 
     fn call(
         handle: u64,
@@ -802,7 +805,7 @@ mod tests {
         answer
     }
 
-    fn account(handle: u64, command: Value) -> Value {
+    pub(crate) fn account(handle: u64, command: Value) -> Value {
         call(
             handle,
             command,

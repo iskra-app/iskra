@@ -32,6 +32,9 @@ use crate::{
     storage::apply_key,
 };
 
+#[path = "view_once_group_tests.rs"]
+mod group;
+
 const JOURNAL_KEY: Digest = [21; 32];
 const ROOM: Digest = [22; 32];
 const OFFER_ID: Digest = [23; 32];
