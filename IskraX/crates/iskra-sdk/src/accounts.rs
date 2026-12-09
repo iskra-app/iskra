@@ -1069,14 +1069,24 @@ impl AccountStore {
         &self,
         operation: impl FnOnce(NativeIdentity<'_>) -> R,
     ) -> Result<R> {
+        self.with_native_vault(|identity, _| operation(identity))
+    }
+
+    pub(crate) fn with_native_vault<R>(
+        &self,
+        operation: impl FnOnce(NativeIdentity<'_>, &Digest) -> R,
+    ) -> Result<R> {
         self.require_idle()?;
         let account = self.active()?;
         account.assert_active()?;
-        Ok(operation(NativeIdentity {
-            name: &account.name,
-            device: &account.device,
-            ledger: &account.ledger,
-        }))
+        Ok(operation(
+            NativeIdentity {
+                name: &account.name,
+                device: &account.device,
+                ledger: &account.ledger,
+            },
+            &account.vault_key,
+        ))
     }
 
     pub(crate) fn with_classic_identity<R>(

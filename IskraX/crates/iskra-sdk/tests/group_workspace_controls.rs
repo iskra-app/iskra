@@ -36,6 +36,8 @@ use tempfile::tempdir;
 
 #[path = "group_workspace_cases/attachments.rs"]
 mod attachments;
+#[path = "group_workspace_cases/vault.rs"]
+mod vault;
 
 unsafe extern "C" {
     fn iskra_x_account_open(path: *const c_char, key: *const u8) -> u64;
@@ -49,7 +51,7 @@ unsafe extern "C" {
 struct Account(u64);
 
 impl Account {
-    fn register(path: &Path, key: &[u8; 32], name: &str) -> (Self, Ledger) {
+    fn register(path: &Path, key: &[u8; 32], name: &str) -> (Self, Ledger, Value) {
         let path = CString::new(path.to_str().unwrap()).unwrap();
         let account = Self(unsafe { iskra_x_account_open(path.as_ptr(), key.as_ptr()) });
         assert_ne!(account.0, 0);
@@ -63,7 +65,7 @@ impl Account {
         }));
         assert!(confirmed["selected"].as_str().is_some());
         let ledger = account.request(json!({"command":"export_ledger"}))["ledger"].clone();
-        (account, serde_json::from_value(ledger).unwrap())
+        (account, serde_json::from_value(ledger).unwrap(), kit)
     }
 
     fn request(&self, command: Value) -> Value {
@@ -109,7 +111,9 @@ fn current_contact<'a>(
         .unwrap()
 }
 
-fn acknowledgement_relay() -> (
+fn acknowledgement_relay(
+    connections: usize,
+) -> (
     PinnedTls,
     mpsc::Receiver<Event>,
     std::thread::JoinHandle<()>,
@@ -133,7 +137,7 @@ fn acknowledgement_relay() -> (
     let (observed, events) = mpsc::channel();
     let task = std::thread::spawn(move || {
         let mut last_event: Option<Event> = None;
-        for index in 0..7 {
+        for index in 0..connections {
             let (socket, _) = listener.accept().unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(3)))
@@ -200,10 +204,26 @@ const AT: GroupControlTime = GroupControlTime {
 
 #[test]
 fn independent_selected_accounts_join_rotate_and_remove_with_exact_durable_control_retry() {
+    exercise_selected_group(GroupExercise::Control);
+}
+
+#[test]
+fn verified_native_history_opens_with_its_recovery_kit() {
+    exercise_selected_group(GroupExercise::Vault);
+}
+
+enum GroupExercise {
+    Control,
+    Vault,
+}
+
+fn exercise_selected_group(exercise: GroupExercise) {
     let fixture = tempdir().unwrap();
     let root = fixture.path();
-    let (owner, owner_ledger) = Account::register(&root.join("owner-account"), &[1; 32], "Owner");
-    let (guest, guest_ledger) = Account::register(&root.join("guest-account"), &[2; 32], "Guest");
+    let (owner, owner_ledger, _) =
+        Account::register(&root.join("owner-account"), &[1; 32], "Owner");
+    let (guest, guest_ledger, guest_kit) =
+        Account::register(&root.join("guest-account"), &[2; 32], "Guest");
     let owner_path = root.join("owner-workspace");
     let guest_path = root.join("guest-workspace");
     guest.bind_workspace(&guest_path, &[4; 32]);
@@ -275,7 +295,10 @@ fn independent_selected_accounts_join_rotate_and_remove_with_exact_durable_contr
         AT,
     )
     .unwrap();
-    let (relay, events, server) = acknowledgement_relay();
+    let (relay, events, server) = acknowledgement_relay(match exercise {
+        GroupExercise::Control => 7,
+        GroupExercise::Vault => 3,
+    });
     let publish = |store: &mut Store<SystemClock>, id| {
         publish_selected_group_control(
             owner.0,
@@ -402,7 +425,7 @@ fn independent_selected_accounts_join_rotate_and_remove_with_exact_durable_contr
         .attestation
         .verify(head, &owner_leaf.package, &owner_ledger)
         .unwrap();
-    attachments::exchange(attachments::GroupFixture {
+    let group_fixture = attachments::GroupFixture {
         root,
         owner: &owner,
         guest: &guest,
@@ -416,7 +439,15 @@ fn independent_selected_accounts_join_rotate_and_remove_with_exact_durable_contr
         },
         sender: &owner_pin,
         monotonic: AT.monotonic,
-    });
+    };
+    match exercise {
+        GroupExercise::Control => attachments::exchange(group_fixture),
+        GroupExercise::Vault => {
+            server.join().unwrap();
+            vault::verified_native_history_opens_with_its_recovery_kit(group_fixture, &guest_kit);
+            return;
+        }
+    }
     let mut owner_store = Store::open(&owner_path, &[3; 32], SystemClock).unwrap();
     let mut guest_store = Store::open(&guest_path, &[4; 32], SystemClock).unwrap();
 

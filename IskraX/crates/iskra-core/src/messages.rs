@@ -424,6 +424,17 @@ pub struct ProjectedMessage<'a> {
     pub outgoing_status: Option<OutgoingStatus>,
 }
 
+/// A durable text projection after native admission. Deletion remains
+/// available when the original creation was never observed on this device.
+pub enum ProjectedHistory<'a> {
+    Text {
+        reference: MessageRef,
+        logical_time: u64,
+        text: &'a str,
+    },
+    Deleted(MessageRef),
+}
+
 #[derive(Serialize)]
 struct SnapshotRef<'a> {
     version: u8,
@@ -883,6 +894,40 @@ impl Projection {
         })
     }
 
+    /// Only accepted text and authenticated tombstones. An installation's
+    /// local hide never creates a portable deletion. Attachment payloads and
+    /// unresolved edits are excluded.
+    pub fn text_history(
+        &self,
+        after: Option<MessageRef>,
+    ) -> impl Iterator<Item = ProjectedHistory<'_>> {
+        use std::ops::Bound::{Excluded, Unbounded};
+
+        let lower = after.map_or(Unbounded, Excluded);
+        self.rows
+            .range((lower, Unbounded))
+            .filter_map(|(&reference, row)| {
+                if row.tombstone {
+                    return Some(ProjectedHistory::Deleted(reference));
+                }
+                let created = row.created.as_ref()?;
+                if row.hidden || created.attachment.is_some() {
+                    return None;
+                }
+                let (order, text) = row
+                    .edit
+                    .as_ref()
+                    .map_or((created.order, created.text.as_str()), |edit| {
+                        (edit.order, edit.text.as_str())
+                    });
+                Some(ProjectedHistory::Text {
+                    reference,
+                    logical_time: order.0,
+                    text,
+                })
+            })
+    }
+
     pub fn messages(&self) -> Vec<ProjectedMessage<'_>> {
         let mut visible: Vec<_> = self
             .rows
@@ -1008,6 +1053,31 @@ mod tests {
             VerifiedSender::from_mls_member(ROOM, actor),
             &op.encode().unwrap(),
         )
+    }
+
+    #[test]
+    fn portable_text_history_omits_local_hides_and_retains_authenticated_deletions() {
+        let hidden = text(51, 51, "hidden fixture", None);
+        let hidden_reference = hidden.message_ref(ROOM, BOB).unwrap();
+        let absent = text(52, 52, "unseen fixture", None);
+        let deleted_reference = absent.message_ref(ROOM, BOB).unwrap();
+        let mut projection = Projection::new(ROOM, ALICE, ReceiptPolicy::Disabled);
+        apply(&mut projection, BOB, &hidden).unwrap();
+        projection.hide_local(hidden_reference).unwrap();
+        let delete = operation(
+            53,
+            53,
+            MessageAction::Delete {
+                target: deleted_reference,
+            },
+        );
+        apply(&mut projection, BOB, &delete).unwrap();
+        let persisted = projection.snapshot().unwrap();
+        let reopened = Projection::restore(ROOM, ALICE, &persisted).unwrap();
+        let history: Vec<_> = reopened.text_history(None).collect();
+        assert!(
+            matches!(history.as_slice(), [ProjectedHistory::Deleted(reference)] if *reference == deleted_reference)
+        );
     }
 
     #[test]

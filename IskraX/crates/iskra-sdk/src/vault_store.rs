@@ -20,6 +20,9 @@ use crate::{SdkError, attachment_store::BlobUploads, blossom::Blossom, storage::
 #[path = "vault_file.rs"]
 mod portable;
 pub use portable::VaultFile;
+#[path = "vault_capture.rs"]
+mod capture;
+pub use capture::{HistoryCapture, PendingHistoryCapture};
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"IXVT");
 const PUBLISH_BATCH: usize = 16;
@@ -64,6 +67,7 @@ impl Replica for Blossom {
 pub struct VaultStore {
     db: Connection,
     vault: Vault,
+    scope: Digest,
 }
 
 fn write_object(db: &Connection, hash: &Digest, bytes: &[u8]) -> Result<()> {
@@ -188,9 +192,8 @@ impl VaultStore {
                     [&scope[..]],
                 )?;
                 tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-                tx.pragma_update(None, "user_version", 1)?;
             }
-            (APPLICATION_ID, 1) => {
+            (APPLICATION_ID, 1 | 2) => {
                 let stored: Vec<u8> =
                     tx.query_row("SELECT digest FROM vault_scope WHERE slot=1", [], |row| {
                         row.get(0)
@@ -201,14 +204,20 @@ impl VaultStore {
             }
             _ => return Err(SdkError::StorageVersion.into()),
         }
+        if version < 2 {
+            tx.execute_batch(include_str!("vault_capture.sql"))?;
+            tx.pragma_update(None, "user_version", 2)?;
+        }
         tx.commit()?;
         Ok(Self {
             db,
             vault: Vault::new(account, *vault_key),
+            scope,
         })
     }
 
     pub fn head(&self) -> Result<Option<Head>> {
+        capture::require_complete(&self.db)?;
         Ok(state(&self.db)?.map(|(head, _)| head))
     }
 
@@ -216,6 +225,7 @@ impl VaultStore {
     /// bytes only after this call succeeds. Exchange the returned head separately.
     pub fn export_file(&self, mut output: impl Write) -> Result<Head> {
         let tx = self.db.unchecked_transaction()?;
+        capture::require_complete(&tx)?;
         let Some((head, true)) = state(&tx)? else {
             return Err(VaultError::Checkpoint.into());
         };
@@ -267,6 +277,7 @@ impl VaultStore {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        capture::require_complete(&tx)?;
         let current = state(&tx)?;
         if current.map(|(head, _)| head) != expected
             || current.is_some_and(|(_, complete)| !complete)
@@ -286,6 +297,7 @@ impl VaultStore {
     /// Send a bounded number of exact local objects in append order. The
     /// page follows its segments. Acknowledgements are local to one replica.
     pub fn flush(&self, replica: &mut impl Replica, cancelled: &dyn Fn() -> bool) -> Result<usize> {
+        capture::require_complete(&self.db)?;
         let target = replica.replica_id();
         let mut query = self.db.prepare(
             "SELECT outbox.hash FROM vault_outbox outbox
@@ -333,6 +345,7 @@ impl VaultStore {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        capture::require_complete(&tx)?;
         let floor = state(&tx)?.map(|(head, _)| head);
         let checked = Mirrors {
             db: &tx,

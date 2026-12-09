@@ -572,12 +572,26 @@ pub(crate) fn with_selected_native<R>(
     handle: u64,
     operation: impl FnOnce(NativeIdentity<'_>) -> R,
 ) -> Result<R> {
+    with_selected_store(handle, |store| store.with_native_identity(operation))
+}
+
+pub(crate) fn with_selected_vault<R>(
+    handle: u64,
+    operation: impl FnOnce(NativeIdentity<'_>, &Digest) -> R,
+) -> Result<R> {
+    with_selected_store(handle, |store| store.with_native_vault(operation))
+}
+
+fn with_selected_store<R>(
+    handle: u64,
+    operation: impl FnOnce(&AccountStore) -> Result<R>,
+) -> Result<R> {
     let sessions = SESSIONS.lock().map_err(|_| AccountStoreError::Storage)?;
     let session = sessions.get(&handle).ok_or(AccountStoreError::NoAccount)?;
     if session.recovery_only {
         return Err(AccountStoreError::Unauthorized);
     }
-    session.store.with_native_identity(operation)
+    operation(&session.store)
 }
 
 type OpenClassic =

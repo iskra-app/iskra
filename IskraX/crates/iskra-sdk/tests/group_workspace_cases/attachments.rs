@@ -171,6 +171,7 @@ fn blossom() -> (Value, JoinHandle<()>) {
     (route, server)
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct GroupFixture<'a> {
     pub root: &'a Path,
     pub owner: &'a Account,
