@@ -309,3 +309,10 @@
 "room.searchPrompt" = "Rechercher dans cette discussion";
 "profile.search" = "Rechercher";
 "recording.cancel" = "Annuler";
+"room.tabs.members" = "Personnes";
+"room.tabs.media" = "Photos";
+"room.tabs.voice" = "Vocaux";
+"room.tabs.videoNotes" = "Messages vidéo";
+"room.tabs.files" = "Fichiers";
+"room.tabs.links" = "Liens";
+"room.tabs.label" = "Ce qu’il y a dedans";

@@ -319,3 +319,10 @@
 "room.searchPrompt" = "Поиск по этому чату";
 "profile.search" = "Поиск";
 "recording.cancel" = "Отмена";
+"room.tabs.members" = "Участники";
+"room.tabs.media" = "Фото и видео";
+"room.tabs.voice" = "Голосовые";
+"room.tabs.videoNotes" = "Кружки";
+"room.tabs.files" = "Файлы";
+"room.tabs.links" = "Ссылки";
+"room.tabs.label" = "Что внутри";

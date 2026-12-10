@@ -4,6 +4,26 @@ import Testing
 @testable import IskraFeatures
 
 struct IskraXGroupWireTests {
+    @Test("Shared contents omit deleted items, distinguish files from media, and keep only web links")
+    func roomContentTabs() throws {
+        let response = Data("""
+        {"version":1,"data":{"messages":[
+          {"id":"a","text":"https://example.org/a https://example.org/a","sender_id":"p","outgoing":false,"edited":false,"deleted":false,"reactions":[]},
+          {"id":"b","attachment":{"filename":"map.pdf","bytes":42},"sender_id":"p","outgoing":false,"edited":false,"deleted":false,"reactions":[]},
+          {"id":"c","attachment":{"filename":"voice.m4a","bytes":42},"sender_id":"p","outgoing":false,"edited":false,"deleted":false,"reactions":[]},
+          {"id":"d","attachment":{"filename":"photo.jpg","bytes":42},"sender_id":"p","outgoing":false,"edited":false,"deleted":false,"reactions":[]},
+          {"id":"e","text":"https://example.org/private","sender_id":"p","outgoing":false,"edited":false,"deleted":true,"reactions":[]},
+          {"id":"f","attachment":{"filename":"face.png","bytes":42,"sticker":true},"sender_id":"p","outgoing":false,"edited":false,"deleted":false,"reactions":[]}]}}
+        """.utf8)
+        let lines = try #require(IskraXGroupWire.decode(response).messages)
+        let contents = IskraXRoomContents(lines: lines, showsFiles: true)
+        #expect(contents.tabs(includesMembers: true) == [.members, .media, .voice, .files, .links])
+        #expect(contents.files[.files]?.map(\.id) == ["b"])
+        #expect(contents.files[.media]?.map(\.id) == ["d"])
+        #expect(contents.links.map(\.url.absoluteString) == ["https://example.org/a"])
+        #expect(IskraXRoomContents(lines: lines, showsFiles: false).tabs(includesMembers: false) == [.links])
+    }
+
     @Test("Room search finds hidden thread replies, scopes a thread and skips deleted text")
     func roomSearch() throws {
         let response = Data("""

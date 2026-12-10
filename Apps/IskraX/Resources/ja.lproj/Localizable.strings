@@ -309,3 +309,10 @@
 "room.searchPrompt" = "このチャットを検索";
 "profile.search" = "検索";
 "recording.cancel" = "キャンセル";
+"room.tabs.members" = "メンバー";
+"room.tabs.media" = "写真";
+"room.tabs.voice" = "音声";
+"room.tabs.videoNotes" = "ビデオメッセージ";
+"room.tabs.files" = "ファイル";
+"room.tabs.links" = "リンク";
+"room.tabs.label" = "中身";

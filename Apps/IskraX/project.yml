@@ -79,6 +79,9 @@ targets:
       - path: ../../Sources/IskraFeatures/Support/PushRow.swift
       - path: ../../Sources/IskraFeatures/SignIn/SignInPresentation.swift
       - path: ../../Sources/IskraFeatures/Recovery/RecoveryPresentation.swift
+      - path: ../../Core/Sources/IskraCore/Timeline/MessageLinks.swift
+      - path: ../../Sources/IskraFeatures/Rooms/RoomContentPresentation.swift
+      - path: ../../Sources/IskraFeatures/Rooms/ScrollingSegments.swift
       - path: ../../Sources/IskraFeatures/Rooms/RecordingStrip.swift
       - path: ../../Sources/IskraFeatures/Rooms/RoomSearchView.swift
       - path: ../../Sources/IskraFeatures/Rooms/RoomSearchField.swift
@@ -122,6 +125,7 @@ targets:
           - IskraXClassicWire.swift
           - IskraXClassicProbe.swift
           - IskraXGroupWorkspaceView.swift
+          - IskraXRoomContents.swift
           - IskraXGroupDeliverySettingsView.swift
           - IskraXGroupInvitationsView.swift
           - IskraXGroupDrafts.swift

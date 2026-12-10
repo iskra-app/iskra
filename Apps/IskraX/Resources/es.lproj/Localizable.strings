@@ -309,3 +309,10 @@
 "room.searchPrompt" = "Buscar en este chat";
 "profile.search" = "Buscar";
 "recording.cancel" = "Cancelar";
+"room.tabs.members" = "Personas";
+"room.tabs.media" = "Fotos";
+"room.tabs.voice" = "Voz";
+"room.tabs.videoNotes" = "Videomensajes";
+"room.tabs.files" = "Archivos";
+"room.tabs.links" = "Enlaces";
+"room.tabs.label" = "Qué hay aquí";

@@ -309,3 +309,10 @@
 "room.searchPrompt" = "搜索此聊天";
 "profile.search" = "搜索";
 "recording.cancel" = "取消";
+"room.tabs.members" = "成员";
+"room.tabs.media" = "照片";
+"room.tabs.voice" = "语音";
+"room.tabs.videoNotes" = "视频消息";
+"room.tabs.files" = "文件";
+"room.tabs.links" = "链接";
+"room.tabs.label" = "里面有什么";

@@ -1416,7 +1416,8 @@ struct IskraXGroupConversation: View {
     @State private var busy = false
     @State private var failed = false
     @State private var showingInfo = false
-    @State private var searchSelection: String?
+    private enum DetailSelection { case message(String), file(String) }
+    @State private var detailSelection: DetailSelection?
     @State private var showingDeliverySettings = false
     @State private var syncReport: Wire.SyncReport?
     @State private var deliveryAttempt = 0
@@ -1549,9 +1550,19 @@ struct IskraXGroupConversation: View {
                 jump(to: line.id, using: scroll)
             }
             .pageSheet(isPresented: $showingInfo, onDismiss: {
-                if let id = searchSelection {
-                    searchSelection = nil
+                let selection = detailSelection
+                detailSelection = nil
+                switch selection {
+                case let .message(id): jump(to: id, using: scroll)
+                case let .file(id):
+                    #if ISKRA_X_STANDALONE
+                    if let line = byID[id], let file = presentation?.visibleAttachment(for: line) {
+                        attachmentTransfer = .download(id, file)
+                    }
+                    #else
                     jump(to: id, using: scroll)
+                    #endif
+                case nil: break
                 }
             }) { roomDetails }
         }
@@ -1759,7 +1770,10 @@ struct IskraXGroupConversation: View {
         if let presentation {
             IskraXGroupDetails(account: account, presentation: presentation, syncReport: syncReport,
                               thread: threadRoot, onOpenMessage: { id in
-                searchSelection = id
+                detailSelection = .message(id)
+                showingInfo = false
+            }, onOpenFile: { id in
+                detailSelection = .file(id)
                 showingInfo = false
             }, onInvite: { room, report in
                 self.presentation = IskraXGroupPresentation(room: room, lines: presentation.lines,
@@ -2282,6 +2296,7 @@ private struct IskraXGroupDetails: View {
     let syncReport: IskraXGroupWire.SyncReport?
     let thread: String?
     let onOpenMessage: (String) -> Void
+    let onOpenFile: (String) -> Void
     let onInvite: (IskraXGroupWire.Room, IskraXGroupWire.SyncReport) -> Void
     let onMembershipChange: (IskraXGroupWire.Room, [IskraXGroupWire.Line], IskraXGroupWire.SyncReport) -> Void
     let onDirectPolicy: (IskraXGroupWire.Room, [IskraXGroupWire.Line]?) -> Void
@@ -2319,34 +2334,9 @@ private struct IskraXGroupDetails: View {
                     .padding(.bottom, Theme.Spacing.close)
                     .profileHeaderRow()
                 }
-                Section {
-                    Label(IskraXGroupStrings.text(presentation.room.direct == nil ? "Native Iskra X profile" : "Native direct chat"),
-                          systemImage: "lock.shield")
-                    LabeledContent(IskraXGroupStrings.text("MLS epoch")) {
-                        Text(presentation.room.epoch, format: .number.grouping(.never))
-                    }
-                }
-                Section {
-                    LabeledContent(IskraXGroupStrings.text("Queued messages")) {
-                        Text(presentation.queuedCount, format: .number)
-                    }
-                    if let syncReport {
-                        LabeledContent(IskraXGroupStrings.text("Relay acknowledgements")) {
-                            Text(syncReport.published, format: .number)
-                        }
-                        LabeledContent(IskraXGroupStrings.text("Messages received")) {
-                            Text(syncReport.received, format: .number)
-                        }
-                    }
-                } footer: {
-                    Text(presentation.deliveryNotice)
-                }
                 if presentation.capabilities.contains("native_direct"), presentation.room.status == .active,
                    presentation.room.direct != nil {
                     IskraXDirectSettingsSection(account: account, room: presentation.room, updated: onDirectPolicy)
-                }
-                if presentation.canCompose, presentation.capabilities.contains("group_membership_controls") {
-                    IskraXGroupRosterSection(account: account, room: presentation.room, updated: onMembershipChange)
                 }
                 if presentation.canCompose, presentation.capabilities.contains("group_invites") {
                     Section {
@@ -2379,6 +2369,21 @@ private struct IskraXGroupDetails: View {
                     }
                 }
                 #endif
+                Section {
+                    NavigationLink {
+                        Form { deliveryDetails }
+                            .formStyle(.groupedRows)
+                            .navigationTitle(Text(Strings.Settings.connection))
+                    } label: {
+                        Label(Strings.Settings.connection, systemImage: "network")
+                    }
+                }
+                IskraXRoomContentSections(contents: IskraXRoomContents(lines: presentation.lines,
+                    showsFiles: presentation.capabilities.contains("native_attachments")),
+                    includesMembers: presentation.canCompose && presentation.capabilities.contains("group_membership_controls"),
+                    onOpenFile: onOpenFile) {
+                    IskraXGroupRosterSection(account: account, room: presentation.room, updated: onMembershipChange)
+                }
                 if mayEnableSettings {
                     Section {
                         Button(IskraXGroupStrings.text("Use group for draft sync")) { confirmingSettings = true }
@@ -2387,7 +2392,7 @@ private struct IskraXGroupDetails: View {
                 }
             }
             .formStyle(.groupedRows)
-            .navigationTitle(IskraXGroupStrings.text("Group details"))
+            .navigationTitle(Text(Strings.Room.detailsTitle))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(String(app: Strings.Folders.done)) { dismiss() }
@@ -2411,6 +2416,32 @@ private struct IskraXGroupDetails: View {
         }
         .alert(IskraXGroupStrings.text("Draft sync needs an empty group with only your verified devices."), isPresented: $settingsFailed) {
             Button(String(app: Strings.Problem.ok), role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder
+    private var deliveryDetails: some View {
+        Section {
+            Label(IskraXGroupStrings.text(presentation.room.direct == nil ? "Native Iskra X profile" : "Native direct chat"),
+                  systemImage: "lock.shield")
+            LabeledContent(IskraXGroupStrings.text("MLS epoch")) {
+                Text(presentation.room.epoch, format: .number.grouping(.never))
+            }
+        }
+        Section {
+            LabeledContent(IskraXGroupStrings.text("Queued messages")) {
+                Text(presentation.queuedCount, format: .number)
+            }
+            if let syncReport {
+                LabeledContent(IskraXGroupStrings.text("Relay acknowledgements")) {
+                    Text(syncReport.published, format: .number)
+                }
+                LabeledContent(IskraXGroupStrings.text("Messages received")) {
+                    Text(syncReport.received, format: .number)
+                }
+            }
+        } footer: {
+            Text(presentation.deliveryNotice)
         }
     }
 

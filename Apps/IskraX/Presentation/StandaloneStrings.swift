@@ -386,6 +386,15 @@ enum Strings {
     enum Recording { static let cancel = LocalizedStringResource("recording.cancel") }
 
     enum Room {
+        enum Tabs {
+            static let members = LocalizedStringResource("room.tabs.members")
+            static let media = LocalizedStringResource("room.tabs.media")
+            static let voice = LocalizedStringResource("room.tabs.voice")
+            static let videoNotes = LocalizedStringResource("room.tabs.videoNotes")
+            static let files = LocalizedStringResource("room.tabs.files")
+            static let links = LocalizedStringResource("room.tabs.links")
+            static let label = LocalizedStringResource("room.tabs.label")
+        }
         static let searchInChat = LocalizedStringResource("room.searchInChat")
         static let searchPrompt = LocalizedStringResource("room.searchPrompt")
         static let replyingTo = LocalizedStringResource("room.replyingTo")
