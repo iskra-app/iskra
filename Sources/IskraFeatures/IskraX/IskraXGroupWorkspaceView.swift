@@ -2302,6 +2302,7 @@ private struct IskraXGroupDetails: View {
     let onDirectPolicy: (IskraXGroupWire.Room, [IskraXGroupWire.Line]?) -> Void
     let onEnableSettings: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var searching = false
     @State private var mayEnableSettings = false
     @State private var confirmingSettings = false
     @State private var enablingSettings = false
@@ -2324,15 +2325,18 @@ private struct IskraXGroupDetails: View {
                     }
                     .profileHeaderRow()
                     NavigationGlassGroup(spacing: Theme.Spacing.close) {
-                        NavigationLink {
-                            IskraXRoomSearch(lines: presentation.lines, thread: thread, onOpen: onOpenMessage)
-                        } label: {
-                            ProfileActionTileLabel(title: Strings.Profile.search, systemImage: "magnifyingglass")
+                        ProfileActionTile(title: Strings.Profile.search, systemImage: "magnifyingglass", isBusy: false) {
+                            searching = true
                         }
-                        .buttonStyle(.plain)
                     }
                     .padding(.bottom, Theme.Spacing.close)
                     .profileHeaderRow()
+                }
+                IskraXRoomContentSections(contents: IskraXRoomContents(lines: presentation.lines,
+                    showsFiles: presentation.capabilities.contains("native_attachments")),
+                    includesMembers: presentation.canCompose && presentation.capabilities.contains("group_membership_controls"),
+                    onOpenFile: onOpenFile) {
+                    IskraXGroupRosterSection(account: account, room: presentation.room, updated: onMembershipChange)
                 }
                 if presentation.capabilities.contains("native_direct"), presentation.room.status == .active,
                    presentation.room.direct != nil {
@@ -2378,12 +2382,6 @@ private struct IskraXGroupDetails: View {
                         Label(Strings.Settings.connection, systemImage: "network")
                     }
                 }
-                IskraXRoomContentSections(contents: IskraXRoomContents(lines: presentation.lines,
-                    showsFiles: presentation.capabilities.contains("native_attachments")),
-                    includesMembers: presentation.canCompose && presentation.capabilities.contains("group_membership_controls"),
-                    onOpenFile: onOpenFile) {
-                    IskraXGroupRosterSection(account: account, room: presentation.room, updated: onMembershipChange)
-                }
                 if mayEnableSettings {
                     Section {
                         Button(IskraXGroupStrings.text("Use group for draft sync")) { confirmingSettings = true }
@@ -2393,6 +2391,9 @@ private struct IskraXGroupDetails: View {
             }
             .formStyle(.groupedRows)
             .navigationTitle(Text(Strings.Room.detailsTitle))
+            .navigationDestination(isPresented: $searching) {
+                IskraXRoomSearch(lines: presentation.lines, thread: thread, onOpen: onOpenMessage)
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(String(app: Strings.Folders.done)) { dismiss() }
