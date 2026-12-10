@@ -80,6 +80,8 @@ targets:
       - path: ../../Sources/IskraFeatures/SignIn/SignInPresentation.swift
       - path: ../../Sources/IskraFeatures/Recovery/RecoveryPresentation.swift
       - path: ../../Sources/IskraFeatures/Rooms/RoomSearchField.swift
+      - path: ../../Sources/IskraFeatures/Rooms/ReplyQuote.swift
+      - path: ../../Sources/IskraFeatures/Rooms/FloatingDate.swift
       - path: ../../Sources/IskraFeatures/Rooms/RoomTimestamp.swift
       - path: ../../Sources/IskraFeatures/Rooms/RoomListPresentation.swift
       - path: ../../Sources/IskraFeatures/Rooms/ComposerControlIcon.swift

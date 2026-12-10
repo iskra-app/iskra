@@ -1,5 +1,7 @@
 import SwiftUI
+#if !ISKRA_X_STANDALONE
 import IskraCore
+#endif
 import IskraDesign
 
 /// The message being answered, drawn small: a bar, a name, and one line of what they said.

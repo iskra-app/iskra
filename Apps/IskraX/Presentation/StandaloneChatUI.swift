@@ -309,10 +309,9 @@ struct IskraXTextMessageRow: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
-            if let quote = message.replyTo, let onOpenReply {
-                IskraXMessageTapButton(waitsForDoubleTap: false) {
-                    onOpenReply(quote.eventID)
-                } label: { quotation(sender: quote.senderName, text: quote.text) }
+            if let quote = message.replyTo {
+                ReplyQuote(reply: quote, style: layout == .compact ? .plain : (message.isOwn ? .own : .incoming),
+                           onOpen: onOpenReply.map { open in { open(quote.eventID) } })
             }
             if let stickerPreview, let image = Image(mediaData: stickerPreview) {
                 image.resizable().scaledToFit().frame(maxWidth: 140, maxHeight: 140)
@@ -483,8 +482,9 @@ struct IskraXTextComposer: View {
         VStack(spacing: Theme.Spacing.close) {
             if let context {
                 HStack {
-                    quotation(sender: context.isEditing ? String(app: Strings.Room.editingMessage) : context.message.senderName,
-                              text: context.message.kind.displayed)
+                    ReplyQuote(reply: ReplyPreview(eventID: context.message.id,
+                        senderName: context.isEditing ? String(app: Strings.Room.editingMessage) : context.message.senderName,
+                        text: context.message.kind.displayed), style: .plain)
                     Spacer(minLength: 0)
                     Button(action: onCancelContext) { Image(systemName: "xmark.circle.fill") }
                         .buttonStyle(.plain)
@@ -579,11 +579,4 @@ struct IskraXTextComposer: View {
     }
 }
 
-private func quotation(sender: String?, text: String) -> some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
-        if let sender { Text(sender).font(.caption.weight(.semibold)) }
-        Text(text).font(.caption).lineLimit(2)
-    }
-    .foregroundStyle(.secondary)
-}
 #endif

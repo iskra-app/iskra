@@ -311,3 +311,7 @@
 "iskraX.settings.section.recovery" = "Восстановление аккаунта";
 "iskraX.settings.section.advanced" = "Дополнительно";
 "iskraX.settings.emergencyHelp" = "Тревожная кнопка удаляет данные Iskra X с этого устройства.";
+
+"room.replyingTo" = "Ответ";
+
+"room.today" = "Сегодня";

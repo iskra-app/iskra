@@ -301,3 +301,7 @@
 "message.menu.selectText" = "Seleccionar texto";
 "poll.kindAnonymous" = "Encuesta con resultados ocultos";
 "poll.anonymousFooter" = "Los resultados se muestran cuando la persona que creó la encuesta la cierra.";
+
+"room.replyingTo" = "Respuesta";
+
+"room.today" = "Hoy";

@@ -301,3 +301,7 @@
 "message.menu.selectText" = "选择文本";
 "poll.kindAnonymous" = "隐藏结果的投票";
 "poll.anonymousFooter" = "发起人结束投票后会显示结果。";
+
+"room.replyingTo" = "回复";
+
+"room.today" = "今天";

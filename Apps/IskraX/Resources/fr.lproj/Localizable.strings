@@ -301,3 +301,7 @@
 "message.menu.selectText" = "Sélectionner le texte";
 "poll.kindAnonymous" = "Sondage aux résultats masqués";
 "poll.anonymousFooter" = "Les résultats apparaissent quand la personne qui a créé le sondage le clôt.";
+
+"room.replyingTo" = "Réponse";
+
+"room.today" = "Aujourd’hui";

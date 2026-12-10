@@ -301,3 +301,7 @@
 "message.menu.selectText" = "テキストを選択";
 "poll.kindAnonymous" = "結果を非表示にした投票";
 "poll.anonymousFooter" = "作成者が投票を終了すると結果が表示されます。";
+
+"room.replyingTo" = "返信";
+
+"room.today" = "今日";

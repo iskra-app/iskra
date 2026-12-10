@@ -2816,65 +2816,6 @@ struct UnreadDividerView: View {
     }
 }
 
-struct DayDividerView: View {
-    let date: Date
-
-    /// Told when this date passes above the top of the conversation, or comes back below it — what
-    /// the floating date over a scrolling room is worked out from. See `FloatingDate`.
-    @Environment(\.dayPassesTop) private var dayPassesTop
-    @Environment(\.floatingDateLine) private var floatingDateLine
-
-    var body: some View {
-        label
-            // A Bool, not the position: it changes twice per date per pass of the reader's thumb,
-            // where a position would change every frame and redraw the room with it.
-            .onGeometryChange(for: Bool.self) { proxy in
-                // On the screen, not in the scroll view: the conversation is laid out upside down,
-                // and only the window's coordinates say which way is up.
-                proxy.frame(in: .global).minY < floatingDateLine
-            } action: { isAbove in
-                dayPassesTop?(date, isAbove)
-            }
-    }
-
-    private var label: some View {
-        Text(Self.label(for: date))
-            .font(.caption.weight(.medium))
-            // Bare words, like the time beside a bubble — see `onWallpaperInk`.
-            .onWallpaperInk()
-            // Enough air to read as a break in the conversation, and no more. At `roomy` on both
-            // sides the date was holding a band of empty screen the height of a message either
-            // side of it, so a day with two lines in it looked like a day with a hole in it.
-            //
-            // The air is uneven on purpose: the gap belongs above the date, because the date
-            // closes the day before it and *opens* the one under it. Sitting equidistant, it
-            // floated between two days and belonged to neither.
-            .padding(.top, Theme.Spacing.roomy)
-            .padding(.bottom, Theme.Spacing.close)
-            .frame(maxWidth: .infinity)
-    }
-
-    /// "Сегодня", "Вчера", then "12 июля" — and with the year once the date leaves this
-    /// one, because a bare "12 июля" from three years ago dates nothing.
-    ///
-    /// The weekday is gone on purpose. Nobody recalls a conversation as *Sunday, 12 July*;
-    /// the two days worth naming are named, and the rest are read as dates.
-    static func label(for date: Date,
-                      now: Date = .now,
-                      calendar: Calendar = .current) -> String {
-        if calendar.isDate(date, inSameDayAs: now) {
-            return String(app: Strings.Room.today)
-        }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-           calendar.isDate(date, inSameDayAs: yesterday) {
-            return String(app: Strings.Room.yesterday)
-        }
-        let sameYear = calendar.isDate(date, equalTo: now, toGranularity: .year)
-        return date.formatted(sameYear ? .dateTime.day().month(.wide)
-                                       : .dateTime.day().month(.wide).year())
-    }
-}
-
 /// Reads the voice recorder so that the room does not have to — see `RoomView.composer`.
 private struct VoiceScope<Content: View>: View {
     let voice: VoiceRecorder

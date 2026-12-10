@@ -311,3 +311,7 @@
 "iskraX.settings.section.recovery" = "Account recovery";
 "iskraX.settings.section.advanced" = "Advanced";
 "iskraX.settings.emergencyHelp" = "Emergency lock erases Iskra X data on this device.";
+
+"room.replyingTo" = "Reply";
+
+"room.today" = "Today";

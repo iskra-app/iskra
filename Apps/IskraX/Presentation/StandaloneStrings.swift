@@ -381,6 +381,8 @@ enum Strings {
     }
 
     enum Room {
+        static let replyingTo = LocalizedStringResource("room.replyingTo")
+        static let today = LocalizedStringResource("room.today")
         static let attachBack = LocalizedStringResource("room.attachBack")
         enum Manage { static let namePlaceholder = LocalizedStringResource("room.manage.namePlaceholder") }
         static let detailsTitle = LocalizedStringResource("room.detailsTitle")

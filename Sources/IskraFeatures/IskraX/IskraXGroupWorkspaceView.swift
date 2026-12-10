@@ -1480,10 +1480,13 @@ struct IskraXGroupConversation: View {
         let repliesByRoot = threadsEnabled && threadRoot == nil
             ? Dictionary(grouping: lines.filter { $0.threadRoot != nil && !$0.deleted }, by: \.threadRoot) : [:]
         #endif
+        let visibleLines = timelineLines
+        let dayStarts = dayDividers(in: visibleLines)
         ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(timelineLines) { line in
+                    ForEach(visibleLines) { line in
+                        if let day = dayStarts[line.id] { DayDividerView(date: day) }
                         if let message = line.message(quoted: line.replyTo.flatMap { byID[$0] },
                                                       disclosesRead: presentation?.disclosesRead == true,
                                                       carriesReadMark: lastReceipt == line.id) {
@@ -1765,6 +1768,19 @@ struct IskraXGroupConversation: View {
                 IskraXGroupDeliverySettingsView(account: account, capabilities: presentation.capabilities, drafts: drafts)
             }
         }
+    }
+
+    private func dayDividers(in lines: [Wire.Line]) -> [String: Date] {
+        let calendar = Calendar.autoupdatingCurrent
+        var dividers: [String: Date] = [:]
+        var previous: Date?
+        for line in lines {
+            guard let milliseconds = line.timestampMs else { continue }
+            let day = calendar.startOfDay(for: Date(timeIntervalSince1970: Double(milliseconds) / 1_000))
+            if day != previous { dividers[line.id] = day }
+            previous = day
+        }
+        return dividers
     }
 
     private func refreshOrganization() async {
