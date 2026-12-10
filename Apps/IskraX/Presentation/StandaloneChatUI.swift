@@ -526,14 +526,25 @@ struct IskraXTextComposer: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(Text("iskraX.sticker.picker"))
                     }
-                    Button(action: onSend) {
-                        ComposerControlIcon(symbol: context?.isEditing == true ? "checkmark" : "arrow.up",
-                                            size: control, isPrimary: true)
+                    if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       context?.isEditing != true, let onChooseAttachment {
+                        Button {
+                            draftFocused = false
+                            attachmentsOpen = false
+                            onChooseAttachment(.voice)
+                        } label: { ComposerControlIcon(symbol: "mic.fill", size: control) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(Strings.Room.recordVoice))
+                    } else {
+                        Button(action: onSend) {
+                            ComposerControlIcon(symbol: context?.isEditing == true ? "checkmark" : "arrow.up",
+                                                size: control, isPrimary: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("Room.send")
+                        .accessibilityLabel(Text(context?.isEditing == true ? Strings.Room.doneEditing : Strings.Room.send))
+                        .disabled(!canSubmit || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("Room.send")
-                    .accessibilityLabel(Text(context?.isEditing == true ? Strings.Room.doneEditing : Strings.Room.send))
-                    .disabled(!canSubmit || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { controlsHeight = $0 }
                 .overlay(alignment: .bottomLeading) {

@@ -383,6 +383,8 @@ enum Strings {
         }
     }
 
+    enum Recording { static let cancel = LocalizedStringResource("recording.cancel") }
+
     enum Room {
         static let searchInChat = LocalizedStringResource("room.searchInChat")
         static let searchPrompt = LocalizedStringResource("room.searchPrompt")

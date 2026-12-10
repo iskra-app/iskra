@@ -308,3 +308,4 @@
 "room.searchInChat" = "チャット内を検索";
 "room.searchPrompt" = "このチャットを検索";
 "profile.search" = "検索";
+"recording.cancel" = "キャンセル";

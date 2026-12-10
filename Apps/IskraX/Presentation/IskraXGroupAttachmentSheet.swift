@@ -127,26 +127,28 @@ struct IskraXGroupAttachmentSheet: View {
                 case .send(_, let sticker, _):
                     if let sticker, let image = Image(mediaData: sticker) {
                         image.resizable().scaledToFit().frame(height: 110).accessibilityLabel(Text("iskraX.sticker.title"))
+                    } else if recording {
+                        voiceActions
                     } else {
-                    Button { pick(.file) } label: {
-                        if editedPhoto != nil {
-                            Label { Text(IskraXGroupAttachmentStrings.label("Edited photo")) } icon: { Image(systemName: "photo") }
-                        } else if voiceSource != nil || voicePrepared {
-                            Label { Text(IskraXGroupAttachmentStrings.label("Voice message")) } icon: { Image(systemName: "waveform") }
-                        } else if let source {
-                            Label(source.lastPathComponent, systemImage: "doc")
-                        } else {
-                            Text(IskraXGroupAttachmentStrings.label("Choose a file"))
+                        Button { pick(.file) } label: {
+                            if editedPhoto != nil {
+                                Label { Text(IskraXGroupAttachmentStrings.label("Edited photo")) } icon: { Image(systemName: "photo") }
+                            } else if voiceSource != nil || voicePrepared {
+                                Label { Text(IskraXGroupAttachmentStrings.label("Voice message")) } icon: { Image(systemName: "waveform") }
+                            } else if let source {
+                                Label(source.lastPathComponent, systemImage: "doc")
+                            } else {
+                                Text(IskraXGroupAttachmentStrings.label("Choose a file"))
+                            }
                         }
-                    }
-                    .disabled(task != nil || operation != nil || photoTask != nil || libraryImport != nil || recording)
-                    photoLibraryActions
-                    if mayEditPhoto { photoActions }
-                    voiceActions
-                    if mayEditPhoto {
-                        Toggle("iskraX.sticker.send", isOn: $asSticker).accentControl()
-                            .disabled(task != nil || operation != nil)
-                    }
+                        .disabled(task != nil || operation != nil || photoTask != nil || libraryImport != nil || recording)
+                        photoLibraryActions
+                        if mayEditPhoto { photoActions }
+                        voiceActions
+                        if mayEditPhoto {
+                            Toggle("iskraX.sticker.send", isOn: $asSticker).accentControl()
+                                .disabled(task != nil || operation != nil)
+                        }
                     }
                 case .download(_, let file, _):
                     LabeledContent(file.filename,
@@ -392,17 +394,17 @@ struct IskraXGroupAttachmentSheet: View {
         Group {
             if recording {
                 if recorder.state == .recording || recorder.state == .stopped {
-                    LabeledContent {
-                        Text(Duration.seconds(recorder.elapsed).formatted(.time(pattern: .minuteSecond)))
-                            .monospacedDigit()
-                    } label: { Text(IskraXGroupAttachmentStrings.label("Recorded time")) }
-                    Button {
-                        finishRecording()
-                    } label: { Text(IskraXGroupAttachmentStrings.label("Finish recording")) }
+                    RecordingStrip(elapsed: recorder.elapsed, waveform: recorder.waveform,
+                                   isLive: recorder.state == .recording, onCancel: cancelRecording)
+                    Button(action: finishRecording) {
+                        Label { Text(IskraXGroupAttachmentStrings.label("Finish recording")) } icon: {
+                            Image(systemName: "stop.circle")
+                        }
+                    }
                 } else {
                     ProgressView { Text(IskraXGroupAttachmentStrings.label("Opening microphone")) }
+                    Button(role: .cancel, action: cancelRecording) { Text(Strings.Folders.cancel) }
                 }
-                Button(role: .cancel, action: cancelRecording) { Text(Strings.Folders.cancel) }
             } else {
                 Button(action: record) {
                     Label { Text(IskraXGroupAttachmentStrings.label("Record a voice message")) } icon: { Image(systemName: "mic") }
