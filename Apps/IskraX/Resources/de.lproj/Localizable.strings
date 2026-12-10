@@ -305,3 +305,6 @@
 "room.replyingTo" = "Antwort";
 
 "room.today" = "Heute";
+"room.searchInChat" = "Im Chat suchen";
+"room.searchPrompt" = "Diesen Chat durchsuchen";
+"profile.search" = "Suchen";

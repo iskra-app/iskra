@@ -305,3 +305,6 @@
 "room.replyingTo" = "返信";
 
 "room.today" = "今日";
+"room.searchInChat" = "チャット内を検索";
+"room.searchPrompt" = "このチャットを検索";
+"profile.search" = "検索";

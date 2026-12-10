@@ -255,7 +255,10 @@ enum Strings {
         static let flags = LocalizedStringResource("reactions.flags")
     }
 
-    enum Profile { static let share = LocalizedStringResource("profile.share") }
+    enum Profile {
+        static let share = LocalizedStringResource("profile.share")
+        static let search = LocalizedStringResource("profile.search")
+    }
     enum Thread {
         static let title = LocalizedStringResource("thread.title")
         static let replyInThread = LocalizedStringResource("thread.replyInThread")
@@ -381,6 +384,8 @@ enum Strings {
     }
 
     enum Room {
+        static let searchInChat = LocalizedStringResource("room.searchInChat")
+        static let searchPrompt = LocalizedStringResource("room.searchPrompt")
         static let replyingTo = LocalizedStringResource("room.replyingTo")
         static let today = LocalizedStringResource("room.today")
         static let attachBack = LocalizedStringResource("room.attachBack")

@@ -79,6 +79,7 @@ targets:
       - path: ../../Sources/IskraFeatures/Support/PushRow.swift
       - path: ../../Sources/IskraFeatures/SignIn/SignInPresentation.swift
       - path: ../../Sources/IskraFeatures/Recovery/RecoveryPresentation.swift
+      - path: ../../Sources/IskraFeatures/Rooms/RoomSearchView.swift
       - path: ../../Sources/IskraFeatures/Rooms/RoomSearchField.swift
       - path: ../../Sources/IskraFeatures/Rooms/ReplyQuote.swift
       - path: ../../Sources/IskraFeatures/Rooms/FloatingDate.swift

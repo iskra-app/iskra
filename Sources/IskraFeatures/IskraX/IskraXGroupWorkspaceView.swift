@@ -1416,6 +1416,7 @@ struct IskraXGroupConversation: View {
     @State private var busy = false
     @State private var failed = false
     @State private var showingInfo = false
+    @State private var searchSelection: String?
     @State private var showingDeliverySettings = false
     @State private var syncReport: Wire.SyncReport?
     @State private var deliveryAttempt = 0
@@ -1545,8 +1546,14 @@ struct IskraXGroupConversation: View {
             .onChange(of: lines.map(\.id), initial: true) { _, _ in
                 guard !focusedFavorite, let focus, let line = byID[focus], line.hasContent else { return }
                 focusedFavorite = true
-                withAnimation(.smooth) { scroll.scrollTo(line.id, anchor: .center) }
+                jump(to: line.id, using: scroll)
             }
+            .pageSheet(isPresented: $showingInfo, onDismiss: {
+                if let id = searchSelection {
+                    searchSelection = nil
+                    jump(to: id, using: scroll)
+                }
+            }) { roomDetails }
         }
         #if !ISKRA_X_STANDALONE
         .messageMenuLayer()
@@ -1734,29 +1741,6 @@ struct IskraXGroupConversation: View {
             Button(String(app: Strings.Folders.cancel), role: .cancel) {}
         }
         #endif
-        .pageSheet(isPresented: $showingInfo) {
-            if let presentation {
-                IskraXGroupDetails(account: account, presentation: presentation, syncReport: syncReport, onInvite: { room, report in
-                    self.presentation = IskraXGroupPresentation(room: room, lines: presentation.lines,
-                                                                capabilities: presentation.capabilities)
-                    syncReport = report
-                }, onMembershipChange: { room, messages, report in
-                    self.presentation = IskraXGroupPresentation(room: room, lines: messages, capabilities: presentation.capabilities)
-                    syncReport = report
-                }, onDirectPolicy: { room, messages in
-                    self.presentation = IskraXGroupPresentation(room: room, lines: messages ?? lines,
-                                                               capabilities: presentation.capabilities)
-                    if room.direct?.receipts != true {
-                        receiptAttempt = nil
-                        queuedReceipts = []
-                    }
-                    syncReport = nil
-                }, onEnableSettings: {
-                    showingInfo = false
-                    onEnableSettings()
-                })
-            }
-        }
         .pageSheet(isPresented: $showingDeliverySettings, onDismiss: {
             scheduleDelivery()
             Task {
@@ -1768,6 +1752,46 @@ struct IskraXGroupConversation: View {
                 IskraXGroupDeliverySettingsView(account: account, capabilities: presentation.capabilities, drafts: drafts)
             }
         }
+    }
+
+    @ViewBuilder
+    private var roomDetails: some View {
+        if let presentation {
+            IskraXGroupDetails(account: account, presentation: presentation, syncReport: syncReport,
+                              thread: threadRoot, onOpenMessage: { id in
+                searchSelection = id
+                showingInfo = false
+            }, onInvite: { room, report in
+                self.presentation = IskraXGroupPresentation(room: room, lines: presentation.lines,
+                                                            capabilities: presentation.capabilities)
+                syncReport = report
+            }, onMembershipChange: { room, messages, report in
+                self.presentation = IskraXGroupPresentation(room: room, lines: messages, capabilities: presentation.capabilities)
+                syncReport = report
+            }, onDirectPolicy: { room, messages in
+                self.presentation = IskraXGroupPresentation(room: room, lines: messages ?? lines,
+                                                           capabilities: presentation.capabilities)
+                if room.direct?.receipts != true {
+                    receiptAttempt = nil
+                    queuedReceipts = []
+                }
+                syncReport = nil
+            }, onEnableSettings: {
+                showingInfo = false
+                onEnableSettings()
+            })
+        }
+    }
+
+    private func jump(to id: String, using scroll: ScrollViewProxy) {
+        #if ISKRA_X_STANDALONE
+        if threadRoot == nil, !timelineLines.contains(where: { $0.id == id }),
+           let root = lines.first(where: { $0.id == id })?.threadRoot {
+            showThread(root, focus: id)
+            return
+        }
+        #endif
+        withAnimation(.smooth) { scroll.scrollTo(id, anchor: .center) }
     }
 
     private func dayDividers(in lines: [Wire.Line]) -> [String: Date] {
@@ -1850,14 +1874,7 @@ struct IskraXGroupConversation: View {
         return IskraXTextMessageRow(
             message: message, isOneToOne: room.direct != nil,
             onReply: presentation?.canCompose == true && editing == nil && !line.deleted ? { replyingTo = line.id } : nil,
-            onOpenReply: { id in
-                if threadRoot == nil, !timelineLines.contains(where: { $0.id == id }),
-                   let root = lines.first(where: { $0.id == id })?.threadRoot {
-                    showThread(root, focus: id)
-                } else {
-                    withAnimation(.smooth) { scroll.scrollTo(id, anchor: .center) }
-                }
-            },
+            onOpenReply: { id in jump(to: id, using: scroll) },
             onEdit: canEdit ? { beginEdit(line.id) } : nil,
             onDelete: canDelete ? {
                 deleteTarget = line.id
@@ -2233,10 +2250,38 @@ struct IskraXGroupConversation: View {
     }
 }
 
+extension IskraXGroupWire {
+    static func searchResults(in lines: [Line], thread: String?, term: String) -> [RoomSearchPage.Hit] {
+        guard !term.isEmpty else { return [] }
+        return lines.reversed().compactMap { line in
+            guard line.hasContent, thread == nil || line.id == thread || line.threadRoot == thread,
+                  let text = line.previewText, text.localizedStandardContains(term) else { return nil }
+            return .init(id: line.id, senderName: line.displayName, excerpt: text,
+                         timestamp: line.timestampMs.map { Date(timeIntervalSince1970: Double($0) / 1_000) })
+        }
+    }
+}
+
+private struct IskraXRoomSearch: View {
+    let lines: [IskraXGroupWire.Line]
+    let thread: String?
+    let onOpen: (String) -> Void
+
+    @State private var query = ""
+
+    var body: some View {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hits = IskraXGroupWire.searchResults(in: lines, thread: thread, term: term)
+        RoomSearchPage(query: $query, hits: hits, foundNothing: !term.isEmpty && hits.isEmpty, onOpen: onOpen)
+    }
+}
+
 private struct IskraXGroupDetails: View {
     let account: IskraXAccountClient
     let presentation: IskraXGroupPresentation
     let syncReport: IskraXGroupWire.SyncReport?
+    let thread: String?
+    let onOpenMessage: (String) -> Void
     let onInvite: (IskraXGroupWire.Room, IskraXGroupWire.SyncReport) -> Void
     let onMembershipChange: (IskraXGroupWire.Room, [IskraXGroupWire.Line], IskraXGroupWire.SyncReport) -> Void
     let onDirectPolicy: (IskraXGroupWire.Room, [IskraXGroupWire.Line]?) -> Void
@@ -2262,8 +2307,18 @@ private struct IskraXGroupDetails: View {
                         Avatar(name: presentation.room.name, url: nil, size: Theme.Size.avatarProfile)
                         #endif
                     }
+                    .profileHeaderRow()
+                    NavigationGlassGroup(spacing: Theme.Spacing.close) {
+                        NavigationLink {
+                            IskraXRoomSearch(lines: presentation.lines, thread: thread, onOpen: onOpenMessage)
+                        } label: {
+                            ProfileActionTileLabel(title: Strings.Profile.search, systemImage: "magnifyingglass")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.bottom, Theme.Spacing.close)
+                    .profileHeaderRow()
                 }
-                .profileHeaderRow()
                 Section {
                     Label(IskraXGroupStrings.text(presentation.room.direct == nil ? "Native Iskra X profile" : "Native direct chat"),
                           systemImage: "lock.shield")

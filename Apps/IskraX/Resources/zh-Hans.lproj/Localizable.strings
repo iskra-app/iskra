@@ -305,3 +305,6 @@
 "room.replyingTo" = "回复";
 
 "room.today" = "今天";
+"room.searchInChat" = "在聊天中搜索";
+"room.searchPrompt" = "搜索此聊天";
+"profile.search" = "搜索";

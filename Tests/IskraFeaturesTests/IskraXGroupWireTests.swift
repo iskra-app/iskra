@@ -4,6 +4,21 @@ import Testing
 @testable import IskraFeatures
 
 struct IskraXGroupWireTests {
+    @Test("Room search finds hidden thread replies, scopes a thread and skips deleted text")
+    func roomSearch() throws {
+        let response = Data("""
+        {"version":1,"data":{"messages":[
+          {"id":"a","text":"Café","sender_id":"p","outgoing":false,"edited":false,"deleted":false,"reactions":[]},
+          {"id":"b","text":"CAFÉ","thread_root":"a","sender_id":"p","outgoing":false,"edited":false,"deleted":false,"reactions":[]},
+          {"id":"c","text":"cafe","sender_id":"p","outgoing":false,"edited":false,"deleted":true,"reactions":[]},
+          {"id":"d","attachment":{"filename":"cafe.jpg","bytes":42},"sender_id":"p","outgoing":false,"edited":false,"deleted":false,"reactions":[]}]}}
+        """.utf8)
+        let lines = try #require(IskraXGroupWire.decode(response).messages)
+        #expect(IskraXGroupWire.searchResults(in: lines, thread: nil, term: "cafe").map(\.id) == ["d", "b", "a"])
+        #expect(IskraXGroupWire.searchResults(in: lines, thread: "a", term: "cafe").map(\.id) == ["b", "a"])
+        #expect(IskraXGroupWire.searchResults(in: lines, thread: nil, term: "").isEmpty)
+    }
+
     @Test("Group workspace exposes only its exact native profile")
     func nativeProfile() throws {
         let native = Data("""
