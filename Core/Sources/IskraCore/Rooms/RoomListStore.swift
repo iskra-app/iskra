@@ -276,12 +276,9 @@ public final class RoomListStore {
     }
 
     private func startSteps(_ started: Int) async throws {
-        // A chat renamed on this device: nothing syncs, so no diff will ever arrive to say the row
-        // has changed. The rebuild is the list's own ordinary way of recomputing every summary, and
-        // it is debounced, so asking for one here costs a rename exactly one pass over the rooms.
-        // See `LocalNames`.
-        localNameObserver = LocalNames.observe { [weak self] _ in
-            self?.scheduleRebuild()
+        // A local rename does not produce an SDK diff. Only its room needs a fresh summary.
+        localNameObserver = LocalNames.observe { [weak self] roomID in
+            self?.scheduleRebuild(only: roomID.map { [$0] })
         }
 
         // Which rooms are silenced, and then whenever that changes.
@@ -929,7 +926,7 @@ public final class RoomListStore {
     /// per room, in sequence — so on an account with a few hundred chats one new message cost a few
     /// hundred round trips into Rust, and a busy sync was a list always half a second behind and
     /// rebuilt again before it caught up. A diff names the rooms it is about; those are asked again,
-    /// and every other row is the summary it already had. With no argument — a rename, a mute, the
+    /// and every other row is the summary it already had. With no argument — a mute, the
     /// send queue, the end of a catch-up — nothing names a room, and every one is asked.
     private func scheduleRebuild(only rooms: Set<String>? = nil) {
         if let rooms {
@@ -1060,6 +1057,7 @@ public final class RoomListStore {
     /// about all of them. See `scheduleRebuild(only:)`.
     private func rebuildSummaries(asking changed: Set<String>?) async {
         let listed = orderedRooms
+        let localNames = LocalNames.table()
 
         var summaries: [RoomSummary] = []
         summaries.reserveCapacity(listed.count)
@@ -1103,7 +1101,7 @@ public final class RoomListStore {
                     continue
                 }
 
-                guard let answer = answers[entry.id], let summary = summary(from: answer.value) else {
+                guard let answer = answers[entry.id], let summary = summary(from: answer.value, localNames: localNames) else {
                     summaryCache[entry.id] = .some(nil)
                     continue
                 }
@@ -1180,7 +1178,7 @@ public final class RoomListStore {
     }
 
     /// One room's row, from what the SDK said about it.
-    private func summary(from answer: Answer) -> RoomSummary? {
+    private func summary(from answer: Answer, localNames: [String: String]) -> RoomSummary? {
         let info = answer.info
 
         var preview: String?
@@ -1237,6 +1235,7 @@ public final class RoomListStore {
 
         var summary = RoomSummary(info: info,
                                   ownUserID: ownUserID,
+                                  localNames: localNames,
                                   lastMessage: preview,
                                   lastActivity: activity,
                                   lastMessageKind: kind,

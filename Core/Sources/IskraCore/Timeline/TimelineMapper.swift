@@ -95,6 +95,16 @@ enum TimelineMapper {
             return result
         }
 
+        func cached(_ item: TimelineItem) -> Mapped? {
+            entries[ObjectIdentifier(item)]?.mapped
+        }
+
+        // The caller checked that the unresolved reply is unchanged.
+        func replace(_ old: TimelineItem, with new: TimelineItem, mapped: Mapped) {
+            entries.removeValue(forKey: ObjectIdentifier(old))
+            entries[ObjectIdentifier(new)] = (new, mapped)
+        }
+
         /// Lets go of every SDK item — for a store putting its timeline down.
         func removeAll() {
             entries.removeAll()

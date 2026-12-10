@@ -12,6 +12,7 @@ import MatrixRustSDK
 @Observable
 public final class TimelineStore {
     public private(set) var rows: [TimelineRow] = []
+    public let presentation = TimelinePresentation()
     public private(set) var isPaginating = false
     /// False once we have reached the beginning of the conversation.
     public private(set) var canLoadMore = true
@@ -232,7 +233,8 @@ public final class TimelineStore {
 
     /// The rows as they really are, published or not. `rows` is what the screen is showing,
     /// which during a refill is deliberately the conversation from a moment ago.
-    private var latestRows: [TimelineRow] = []
+    private var stagedRows: [TimelineRow]?
+    private var latestRows: [TimelineRow] { stagedRows ?? rows }
 
     /// The thread this store is, when it is one: the root message's event ID. Nil for the room's
     /// own timeline, which leaves thread answers out and shows them as a line under their root
@@ -530,7 +532,7 @@ public final class TimelineStore {
 
         if isReopening {
             isRefilling = false
-            rows = latestRows
+            publish(latestRows)
         }
 
         // A fresh room whose first page could not be fetched at all is a chat that did not open,
@@ -868,7 +870,7 @@ public final class TimelineStore {
         // happens to carry — the live tail, which is one message. That is the "sometimes a chat
         // reopens with only the last message in it" this pair of lines closes; the other half of
         // it is the stale page handle described in `page(showingSpinner:)`.
-        latestRows = []
+        stagedRows = []
 
         // `canLoadMore` is a statement about the timeline we hold, and we are no longer holding
         // one. Left false — which is what it is in every room that has been read back to its
@@ -2035,6 +2037,8 @@ public final class TimelineStore {
     // MARK: - Diff handling
 
     private func apply(diffs: [TimelineDiff]) {
+        if diffs.count == 1, case let .set(index, item) = diffs[0],
+           updateText(at: Int(index), with: item) { return }
         let held = items.count
 
         // Did the SDK throw the timeline away in this batch? A `clear` or a `reset` is the only
@@ -2078,6 +2082,38 @@ public final class TimelineStore {
         // conversation whose first page is still in flight. `open()` decides when the room
         // has loaded, because only it knows the page has landed.
         rebuildRows()
+    }
+
+    /// Text edits cannot regroup neighbours. A changed receipt, sender, timestamp, or reply
+    /// resolution goes through the full projection, which owns those cross-row effects.
+    private func updateText(at index: Int, with item: TimelineItem) -> Bool {
+        guard items.indices.contains(index), !isRefilling, stagedRows == nil,
+              pending.isEmpty, unsentReactions.isEmpty,
+              let previous = mapped.cached(items[index]), case let .message(old) = previous.body,
+              case .text = old.kind else { return false }
+        let next = TimelineMapper.map(item, ownUserID: ownUserID)
+        guard case var .message(message) = next.body, case .text = message.kind,
+              message.id == old.id, message.senderID == old.senderID, message.timestamp == old.timestamp,
+              message.isOwn == old.isOwn, message.delivery == old.delivery, message.readAt == old.readAt,
+              next.hasForeignReceipt == previous.hasForeignReceipt, next.receiptReadAt == previous.receiptReadAt,
+              next.unresolvedReply == previous.unresolvedReply,
+              let position = presentation.position(for: adopted[old.id] ?? old.id),
+              position.eventID == old.id, case let .message(shown) = position.content.row
+        else { return false }
+
+        // These fields belong to the projected conversation, not to the individual SDK item.
+        message.isContinuation = shown.isContinuation
+        message.isContinued = shown.isContinued
+        message.carriesReadMark = shown.carriesReadMark
+        message.delivery = shown.delivery
+        message.readAt = shown.readAt
+        let row = TimelineRow.message(message)
+        let projected = localCounterpart.map { applyingLocalName(to: row, counterpart: $0) } ?? row
+        mapped.replace(items[index], with: item, mapped: next)
+        items[index] = item
+        position.content.update(projected)
+        rows[position.index] = projected
+        return true
     }
 
     /// The timeline is no longer the timeline the SDK is talking about, so it is read again.
@@ -2145,15 +2181,17 @@ public final class TimelineStore {
     /// too — on their messages and on every quote of them — and not only in the header and the
     /// list. Their own name used to come back in the strip over a reply, which is the one place a
     /// nickname is most obviously missing: you are answering *Мама*, and it said `anna_1987`.
-    private func applyingLocalName(to rows: [TimelineRow]) -> [TimelineRow] {
-        guard isOneToOne, let counterpart = directCounterpartID,
-              let local = LocalNames.name(for: roomID) else { return rows }
-        return rows.map { row in
-            guard case var .message(message) = row else { return row }
-            if message.senderID == counterpart { message.senderName = local }
-            if message.replyTo?.senderID == counterpart { message.replyTo?.senderName = local }
-            return .message(message)
-        }
+    private var localCounterpart: (id: String, name: String)? {
+        guard isOneToOne, let id = directCounterpartID,
+              let name = LocalNames.name(for: roomID) else { return nil }
+        return (id, name)
+    }
+
+    private func applyingLocalName(to row: TimelineRow, counterpart: (id: String, name: String)) -> TimelineRow {
+        guard case var .message(message) = row else { return row }
+        if message.senderID == counterpart.id { message.senderName = counterpart.name }
+        if message.replyTo?.senderID == counterpart.id { message.replyTo?.senderName = counterpart.name }
+        return .message(message)
     }
 
     private func rebuildRows() {
@@ -2183,7 +2221,7 @@ public final class TimelineStore {
             adopted = adopted.filter { present.contains($0.key) }
         }
 
-        latestRows = applyingLocalName(to: built)
+        let projected = localCounterpart.map { name in built.map { applyingLocalName(to: $0, counterpart: name) } } ?? built
 
         if let onOwnMessagesRead,
            let read = built.last(where: { $0.message?.isOwn == true && $0.message?.delivery == .read })?.message?.timestamp,
@@ -2197,9 +2235,17 @@ public final class TimelineStore {
         fetchReplyDetails()
 
         // Half a conversation is not an improvement on the whole one the reader is looking at.
-        if isRefilling, latestRows.count < rows.count { return }
+        if isRefilling, projected.count < rows.count {
+            stagedRows = projected
+            return
+        }
+        publish(projected)
+    }
 
-        rows = latestRows
+    private func publish(_ projected: [TimelineRow]) {
+        stagedRows = nil
+        presentation.publish(projected, identity: viewIdentity(of:))
+        rows = projected
     }
 
     /// The ID a row should be drawn under, which is not always the ID it *is*.
@@ -2384,7 +2430,7 @@ public final class TimelineStore {
             // on showing the old rows at that point would be the app refusing to believe it.
             isRefilling = false
             refillTask = nil
-            rows = latestRows
+            publish(latestRows)
         }
     }
 }

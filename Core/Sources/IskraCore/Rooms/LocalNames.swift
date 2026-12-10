@@ -89,7 +89,11 @@ public enum LocalNames {
     public static func name(for roomID: String,
                             account: String? = currentAccount,
                             in defaults: UserDefaults? = defaults) -> String? {
-        guard let stored = table(account: account, in: defaults)[roomID] else { return nil }
+        name(for: roomID, in: table(account: account, in: defaults))
+    }
+
+    static func name(for roomID: String, in names: [String: String]) -> String? {
+        guard let stored = names[roomID] else { return nil }
         let trimmed = stored.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }

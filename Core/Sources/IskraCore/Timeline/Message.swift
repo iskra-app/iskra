@@ -194,7 +194,13 @@ public struct Attachment: Sendable, Equatable {
             && lhs.height == rhs.height
             && lhs.duration == rhs.duration
             && lhs.blurhash == rhs.blurhash
-            && lhs.source.url() == rhs.source.url()
+            && lhs.mimeType == rhs.mimeType
+            && sameSource(lhs.source, rhs.source)
+            && sameSource(lhs.thumbnailSource, rhs.thumbnailSource)
+    }
+
+    private static func sameSource(_ lhs: MediaSource?, _ rhs: MediaSource?) -> Bool {
+        lhs === rhs || lhs?.toJson() == rhs?.toJson()
     }
 }
 

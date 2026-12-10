@@ -76,8 +76,8 @@ extension RoomInfo {
     ///
     /// Personal chats only. A group's name is shared with everybody in it, and showing one member
     /// a private version of it is how two people end up unable to talk about the same room.
-    func title(besides ownUserID: String?) -> String {
-        if kind == .direct, let local = LocalNames.name(for: id) { return local }
+    func title(besides ownUserID: String?, localName: (String) -> String? = { LocalNames.name(for: $0) }) -> String {
+        if kind == .direct, let local = localName(id) { return local }
         return serverTitle(besides: ownUserID)
     }
 

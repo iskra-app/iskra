@@ -196,7 +196,7 @@ public struct RoomView: View {
     /// a re-keyed local echo, a room reloading itself — appears where it belongs, at once.
     ///
     /// The last row of the conversation as it stood on the previous pass is what "past the end"
-    /// is measured from; `placedRows` is where the measuring happens.
+    /// is measured from.
     @State private var newestRowID: String?
 
     /// Whether the typing bubble is on screen — which follows `timeline.typing`, but not
@@ -414,7 +414,7 @@ public struct RoomView: View {
     @State private var keyboardDragStart: CGFloat?
 
     /// Where the composer is on screen — the line the conversation fades out at, at the bottom.
-    @State private var composerFrame: CGRect = .zero
+    @State private var composerTop: CGFloat?
 
     @State private var metrics = ScrollMetrics(contentHeight: 0, offset: 0)
 
@@ -516,9 +516,8 @@ public struct RoomView: View {
         let titleBarEdge = screen.minY + timelineInsets.top
         let topClear = at(titleBarEdge - Theme.Size.timelineFade)
         let topSolid = at(titleBarEdge)
-        let hasComposer = composerFrame.height > 0
-        let bottomSolid = hasComposer ? max(at(composerFrame.minY), topSolid) : 1
-        let bottomClear = hasComposer ? max(at(composerFrame.minY + Theme.Size.timelineFade), bottomSolid) : 1
+        let bottomSolid = composerTop.map { max(at($0), topSolid) } ?? 1
+        let bottomClear = composerTop.map { max(at($0 + Theme.Size.timelineFade), bottomSolid) } ?? 1
         let faded = Color.black.opacity(Theme.Opacity.timelineFadeFloor)
         return LinearGradient(stops: [.init(color: faded, location: topClear),
                                       .init(color: .black, location: topSolid),
@@ -566,7 +565,7 @@ public struct RoomView: View {
     /// that has loaded and is genuinely empty has no newest message to open on, and a room
     /// with rows that has not finished its first fetch has one that is about to change.
     private var isReady: Bool {
-        timeline.hasLoaded && !timeline.rows.isEmpty
+        timeline.hasLoaded && !timeline.presentation.positions.isEmpty
     }
 
     /// The chat's info: pushed over the conversation on the phone, a column beside it on a Mac.
@@ -664,14 +663,16 @@ public struct RoomView: View {
                     typingBubble
                         .flippedForTimeline()
 
-                    ForEach(placedRows.reversed()) { placed in
-                        view(for: placed.row,
-                             followsEvent: placed.followsEvent,
-                             opensDay: placed.opensDay,
-                             arrives: placed.arrives,
-                             in: scroll)
-                            .flippedForTimeline()
-                            .id(placed.id)
+                    let positions = timeline.presentation.positions
+                    let firstArrival = MessageArrivals.firstArriving(in: positions.lazy.map(\.eventID), after: newestRowID)
+                    ForEach(positions.reversed()) { position in
+                        ObservedTimelineRow(content: position.content) { row in
+                            view(for: row, followsEvent: position.followsEvent, opensDay: position.opensDay,
+                                 arrives: hasSettled && position.index >= firstArrival
+                                     && (isAtNewest || row.message?.isOwn == true), in: scroll)
+                        }
+                        .flippedForTimeline()
+                        .id(position.id)
                     }
 
                     loadEarlier
@@ -829,42 +830,7 @@ public struct RoomView: View {
                     withAnimation(.smooth) { isFetchingHistory = false }
                 }
             }
-            // How much room the conversation has. Measured here, on the container, and never
-            // inside a row — see `EnvironmentValues.timelineWidth` for the lock-up that
-            // taught us the difference. The horizontal padding is taken off because it is
-            // outside the messages, not available to them.
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.size.width - Theme.Spacing.normal * 2
-            } action: { width in
-                measured.width = width
-                guard !isLiveResizing else { return }
-                timelineWidth = width
-            }
             .environment(\.timelineWidth, timelineWidth)
-            // The height pictures are limited by: the tallest the conversation has been at this
-            // width. The keyboard only ever makes it shorter, so it does not move this; a turn of
-            // the phone or a window resized changes the width, and starts it again.
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-                measured.size = size
-                guard !isLiveResizing else { return }
-                if size.width != timelineSize.width || size.height > timelineSize.height {
-                    timelineSize = size
-                }
-            }
-            #if os(macOS)
-            // Both sizes above are handed to every message, and a window being dragged wider changes
-            // them on every frame: every bubble in the conversation was laid out again, many times a
-            // second, and the drag stuttered. While the edge is held they keep the size the drag
-            // started at; the messages settle once, when it is let go.
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willStartLiveResizeNotification)) { _ in
-                isLiveResizing = true
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndLiveResizeNotification)) { _ in
-                isLiveResizing = false
-                timelineWidth = measured.width
-                timelineSize = measured.size
-            }
-            #endif
             .environment(\.timelineHeight, timelineSize.height)
             // Where a message of ours starts its journey to its bubble — see `ComposerTravel`.
             .environment(\.composerTextOrigin, composerTextOrigin)
@@ -1004,7 +970,7 @@ public struct RoomView: View {
             //
             // `initial: true` so that a room whose store was already full before this view was
             // built records its end without a thing moving.
-            .onChange(of: timeline.rows.last?.id, initial: true) { _, last in
+            .onChange(of: timeline.presentation.positions.last?.eventID, initial: true) { _, last in
                 newestRowID = last
             }
             // The typing bubble — see `showsTyping`.
@@ -1014,7 +980,7 @@ public struct RoomView: View {
             .onChange(of: timeline.typing) { _, names in
                 if !names.isEmpty { lastTypingNames = names }
             }
-            .onChange(of: timeline.rows.last?.id) { _, _ in
+            .onChange(of: timeline.presentation.positions.last?.eventID) { _, _ in
                 guard showsTyping, timeline.rows.last?.message?.isOwn == false else { return }
                 typingHide?.cancel()
                 var quietly = Transaction()
@@ -1048,7 +1014,7 @@ public struct RoomView: View {
                 isRevealed = true
             }
             .onChange(of: isReady, initial: true) { _, ready in
-                guard ready, !hasAnchored, let last = timeline.rows.last?.id else { return }
+                guard ready, !hasAnchored, let last = timeline.presentation.positions.last?.eventID else { return }
                 hasAnchored = true
                 // Not animated: this is where the room *opens*, not somewhere it travels to. The
                 // hold above keeps it there while the conversation finishes arriving; this is
@@ -1182,7 +1148,7 @@ public struct RoomView: View {
             // answering the newest message by definition.
             // `last` is used — by `guard let last`, the shorthand SwiftLint does not read as a use.
             // swiftlint:disable:next unused_closure_parameter
-            .onChange(of: timeline.rows.last?.id) { previous, last in
+            .onChange(of: timeline.presentation.positions.last?.eventID) { previous, last in
                 guard hasAnchored, let last else { return }
 
                 guard isAtNewest || timeline.rows.last?.message?.isOwn == true else {
@@ -1280,6 +1246,32 @@ public struct RoomView: View {
                 .animation(.smooth(duration: Theme.Timing.chrome), value: isAtNewest)
             }
         }
+        #if os(macOS)
+        // The scroll view itself lays out its visible bubbles at every width it is offered.
+        // Hold that proposal through a live drag. Its parent still takes the window's current
+        // width, which is also where we measure the final size when the drag ends.
+        .frame(width: isLiveResizing && timelineWidth > 0 ? timelineWidth + 2 * Theme.Spacing.normal : nil)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willStartLiveResizeNotification)) { _ in
+            isLiveResizing = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndLiveResizeNotification)) { _ in
+            isLiveResizing = false
+            timelineWidth = measured.width
+            timelineSize = measured.size
+        }
+        #endif
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            let width = max(0, size.width - 2 * Theme.Spacing.normal)
+            measured.width = width
+            measured.size = size
+            guard !isLiveResizing else { return }
+            if timelineWidth != width { timelineWidth = width }
+            if size.width != timelineSize.width || size.height > timelineSize.height {
+                timelineSize = size
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             Group {
                 if let selection {
@@ -1297,7 +1289,9 @@ public struct RoomView: View {
             .animation(.smooth, value: timeline.canPost)
             .animation(.smooth, value: blockedID)
             // Where the conversation fades out at the bottom — see the mask on the scroll view.
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { composerFrame = $0 }
+            .onGeometryChange(for: CGFloat?.self) { proxy in
+                proxy.size.height > 0 ? proxy.frame(in: .global).minY : nil
+            } action: { composerTop = $0 }
         }
         // A picture dragged anywhere onto the room — the conversation, the composer, the header's
         // underside — lands in the composer. The whole room and not the field, because the field
@@ -1587,7 +1581,7 @@ public struct RoomView: View {
         //
         // Only when you are actually at the newest message, for the same reason the conversation
         // only follows you there: someone reading last week's messages has not read today's.
-        .onChange(of: timeline.rows.last?.id) { _, _ in
+        .onChange(of: timeline.presentation.positions.last?.eventID) { _, _ in
             guard isAtNewest else { return }
             Task { await timeline.markAsRead() }
         }
@@ -1817,7 +1811,7 @@ public struct RoomView: View {
             }
         } else if !timeline.hasLoaded {
             EmptyView()
-        } else if timeline.rows.isEmpty {
+        } else if timeline.presentation.positions.isEmpty {
             ContentUnavailableView(String(app: Strings.Room.emptyTitle),
                                    systemImage: "bubble.left.and.bubble.right",
                                    description: Text(Strings.Room.emptyMessage))
@@ -2292,59 +2286,6 @@ public struct RoomView: View {
             RoomEventRow(event: event, followsEvent: followsEvent, opensDay: opensDay)
         case let .message(message):
             messageRow(message, opensDay: opensDay, arrives: arrives, in: scroll)
-        }
-    }
-
-    /// A row, and the two facts about its neighbours it needs: whether the row above it was
-    /// another service note, and whether it was a date. The first closes the gap inside a run of
-    /// notes; the second stops the first row of a day paying for air the date has already given
-    /// it. Neither can be worked out by the row alone, and asking for them row by row inside the
-    /// `ForEach` would walk the timeline once per row.
-    private struct PlacedRow: Identifiable {
-        let row: TimelineRow
-        let followsEvent: Bool
-        let opensDay: Bool
-        /// Whether this row is arriving *now* — see `newestRowID`, and `MessageRow.arrivesAnimated`.
-        let arrives: Bool
-        /// What the row is drawn under, which for a message of ours that the server has just
-        /// echoed is the ID its bubble already had — see `TimelineStore.viewIdentity(of:)`. It
-        /// is the identity SwiftUI keys the view on, and keeping it steady is what lets a
-        /// message you sent finish the arrival it started.
-        let id: String
-    }
-
-    private var placedRows: [PlacedRow] {
-        let rows = timeline.rows
-        // Everything past where the conversation used to end is arriving; everything else is
-        // either already here or was added above, which is history and not an arrival. Found
-        // once, here, rather than asked row by row — the search is a walk of the timeline, and
-        // one per row would be a walk per row.
-        //
-        // Worked out while the view is being built and *not* in an `onChange`, which is the
-        // mistake this replaced. A transition is chosen at the instant a row is inserted, and a
-        // handler that runs after the change has been applied is a handler that answers "is this
-        // arriving?" one pass too late — the row is already on screen, unanimated, and nothing
-        // will ask again.
-        let firstArrival = MessageArrivals.firstArriving(in: rows.map(\.id), after: newestRowID)
-
-        var previousWasEvent = false
-        var previousWasDivider = false
-        return rows.enumerated().map { index, row in
-            let placed = PlacedRow(row: row,
-                                   followsEvent: previousWasEvent,
-                                   opensDay: previousWasDivider,
-                                   // And only where the reader can see it happen. An arrival opens
-                                   // a place at the foot of the conversation and pushes the column up
-                                   // to make it (`MessageArrival`), which is the arrival when the
-                                   // reader is at the end — and a drift under somebody reading last
-                                   // week's messages. One of ours always counts: sending takes the
-                                   // reader to the end (`followEnd`).
-                                   arrives: hasSettled && index >= firstArrival
-                                       && (isAtNewest || row.message?.isOwn == true),
-                                   id: timeline.viewIdentity(of: row))
-            if case .event = row { previousWasEvent = true } else { previousWasEvent = false }
-            previousWasDivider = row.isDivider
-            return placed
         }
     }
 
@@ -2903,4 +2844,12 @@ extension EnvironmentValues {
     /// Whether the window is phone-shaped — set once at the root, from the one view outside the
     /// split view, whose size class is the window's. See `RoomView.isCompact`.
     @Entry var windowIsCompact = false
+}
+
+/// Keep the observation of a changed message inside its own SwiftUI body.
+private struct ObservedTimelineRow<Body: View>: View {
+    let content: TimelineRowContent
+    @ViewBuilder let draw: (TimelineRow) -> Body
+
+    var body: some View { draw(content.row) }
 }

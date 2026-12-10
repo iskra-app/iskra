@@ -519,7 +519,9 @@ struct MessageComposer: View {
             // draft grows. The starting value is the height of a one-line composer, which is
             // what it is until told otherwise.
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+            .onGeometryChange(for: CGRect?.self) { proxy in
+                isAttaching ? proxy.frame(in: .global) : nil
+            } action: { if let rect = $0 { frame = rect } }
             // An overlay, not a row stacked above the composer. Stacked, the choices are
             // part of the composer's own height — and the composer is a bottom safe-area
             // inset, so growing it pushes the whole timeline up and drops it back down
@@ -562,15 +564,17 @@ struct MessageComposer: View {
             // The frame is outside the condition, so that it stands still and can be measured, and
             // so that the reveal, which has to work in the window's own coordinates, is what comes
             // and goes inside it.
-            ZStack {
-                if let panel {
-                    panelContent(panel)
-                        .transition(panelReveal(panel))
+            if isAttaching {
+                ZStack {
+                    if let panel {
+                        panelContent(panel)
+                            .transition(panelReveal(panel))
+                    }
                 }
+                .frame(width: panelSize.width, height: panelSize.height)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { panelFrame = $0 }
+                .modifier(AttachPanelPlacement())
             }
-            .frame(width: panelSize.width, height: panelSize.height)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { panelFrame = $0 }
-            .modifier(AttachPanelPlacement())
         }
         // Above the record button, outside the `GlassEffectContainer` and deliberately so: the
         // pill is glass, and glass placed *inside* that container is gathered into the container's

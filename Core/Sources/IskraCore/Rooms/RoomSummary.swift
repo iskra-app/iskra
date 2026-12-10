@@ -265,6 +265,7 @@ public struct RoomSummary: Sendable, Identifiable, Equatable, Hashable {
 
     init?(info: RoomInfo,
           ownUserID: String,
+          localNames: [String: String],
           lastMessage: String?,
           lastActivity: Date?,
           lastMessageKind: PreviewKind? = nil,
@@ -281,7 +282,7 @@ public struct RoomSummary: Sendable, Identifiable, Equatable, Hashable {
         // they fall back together — see `RoomInfo.title` and `RoomInfo.pictureURL`. They used to
         // disagree: the name knew about the heroes and the picture did not, so a chat with
         // somebody who has a photograph showed their name beside a circle of initials.
-        self.name = info.title(besides: ownUserID)
+        self.name = info.title(besides: ownUserID) { LocalNames.name(for: $0, in: localNames) }
         self.avatarURL = info.pictureURL(besides: ownUserID)
         self.avatarSeed = info.avatarSeed(besides: ownUserID)
         // Only a group gathers a cluster. A personal chat falls back to the other person's

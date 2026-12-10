@@ -84,6 +84,13 @@ struct DemoBackendTests {
         }
         #expect(answered)
 
+        let editID = try #require(messages().first { $0.isOwn && $0.kind == .text("Проверка связи") }?.id)
+        let bubble = try #require(timeline.presentation.positions.first { $0.eventID == editID }?.content)
+        await timeline.edit(messageID: editID, text: "Исправлено")
+        #expect(await eventually { bubble.row.message?.kind == .text("Исправлено") })
+        #expect(timeline.presentation.positions.first { $0.eventID == editID }?.content === bubble)
+        #expect(timeline.presentation.positions.map { $0.content.row } == timeline.rows)
+
         // And history, a page at a time, in the long room.
         let devRoom = try #require(list.room(withID: "!iskra-dev:iskra.demo"))
         let dev = TimelineStore(room: devRoom, ownUserID: "@sasha:iskra.demo")

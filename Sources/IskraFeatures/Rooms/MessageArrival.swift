@@ -117,8 +117,10 @@ struct ComposerTravel: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { origin in
-                guard !hasMeasured else { return }
+            .onGeometryChange(for: CGPoint?.self) { proxy in
+                hasMeasured ? nil : proxy.frame(in: .global).origin
+            } action: { origin in
+                guard let origin, !hasMeasured else { return }
                 hasMeasured = true
                 guard let composerTextOrigin else { return }
 
@@ -221,7 +223,8 @@ enum MessageArrivals {
     /// last on the previous pass — and if that row is gone, nothing is: the conversation was
     /// rebuilt, or a local echo has just been given its real identity by the server, and neither
     /// is somebody speaking.
-    static func firstArriving(in ids: [String], after newest: String?) -> Int {
+    static func firstArriving<IDs: RandomAccessCollection>(in ids: IDs, after newest: String?) -> Int
+        where IDs.Element == String, IDs.Index == Int {
         guard let newest, let end = ids.lastIndex(of: newest) else { return ids.count }
         return end + 1
     }

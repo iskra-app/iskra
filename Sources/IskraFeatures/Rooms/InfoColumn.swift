@@ -185,6 +185,9 @@ extension View {
                 }
                 .inspectorColumnWidth(Theme.Size.sideColumn)
         }
+        // The inspector can fold during a drag. Keep the outer window wide enough for all
+        // three columns even while AppKit is measuring the split without its inspector.
+        .frame(minWidth: Theme.Size.windowMinimum)
         .environment(\.infoColumn, column)
     }
 }

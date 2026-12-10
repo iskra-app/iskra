@@ -27,7 +27,7 @@ enum ResizeProbe {
         if CommandLine.arguments.contains("dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
         // `closed` measures with the info column shut, `open` with it open; whatever the user left
         // is put back before every way out — `exit` runs no `defer`.
-        let wasOpen = CommandLine.arguments.contains("open") ? true : column.isOpen
+        let wasOpen = column.isOpen
         if CommandLine.arguments.contains("open") { column.isOpen = true }
         func leave(_ code: Int32) -> Never {
             column.isOpen = wasOpen
@@ -140,9 +140,8 @@ enum ResizeProbe {
         await frame()
         let narrowest = window.minSize.width
         var steps = 0
-        var worst: Double = 0
+        var samples: [Double] = []
         let clock = ContinuousClock()
-        let began = clock.now
         // Said the way a hand on the edge says it, so what listens for a live resize hears one.
         NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
         for pass in 0..<passes {
@@ -154,7 +153,7 @@ enum ResizeProbe {
                 let stepStart = clock.now
                 resize(window, to: width, from: original); steps += 1
                 window.displayIfNeeded()
-                worst = max(worst, (clock.now - stepStart) / .milliseconds(1))
+                samples.append((clock.now - stepStart) / .milliseconds(1))
                 await frame()
             }
             while width < original.width + reach {
@@ -162,15 +161,19 @@ enum ResizeProbe {
                 let stepStart = clock.now
                 resize(window, to: width, from: original); steps += 1
                 window.displayIfNeeded()
-                worst = max(worst, (clock.now - stepStart) / .milliseconds(1))
+                samples.append((clock.now - stepStart) / .milliseconds(1))
                 await frame()
             }
         }
         window.setFrame(original, display: true)
         try? await Task.sleep(for: .milliseconds(500))
         NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
-        let total = (clock.now - began) / .milliseconds(1) - Double(steps) * 16
-        print("resize probe: layout \(Int(total / Double(max(steps, 1)))) ms a step on average, worst \(Int(worst)) ms")
+        let sorted = samples.sorted()
+        if let worst = sorted.last {
+            let p95 = sorted[Int(ceil(Double(sorted.count) * 0.95)) - 1]
+            print(String(format: "resize probe: layout p50 %.2f ms, p95 %.2f ms, worst %.2f ms",
+                         sorted[(sorted.count - 1) / 2], p95, worst))
+        }
         print("resize probe: survived \(steps) steps")
         leave(0)
     }
