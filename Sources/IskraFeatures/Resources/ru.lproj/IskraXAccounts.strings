@@ -105,3 +105,13 @@
 "Scan the code now shown on the new device." = "Отсканируйте код, который теперь показан на новом устройстве.";
 "Save pairing request" = "Сохранить запрос на привязку";
 "Save pairing approval" = "Сохранить подтверждение привязки";
+"Save your recovery key" = "Сохраните ключ восстановления";
+"Keep this key in a safe place. Anyone who has it can use your Nostr identity." = "Храните ключ в безопасном месте. Любой, у кого он есть, может пользоваться вашим адресом Nostr.";
+"I have saved my key" = "Я сохранил ключ";
+"Continue" = "Продолжить";
+"Sign in with a key" = "Войти по ключу";
+"Use your saved key to get back your Nostr address. Restore messages from a separate backup." = "Ключ вернёт ваш адрес Nostr. Для переписки понадобится отдельная резервная копия.";
+"Your Nostr address stays the same. Contacts will need to verify this device again." = "У вас останется прежний адрес Nostr. Собеседникам понадобится заново подтвердить доверие к этому устройству.";
+"This account is already on this device" = "Этот аккаунт уже есть на устройстве";
+"Enter the private key starting with nsec1" = "Введите секретный ключ, который начинается с nsec1";
+"Check your account name" = "Проверьте имя аккаунта";

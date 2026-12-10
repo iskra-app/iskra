@@ -41,6 +41,8 @@ pub enum AccountStoreError {
     FileExists,
     #[error("the transport identity does not match the registry")]
     WrongIdentity,
+    #[error("this Nostr identity is already on this device")]
+    IdentityExists,
     #[error("the device is not authorized")]
     Unauthorized,
     #[error("the account data could not be verified")]
@@ -491,8 +493,46 @@ impl AccountStore {
         password: &[u8],
     ) -> Result<Export> {
         self.require_idle()?;
+        let account = Self::new_identity(name, label, nsec)?;
+        self.stage(account, None, password)
+    }
+
+    pub(crate) fn generate_identity_key() -> Result<Zeroizing<String>> {
+        Keys::generate()
+            .secret_key()
+            .to_bech32()
+            .map(Zeroizing::new)
+            .map_err(|_| AccountStoreError::WrongIdentity)
+    }
+
+    /// The Nostr address survives import. Authority over a previous device registry
+    /// and access to a previous Vault require their own credentials.
+    pub(crate) fn import_identity(
+        &mut self,
+        name: String,
+        label: String,
+        nsec: &str,
+    ) -> Result<()> {
+        self.require_idle()?;
+        let account = Self::new_identity(name, label, Some(nsec))?;
+        let npub = account.summary()?.npub;
+        if self.list()?.iter().any(|existing| existing.npub == npub) {
+            return Err(AccountStoreError::IdentityExists);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        save(&tx, &account)?;
+        select(&tx, &account.id()?)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn new_identity(name: String, label: String, nsec: Option<&str>) -> Result<LocalAccount> {
+        let name = profile_name(&name)?.to_owned();
+        let label = profile_name(&label)?.to_owned();
         let transport = match nsec {
-            Some(text) if text.starts_with("nsec1") => {
+            Some(text) if text.starts_with("nsec1") && text.len() == 63 => {
                 Keys::parse(text).map_err(|_| AccountStoreError::WrongIdentity)?
             }
             Some(_) => return Err(AccountStoreError::WrongIdentity),
@@ -507,8 +547,8 @@ impl AccountStore {
             role: DeviceRole::Manager,
         };
         let ledger = Ledger::new(&root, transport.public_key().to_bytes(), first)?;
-        let account = LocalAccount {
-            name: name.trim().to_owned(),
+        Ok(LocalAccount {
+            name,
             ledger,
             root: Some(root),
             device,
@@ -518,8 +558,7 @@ impl AccountStore {
             witness: None,
             verified_kit: None,
             quarantined: false,
-        };
-        self.stage(account, None, password)
+        })
     }
 
     fn stage(
@@ -1370,6 +1409,43 @@ mod tests {
             (updated.id, updated.npub, updated.revision),
             (original.id, original.npub, original.revision)
         );
+    }
+
+    #[test]
+    fn identity_key_alone_restores_address_but_not_devices_or_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut original = AccountStore::open(&dir.path().join("first"), &KEY).unwrap();
+        let key = AccountStore::generate_identity_key().unwrap();
+        original
+            .import_identity("Alice".into(), DEVICE.into(), &key)
+            .unwrap();
+        let previous = original.active().unwrap();
+        assert!(original.pending_export().unwrap().is_none());
+        assert_eq!(
+            original.import_identity("Duplicate".into(), DEVICE.into(), &key),
+            Err(AccountStoreError::IdentityExists)
+        );
+        let path = dir.path().join("fresh");
+        let mut fresh = AccountStore::open(&path, &KEY).unwrap();
+        assert_eq!(
+            fresh.import_identity("Alice".into(), DEVICE.into(), "npub1bad"),
+            Err(AccountStoreError::WrongIdentity)
+        );
+        assert!(fresh.list().unwrap().is_empty());
+        fresh
+            .import_identity("Alice".into(), "New phone".into(), &key)
+            .unwrap();
+        drop(fresh);
+        let fresh = AccountStore::open(&path, &KEY).unwrap();
+        let restored = fresh.active().unwrap();
+        assert_eq!(
+            previous.summary().unwrap().npub,
+            restored.summary().unwrap().npub
+        );
+        assert_ne!(previous.id().unwrap(), restored.id().unwrap());
+        assert_ne!(previous.device_id().unwrap(), restored.device_id().unwrap());
+        assert_ne!(previous.vault_key, restored.vault_key);
+        assert!(restored.assert_active().is_ok());
     }
 
     #[test]

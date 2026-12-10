@@ -105,3 +105,13 @@
 "Scan the code now shown on the new device." = "Scannez le code affiché maintenant sur le nouvel appareil.";
 "Save pairing request" = "Enregistrer la demande d’association";
 "Save pairing approval" = "Enregistrer l’approbation de l’association";
+"Save your recovery key" = "Enregistrez votre clé de récupération";
+"Keep this key in a safe place. Anyone who has it can use your Nostr identity." = "Gardez cette clé en lieu sûr. Toute personne qui la détient peut utiliser votre identité Nostr.";
+"I have saved my key" = "J’ai enregistré ma clé";
+"Continue" = "Continuer";
+"Sign in with a key" = "Se connecter avec une clé";
+"Use your saved key to get back your Nostr address. Restore messages from a separate backup." = "Votre clé permet de retrouver votre adresse Nostr. Les messages se restaurent depuis une sauvegarde séparée.";
+"Your Nostr address stays the same. Contacts will need to verify this device again." = "Votre adresse Nostr reste la même. Vos contacts devront vérifier à nouveau cet appareil.";
+"This account is already on this device" = "Ce compte est déjà sur cet appareil";
+"Enter the private key starting with nsec1" = "Saisissez la clé privée commençant par nsec1";
+"Check your account name" = "Vérifiez le nom du compte";

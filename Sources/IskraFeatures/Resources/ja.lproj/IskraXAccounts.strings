@@ -105,3 +105,13 @@
 "Scan the code now shown on the new device." = "新しいデバイスに表示されたコードを読み取ってください。";
 "Save pairing request" = "ペアリングリクエストを保存";
 "Save pairing approval" = "ペアリング承認を保存";
+"Save your recovery key" = "復元キーを保存";
+"Keep this key in a safe place. Anyone who has it can use your Nostr identity." = "このキーを安全な場所に保管してください。キーを知っている人はあなたの Nostr ID を使えます。";
+"I have saved my key" = "キーを保存しました";
+"Continue" = "続ける";
+"Sign in with a key" = "キーでログイン";
+"Use your saved key to get back your Nostr address. Restore messages from a separate backup." = "保存したキーで Nostr アドレスを復元できます。メッセージの復元には別のバックアップが必要です。";
+"Your Nostr address stays the same. Contacts will need to verify this device again." = "Nostr アドレスは変わりません。連絡先にはこの端末を再度確認してもらってください。";
+"This account is already on this device" = "このアカウントはすでにこの端末にあります";
+"Enter the private key starting with nsec1" = "nsec1 で始まる秘密鍵を入力してください";
+"Check your account name" = "アカウント名を確認してください";

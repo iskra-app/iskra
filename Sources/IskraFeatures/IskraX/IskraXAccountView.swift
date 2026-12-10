@@ -12,7 +12,7 @@ import UIKit
 /// This account runtime uses the existing sign-in and recovery form styles.
 struct IskraXAccountView: View {
     private enum Page: Hashable {
-        case register, existingAccount, recover, verify, devices, pairing, pairingApproval, witness, trust, emergency, classic, groups, connection
+        case register, importIdentity, saveIdentity, existingAccount, recover, verify, devices, pairing, pairingApproval, witness, trust, emergency, classic, groups, connection
         #if ISKRA_X_STANDALONE
         case profile, appearance, language, reactions, chats, folders, notifications, security, media, storage, about
         #endif
@@ -26,7 +26,7 @@ struct IskraXAccountView: View {
         case publish, restore
     }
 
-    private enum RegistrationField { case name, device, password, nostrKey }
+    private enum RegistrationField { case name, nostrKey }
 
     private struct Account: Decodable, Identifiable {
         let id: String
@@ -73,7 +73,7 @@ struct IskraXAccountView: View {
     @State private var approvals: [SavedApproval] = []
     @State private var name = ""
     @State private var deviceName = ""
-    @State private var importsNsec = false
+    @State private var savedIdentityKey = false
     @State private var nsec = ""
     @State private var password = ""
     @FocusState private var registrationFocus: RegistrationField?
@@ -176,6 +176,10 @@ struct IskraXAccountView: View {
         .onDisappear { IskraXEmergencyPresentation.shared.pinAction = nil }
         #endif
         .onChange(of: path) { _, pages in
+            if !pages.contains(.saveIdentity) && !pages.contains(.importIdentity) {
+                nsec = ""
+                savedIdentityKey = false
+            }
             if pages.isEmpty || pages == [.existingAccount] { clearAccountNavigation() }
         }
     }
@@ -613,9 +617,20 @@ struct IskraXAccountView: View {
     @ViewBuilder
     private func destination(_ page: Page) -> some View {
         switch page {
-        case .register:
-            SignInLayout(focus: registrationFocus) { registration }
-                .navigationTitle(Text(Strings.SignIn.createAccount))
+        case .saveIdentity:
+            form("Recovery key") {
+                VStack(spacing: Theme.Spacing.roomy) {
+                    RecoveryKeyPresentation(code: nsec, title: label("Save your recovery key"),
+                        help: label("Keep this key in a safe place. Anyone who has it can use your Nostr identity."))
+                    Toggle(isOn: $savedIdentityKey) { label("I have saved my key") }
+                        .accentControl()
+                    action("Continue") { finishIdentity() }
+                        .disabled(!savedIdentityKey || nsec.isEmpty)
+                }
+            }
+        case .register, .importIdentity:
+            SignInLayout(focus: registrationFocus) { registration(importing: page == .importIdentity) }
+                .navigationTitle(page == .register ? Text(Strings.SignIn.createAccount) : label("Sign in with a key"))
                 .toolbarTitleDisplayMode(.inline)
                 .onAppear(perform: suggestDeviceName)
         case .existingAccount: form("I already have an account") { existingAccount }
@@ -721,11 +736,11 @@ struct IskraXAccountView: View {
                 hint("Choose this if Iskra X is still open on one of your devices.")
             }
             VStack(spacing: Theme.Spacing.close) {
-                Button { path.append(.recover) } label: {
-                    label("Restore from a recovery kit").frame(maxWidth: .infinity)
+                Button { path.append(.importIdentity) } label: {
+                    label("Sign in with a key").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassSecondary)
-                hint("Use your saved recovery file, recovery key and password.")
+                hint("Use your saved key to get back your Nostr address. Restore messages from a separate backup.")
             }
             if !accounts.isEmpty, !pending {
                 Button { path.append(.register) } label: {
@@ -746,52 +761,52 @@ struct IskraXAccountView: View {
         #endif
     }
 
-    private var registration: some View {
+    private func registration(importing: Bool) -> some View {
         let accountName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let device = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let issue = registrationIssue(accountName: accountName, device: device)
+        let key = nsec.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: Theme.Spacing.roomy) {
-            Text(Strings.SignIn.createAccount).font(.largeTitle.bold())
-            VStack(alignment: .leading, spacing: Theme.Spacing.normal) {
-                TextField("", text: $name, prompt: label("Account name"))
-                    .focused($registrationFocus, equals: .name)
-                    .submitLabel(.next)
-                    .onSubmit { registrationFocus = .device }
-                    .accessibilityLabel(label("Account name"))
-                TextField("", text: $deviceName, prompt: label("Device name"))
-                    .focused($registrationFocus, equals: .device)
-                    .submitLabel(.next)
-                    .onSubmit { registrationFocus = .password }
-                    .accessibilityLabel(label("Device name"))
-                SecureField("", text: $password, prompt: label("Recovery password"))
-                    .focused($registrationFocus, equals: .password)
-                    .privacySensitive()
-                    .accessibilityLabel(label("Recovery password"))
-            }
-            .entryField()
-            hint("Choose a password you can save with your recovery information.")
-            if let issue {
-                hint(issue)
-            }
-            action("Create recovery kit") {
-                var fields: [String: Any] = ["name": accountName, "device": device, "password": password]
-                if importsNsec { fields["nsec"] = nsec }
-                startExport("register", fields)
-            }
-            .disabled(accountName.isEmpty || device.isEmpty || password.isEmpty || issue != nil || (importsNsec && nsec.isEmpty))
-            if busy { ProgressView() }
-            DisclosureGroup(isExpanded: $importsNsec) {
-                secret("Nostr secret key", $nsec)
+            (importing ? label("Sign in with a key") : Text(Strings.SignIn.createAccount))
+                .font(.largeTitle.bold())
+            field("Account name", $name)
+                .focused($registrationFocus, equals: .name)
+            if importing {
+                secret("Recovery key", $nsec)
                     .focused($registrationFocus, equals: .nostrKey)
-            } label: { label("Import a Nostr account") }
+                    .autocorrectionDisabled()
+                hint("Your Nostr address stays the same. Contacts will need to verify this device again.")
+            }
+            if accountName.utf8.count > 128 {
+                hint("The account or device name is too long")
+            }
+            action("Continue") {
+                if importing { finishIdentity() }
+                else {
+                    run {
+                        let reply = try await command("generate_identity_key")
+                        guard path.last == .register else { return }
+                        guard let key = reply["nsec"] as? String else { throw IskraXAccountsWire.Failure.invalid }
+                        savedIdentityKey = false
+                        nsec = key
+                        path.append(.saveIdentity)
+                    }
+                }
+            }
+            .disabled(accountName.isEmpty || accountName.utf8.count > 128 || device.isEmpty || (importing && key.isEmpty))
+            if busy { ProgressView() }
         }
     }
 
-    private func registrationIssue(accountName: String, device: String) -> LocalizedStringKey? {
-        if accountName.utf8.count > 128 || device.utf8.count > 128 { return "The account or device name is too long" }
-        if !password.isEmpty && password.utf8.count < 8 { return "Use a longer recovery password" }
-        if password.utf8.count > 1024 { return "The recovery password is too long" }
-        return nil
+    private func finishIdentity() {
+        let fields = ["name": name.trimmingCharacters(in: .whitespacesAndNewlines), "device": deviceName,
+                      "nsec": nsec.trimmingCharacters(in: .whitespacesAndNewlines)]
+        run {
+            _ = try await command("import_identity", fields)
+            nsec = ""
+            try await refresh()
+            path = []
+            showingSettings = false
+        }
     }
 
     private var verification: some View {
@@ -1638,7 +1653,7 @@ struct IskraXAccountView: View {
         registrationFocus = nil
         name = ""
         deviceName = ""
-        importsNsec = false
+        savedIdentityKey = false
         nsec = ""
         password = ""
         recoveryKey = ""
@@ -1670,12 +1685,14 @@ struct IskraXAccountView: View {
     private func show(_ error: Error) {
         if let failure = error as? IskraXAccountsWire.Failure, case let .refused(code) = failure {
             switch code {
+            case "identity_exists": problem = "This account is already on this device"
+            case "wrong_identity" where path.last == .importIdentity: problem = "Enter the private key starting with nsec1"
             case "pending": problem = "A recovery kit must be verified before continuing"
             case "wrong_export": problem = "Choose the same recovery kit you saved"
             case "checkpoint", "expired": problem = "The checkpoint response is stale or doesn't match"
             case "file_exists": problem = "An archive with this name already exists in that folder"
-            case "invalid_request" where path.last == .register:
-                problem = "Check the account name, device name and recovery password"
+            case "invalid_request" where path.last == .register || path.last == .importIdentity || path.last == .saveIdentity:
+                problem = "Check your account name"
             case "invalid_account", "wrong_identity": problem = "The file or credentials could not be verified"
             default: problem = "The account operation could not be completed"
             }

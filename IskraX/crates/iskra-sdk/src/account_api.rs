@@ -60,6 +60,12 @@ enum Request {
         id: String,
         name: String,
     },
+    GenerateIdentityKey,
+    ImportIdentity {
+        name: String,
+        device: String,
+        nsec: SecretText,
+    },
     Register {
         name: String,
         device: String,
@@ -212,6 +218,13 @@ impl Session {
             Request::RenameProfile { id, name } => {
                 self.store.rename_profile(id_bytes(&id)?, &name)?;
                 json!({})
+            }
+            Request::GenerateIdentityKey => {
+                json!({"nsec": &*AccountStore::generate_identity_key()?})
+            }
+            Request::ImportIdentity { name, device, nsec } => {
+                self.store.import_identity(name, device, &nsec.0)?;
+                json!({"selected":self.store.active_id()?})
             }
             Request::Register {
                 name,

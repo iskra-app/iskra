@@ -105,3 +105,13 @@
 "Scan the code now shown on the new device." = "Scan the code now shown on the new device.";
 "Save pairing request" = "Save pairing request";
 "Save pairing approval" = "Save pairing approval";
+"Save your recovery key" = "Save your recovery key";
+"Keep this key in a safe place. Anyone who has it can use your Nostr identity." = "Keep this key in a safe place. Anyone who has it can use your Nostr identity.";
+"I have saved my key" = "I have saved my key";
+"Continue" = "Continue";
+"Sign in with a key" = "Sign in with a key";
+"Use your saved key to get back your Nostr address. Restore messages from a separate backup." = "Use your saved key to get back your Nostr address. Restore messages from a separate backup.";
+"Your Nostr address stays the same. Contacts will need to verify this device again." = "Your Nostr address stays the same. Contacts will need to verify this device again.";
+"This account is already on this device" = "This account is already on this device";
+"Enter the private key starting with nsec1" = "Enter the private key starting with nsec1";
+"Check your account name" = "Check your account name";

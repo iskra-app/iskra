@@ -105,3 +105,13 @@
 "Scan the code now shown on the new device." = "扫描新设备上现在显示的代码。";
 "Save pairing request" = "保存配对请求";
 "Save pairing approval" = "保存配对批准文件";
+"Save your recovery key" = "保存恢复密钥";
+"Keep this key in a safe place. Anyone who has it can use your Nostr identity." = "请妥善保管此密钥。任何持有密钥的人都可以使用你的 Nostr 身份。";
+"I have saved my key" = "我已保存密钥";
+"Continue" = "继续";
+"Sign in with a key" = "使用密钥登录";
+"Use your saved key to get back your Nostr address. Restore messages from a separate backup." = "使用保存的密钥找回 Nostr 地址。消息需从单独的备份恢复。";
+"Your Nostr address stays the same. Contacts will need to verify this device again." = "你的 Nostr 地址保持不变。联系人需要重新验证此设备。";
+"This account is already on this device" = "此账户已在此设备上";
+"Enter the private key starting with nsec1" = "请输入以 nsec1 开头的私钥";
+"Check your account name" = "请检查账户名称";
