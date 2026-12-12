@@ -229,6 +229,9 @@ struct SettingsView: View {
                     Label(Strings.Settings.reactions, systemImage: "face.smiling")
                 }
 
+            }
+
+            Section {
                 // How conversations behave rather than how they look: the grey lines, the Return
                 // key, the share sheet's account. See `ChatSettingsView`.
                 PushRow {
@@ -248,6 +251,9 @@ struct SettingsView: View {
                     Label(Strings.Settings.notifications, systemImage: "bell")
                 }
 
+            }
+
+            Section {
                 // A shield rather than a padlock, and that is the rename saying itself in the
                 // margin: a padlock is a picture of encryption, and this screen is no longer only
                 // about encryption. It took the devices, the blocked list and the privacy
@@ -268,6 +274,9 @@ struct SettingsView: View {
                     Label(Strings.Settings.storage, systemImage: "internaldrive")
                 }
 
+            }
+
+            Section {
                 // Last, because it is the one row that changes nothing. It is also the only place
                 // the version is shown, and the only way to the beta features — three taps on the
                 // spark there. See `AboutView`.

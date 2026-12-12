@@ -375,7 +375,7 @@ struct BubbleReactions: View {
         ReactionCluster(isOwn: message.isOwn) {
             ForEach(message.reactions) { reaction in
                 ReactionPill(reaction: reaction,
-                             tiltSeed: message.id + reaction.key,
+                             onBubble: true,
                              onShowReactors: onShowReactors.map { show in { show(reaction.key) } }) {
                     onToggle(reaction.key)
                 }
@@ -413,9 +413,7 @@ extension EnvironmentValues {
 /// the navigation layer — see `IskraDesign/Glass.swift`.
 struct ReactionPill: View {
     let reaction: MessageReaction
-    /// Set, this is the bubble's circle of glass with the emoji leaning in it, and this is what the
-    /// lean is worked out from. Nil, the flat pill of the compact column.
-    var tiltSeed: String?
+    var onBubble = false
     /// Who left it, and who else left what — a hold on the pill, as in Signal. Nil where nobody can
     /// be asked (`MessageHandlers.loadReactors`), and then a hold does nothing.
     var onShowReactors: (() -> Void)?
@@ -456,8 +454,8 @@ struct ReactionPill: View {
 
     @ViewBuilder
     private var face: some View {
-        if let tiltSeed {
-            circle(tilt: Theme.Reaction.tilt(for: tiltSeed))
+        if onBubble {
+            circle
         } else {
             pill
         }
@@ -465,11 +463,10 @@ struct ReactionPill: View {
 
     /// One emoji in a circle. A number makes it a capsule, since it has to go somewhere. Yours is a
     /// tone heavier, as a pill is.
-    private func circle(tilt: Double) -> some View {
+    private var circle: some View {
         HStack(spacing: Theme.Spacing.tight) {
             Text(reaction.key)
                 .font(.footnote)
-                .rotationEffect(.degrees(tilt))
 
             if reaction.count > 1 {
                 Text(reaction.count, format: .number)

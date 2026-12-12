@@ -14,7 +14,7 @@ import IskraCore
 /// app can hold and this type cannot name; it reads as `.pictures`, which is what the app in that
 /// state actually does.
 public enum FaceMode: Int, CaseIterable, Identifiable, Sendable {
-    /// Pictures where there are pictures, initials everywhere else. What the app ships as.
+    /// Pictures where there are pictures, initials everywhere else.
     case pictures
     /// A creature for the people who never set a picture.
     case mixed

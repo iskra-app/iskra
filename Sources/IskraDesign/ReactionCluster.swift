@@ -9,27 +9,9 @@ public extension Theme {
         /// How far below the bubble they reach, which the row keeps free for them. The rest of the
         /// circle, 8 points, lies on the bubble: less than its 12 of padding, so never on the words.
         public static let overhang: CGFloat = 20
-        /// The most an emoji leans, either way.
-        public static let maxTilt: Double = 14
         /// Your own reaction: the same glass as the others, a tone heavier.
         public static let mineTint: Double = 0.22
 
-        /// How far this emoji leans on this message. Looks random, and stays the same every time
-        /// the message is drawn, or the emoji would shift on each redraw.
-        public static func tilt(for seed: String) -> Double {
-            let steps = Int(maxTilt) * 2 + 1
-            return Double(Int(stableHash(seed) % UInt64(steps))) - maxTilt
-        }
-
-        /// FNV-1a over a string's bytes, because `String.hashValue` changes from one launch to the next.
-        private static func stableHash(_ seed: String) -> UInt64 {
-            var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-            for byte in seed.utf8 {
-                hash ^= UInt64(byte)
-                hash &*= 0x0000_0100_0000_01b3
-            }
-            return hash
-        }
     }
 }
 

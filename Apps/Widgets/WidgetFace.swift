@@ -22,6 +22,8 @@ struct WidgetFace: View {
     let name: String
     var size: CGFloat = Theme.Size.widgetFace
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         Group {
             if seed.isEmpty && name.isEmpty {
@@ -47,7 +49,7 @@ struct WidgetFace: View {
                     }
             } else if !BetaFeatures.drawsGeneratedFace(hasPicture: false) {
                 InitialsFace(name: name)
-            } else if let creature = BlobatarImage.cgImage(for: seed, size: pixels) {
+            } else if let creature = BlobatarImage.cgImage(for: seed, size: pixels, dark: colorScheme == .dark) {
                 Image(decorative: creature, scale: 1)
                     .resizable()
                     .widgetAccentedRenderingMode(.desaturated)

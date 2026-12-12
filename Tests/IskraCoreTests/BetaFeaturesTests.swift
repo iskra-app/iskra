@@ -18,16 +18,10 @@ struct BetaFeaturesTests {
         return defaults
     }
 
-    /// The shipped answer, on defaults nobody has written to: no creature anywhere — not where
-    /// there is no picture, and certainly not over one there is.
-    ///
-    /// This test has pinned both answers in its life. It was on for a while (initials are the
-    /// absence of a face); it is off now, because changing what every person in the app looks like
-    /// is a thing somebody asks for in Beta features, not a thing they find on first launch.
-    @Test("by default nobody gets a creature")
-    func offByDefault() throws {
+    @Test("by default a creature fills in for a missing picture")
+    func mixedByDefault() throws {
         let defaults = try freshDefaults("default")
-        #expect(BetaFeatures.drawsGeneratedFace(hasPicture: false, in: defaults) == false)
+        #expect(BetaFeatures.drawsGeneratedFace(hasPicture: false, in: defaults))
         #expect(BetaFeatures.drawsGeneratedFace(hasPicture: true, in: defaults) == false)
     }
 
@@ -38,9 +32,6 @@ struct BetaFeaturesTests {
         #expect(BetaFeatures.stores.contains { $0.key == BetaFeatures.roundedFontKey && $0.store == nil })
     }
 
-    /// And a switch turned off by hand stays off — which matters now that off is also the
-    /// default: somebody who turned it off before it was the default must not be counted as
-    /// "no opinion".
     @Test("switched off, nobody gets a creature")
     func offWhenAsked() throws {
         let defaults = try freshDefaults("off")

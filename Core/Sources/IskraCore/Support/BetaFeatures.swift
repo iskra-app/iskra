@@ -38,16 +38,8 @@ public enum BetaFeatures {
     /// is the same question asked on a lock screen.
     public static let blobatarKey = "beta.blobatar"
 
-    /// And it is **off**, again — it was on for a while, and the case for that is worth keeping.
-    ///
-    /// On, a new person met a chat list of creatures rather than of grey discs with one letter in
-    /// each, because most people in most rooms have never set a picture. But it changes what every
-    /// person in the app looks like, and that is a thing to ask for, not a thing to find: the
-    /// creatures stay one slider away in Beta features (see `FaceMode`), for whoever goes looking.
-    ///
-    /// Off means off everywhere at once — the chat list, the widget, the share sheet and the lock
-    /// screen all ask `drawsGeneratedFace`, and so all of them fall back to initials together.
-    public static let blobatarByDefault = false
+    /// By default a generated face fills in for a missing profile picture.
+    public static let blobatarByDefault = true
 
     /// Whether the creature wins even against a picture somebody actually set.
     ///

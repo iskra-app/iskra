@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 import IskraCore
 import IskraDesign
 
@@ -26,15 +29,20 @@ enum PushFace {
     static func applied(to notification: PushNotification) -> PushNotification {
         // A group's circle is the room's, and a room with no picture gets its own creature, seeded
         // by its ID as `RoomAvatar` seeds it on screen.
+        #if canImport(UIKit)
+        let dark = UITraitCollection.current.userInterfaceStyle == .dark
+        #else
+        let dark = false
+        #endif
         var notification = notification
         if notification.isGroup, notification.roomAvatar == nil,
            BetaFeatures.drawsGeneratedFace(hasPicture: false) {
-            notification = notification.withRoomAvatar(BlobatarImage.pngData(for: notification.roomID))
+            notification = notification.withRoomAvatar(BlobatarImage.pngData(for: notification.roomID, dark: dark))
         }
         guard let seed = notification.personID,
               BetaFeatures.drawsGeneratedFace(hasPicture: notification.avatar != nil)
         else { return notification }
 
-        return notification.withAvatar(BlobatarImage.pngData(for: seed))
+        return notification.withAvatar(BlobatarImage.pngData(for: seed, dark: dark))
     }
 }

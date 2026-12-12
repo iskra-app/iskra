@@ -12,49 +12,25 @@ public struct BlobatarView: View {
     public let seed: String
     public let backdrop: Blobatar.Backdrop
 
-    public init(seed: String, backdrop: Blobatar.Backdrop = .none) {
+    public init(seed: String, backdrop: Blobatar.Backdrop = .circle) {
         self.seed = seed
         self.backdrop = backdrop
     }
 
-    /// How much of the space it is given a creature is allowed to grow into.
-    ///
-    /// A blobatar is laid out well inside its box, so at 1:1 it sits in the middle of an avatar
-    /// circle looking like a smaller avatar rather than a different kind of one. A sixth again
-    /// is the number that puts it beside a photograph without making it the loudest thing in a
-    /// list of faces — and it is a ceiling, not a factor: see `Figure.magnification(upTo:)`,
-    /// which stops any one creature short of it rather than letting it touch the edge.
-    static let fill = 1.16
+    @Environment(\.colorScheme) private var colorScheme
 
     public var body: some View {
-        Canvas(opaque: false, rendersAsynchronously: false) { context, size in
+        Canvas { context, size in
             let drawing = BlobatarCache.shared.drawing(for: seed, backdrop: backdrop)
             let side = min(size.width, size.height)
-
-            // The figure is laid out in a 100×100 box; the marks below are that box mapped onto
-            // whatever the caller gave us — and they are the same marks the notification
-            // extension rasterizes, which is what keeps one seed one face everywhere.
-            //
-            // Mapped a little larger than the box, and then pulled back by half of what it grew
-            // by, so the creature grows out of its own middle instead of out of its top left
-            // corner. The marks themselves are untouched: this is the size the face is drawn at,
-            // not a change to the face.
-            let grown = side * drawing.magnification
-            context.translateBy(x: (size.width - grown) / 2, y: (size.height - grown) / 2)
-
-            for mark in drawing.figure.marks(scale: grown / 100) {
-                context.fill(Path(mark.path), with: .color(Color(mark.color)))
+            context.withCGContext { cg in
+                cg.translateBy(x: (size.width - side) / 2, y: (size.height - side) / 2)
+                cg.scaleBy(x: side / 100, y: side / 100)
+                drawing.draw(in: cg, dark: colorScheme == .dark)
             }
         }
         .accessibilityHidden(true)
     }
-}
-
-/// A creature and the size it is drawn at — worked out once, together, because the second is
-/// measured from the first. See `Figure.magnification(upTo:)`.
-struct BlobatarDrawing {
-    var figure: Blobatar.Figure
-    var magnification: Double
 }
 
 /// The creatures already worked out.
@@ -77,15 +53,7 @@ final class BlobatarCache {
         let key = "\(backdrop)\u{0}\(seed)"
         if let cached = drawings[key] { return cached }
 
-        let figure = Blobatar.figure(
-            for: seed, options: Blobatar.Options(backdrop: backdrop)
-        )
-        // A plate fills the box by itself, so a creature drawn on one is already the size of the
-        // circle around it and must not be grown into its own backdrop.
-        let drawing = BlobatarDrawing(
-            figure: figure,
-            magnification: backdrop == .none ? figure.magnification(upTo: BlobatarView.fill) : 1
-        )
+        let drawing = BlobatarDrawing(seed: seed, backdrop: backdrop)
         drawings[key] = drawing
         order.append(key)
         if order.count > limit {

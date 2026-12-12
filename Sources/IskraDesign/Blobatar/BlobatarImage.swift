@@ -35,8 +35,9 @@ public enum BlobatarImage {
     public static func pngData(for seed: String,
                                size: Int = 256,
                                backdrop: Blobatar.Backdrop = .circle,
-                               tinted: Bool = true) -> Data? {
-        cgImage(for: seed, size: size, backdrop: backdrop, tinted: tinted).flatMap(png(from:))
+                               tinted: Bool = true,
+                               dark: Bool = false) -> Data? {
+        cgImage(for: seed, size: size, backdrop: backdrop, tinted: tinted, dark: dark).flatMap(png(from:))
     }
 
     /// The same creature as a bitmap rather than a file — for the home-screen widget, which is
@@ -44,11 +45,9 @@ public enum BlobatarImage {
     public static func cgImage(for seed: String,
                                size: Int = 256,
                                backdrop: Blobatar.Backdrop = .circle,
-                               tinted: Bool = true) -> CGImage? {
+                               tinted: Bool = true,
+                               dark: Bool = false) -> CGImage? {
         guard size > 0 else { return nil }
-        var figure = Blobatar.figure(for: seed, options: Blobatar.Options(backdrop: backdrop))
-        if tinted { figure.palette.background = plate(under: figure.palette) }
-
         guard let context = CGContext(
             data: nil,
             width: size,
@@ -66,24 +65,10 @@ public enum BlobatarImage {
         context.scaleBy(x: 1, y: -1)
 
         context.setShouldAntialias(true)
-        for mark in figure.marks(scale: Double(size) / 100) {
-            let (r, g, b) = BlobatarPalette.components(mark.color)
-            context.setFillColor(red: r, green: g, blue: b, alpha: 1)
-            context.addPath(mark.path)
-            context.fillPath()
-        }
+        context.scaleBy(x: CGFloat(size) / 100, y: CGFloat(size) / 100)
+        BlobatarDrawing(seed: seed, backdrop: backdrop).draw(in: context, dark: dark, tinted: tinted)
 
         return context.makeImage()
-    }
-
-    /// A pastel of the creature's own hue, pale enough to be a ground and coloured enough to be
-    /// one — and, if the creature is itself pale, taken down a step so the body still stands out
-    /// from it. The same floor blobatar holds its own plate to.
-    static func plate(under palette: BlobatarPalette) -> BlobatarOklch {
-        let hue = palette.head.h
-        let pastel = BlobatarOklch(l: 0.88, c: 0.07, h: hue)
-        if BlobatarPalette.contrast(palette.head, pastel) >= 1.25 { return pastel }
-        return BlobatarOklch(l: 0.7, c: 0.09, h: hue)
     }
 
     private static func png(from image: CGImage) -> Data? {

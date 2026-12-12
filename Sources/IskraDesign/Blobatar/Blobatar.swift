@@ -90,7 +90,7 @@ public struct Blobatar {
         )
     }
 
-    private static func plate(for backdrop: Backdrop) -> BlobatarOutline? {
+    static func plate(for backdrop: Backdrop) -> BlobatarOutline? {
         switch backdrop {
         case .none:
             return nil
