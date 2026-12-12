@@ -25,6 +25,19 @@ struct BetaFeaturesTests {
         #expect(BetaFeatures.drawsGeneratedFace(hasPicture: true, in: defaults) == false)
     }
 
+    @Test("an upgrade starts in mixed mode once and remembers the next choice")
+    func upgradedFaceMode() throws {
+        let defaults = try freshDefaults("upgraded")
+        for (enabled, forced) in [(false, false), (true, true)] {
+            defaults.set(enabled, forKey: "beta.blobatar")
+            defaults.set(forced, forKey: "beta.blobatar.force")
+            #expect(BetaFeatures.drawsGeneratedFace(hasPicture: false, in: defaults))
+            #expect(!BetaFeatures.drawsGeneratedFace(hasPicture: true, in: defaults))
+        }
+        defaults.set(false, forKey: BetaFeatures.blobatarKey)
+        #expect(!BetaFeatures.drawsGeneratedFace(hasPicture: false, in: defaults))
+    }
+
     /// An experiment is the preference of whoever opted in, and the next person gets the plain font.
     @Test("the rounded font is off, and goes on sign-out")
     func roundedFont() {

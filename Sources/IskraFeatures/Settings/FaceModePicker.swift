@@ -23,7 +23,7 @@ struct FaceModePicker: View {
     private var position: Binding<Double> {
         Binding(get: { Double(mode.rawValue) },
                 set: { value in
-                    let chosen = FaceMode(rawValue: Int(value.rounded())) ?? .pictures
+                    let chosen = FaceMode(rawValue: Int(value.rounded())) ?? .mixed
                     withAnimation(.smooth(duration: Theme.Timing.reaction)) {
                         drawsCreatures = chosen.drawsCreatures
                         overridesPictures = chosen.overridesPictures

@@ -36,7 +36,8 @@ public enum BetaFeatures {
     /// Whether a person with no picture of their own is drawn as a generated creature rather
     /// than as their initials — see `Blobatar`, `Avatar`, and `CommunicationNotification`, which
     /// is the same question asked on a lock screen.
-    public static let blobatarKey = "beta.blobatar"
+    // A new preference generation starts existing installations in mixed mode once.
+    public static let blobatarKey = "beta.blobatar.v2"
 
     /// By default a generated face fills in for a missing profile picture.
     public static let blobatarByDefault = true
@@ -46,7 +47,7 @@ public enum BetaFeatures {
     /// Only meaningful with `blobatarKey` on, and the switch for it appears only when that one
     /// is — a preference that does nothing, shown next to the one it depends on, is a switch
     /// that teaches somebody the wrong thing about what it does.
-    public static let forceBlobatarKey = "beta.blobatar.force"
+    public static let forceBlobatarKey = "beta.blobatar.force.v2"
 
     /// Off. Replacing a face somebody chose with a drawing is a thing to ask for, never a
     /// default — and it is offered at all because it is the only way to *see* the feature: most
