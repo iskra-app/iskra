@@ -146,7 +146,7 @@ final class RoomPeek {
         }
         listenerHandle = handle
 
-        // A live timeline opens empty — see `CLAUDE.md`. One page, out of the event cache.
+        // A live timeline opens empty — see `AGENTS.md`. One page, out of the event cache.
         _ = try? await withTimeout(Self.sdkTimeout) { try await timeline.paginateBackwards(numEvents: Self.pageSize) }
     }
 

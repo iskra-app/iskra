@@ -5,7 +5,7 @@ import IskraDesign
 /// One session, opened from the Devices screen or from the new-sign-in banner: everything the server
 /// knows about it, and the red button that ends it — Telegram's card for a session.
 ///
-/// A sheet, so its own `dismiss` is fine (see `CLAUDE.md`: the rule is about screens pushed onto the
+/// A sheet, so its own `dismiss` is fine (see `AGENTS.md`: the rule is about screens pushed onto the
 /// sidebar's stack). It closes itself the moment the session is gone from the store's list, which is
 /// what "ended" means: not the button pressed, the server agreeing.
 struct DeviceDetailSheet: View {

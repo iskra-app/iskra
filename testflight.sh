@@ -25,7 +25,7 @@
 # Mac is the Mac App Store build (sandboxed, signed for the store), not release.sh's Developer ID
 # one. Both platforms share the bundle ID wtf.iskra, so they are one record in App Store Connect.
 #
-# CODE_SIGNING_ALLOWED=NO is never passed, for the reason in run.sh and CLAUDE.md.
+# CODE_SIGNING_ALLOWED=NO is never passed, for the reason in run.sh and AGENTS.md.
 
 set -euo pipefail
 

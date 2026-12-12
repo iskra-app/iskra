@@ -6,7 +6,7 @@ import IskraDesign
 /// them and change any of them — and, while there are few, the three Telegram suggests.
 ///
 /// Pushed from settings and shown in a sheet from the tabs' own menu. No `dismiss` here — it is
-/// pushed onto the sidebar column on a Mac, and the reason that is not allowed is in `CLAUDE.md`.
+/// pushed onto the sidebar column on a Mac, and the reason that is not allowed is in `AGENTS.md`.
 struct FoldersView: View {
     let folders: ChatFolders
     let roomList: RoomListStore

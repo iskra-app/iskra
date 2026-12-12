@@ -214,7 +214,7 @@ public actor AuthenticationService {
     /// Bounded, like everything else the user waits on — and it was the one call that was not.
     /// This is what runs while the launch screen shows a spinner, and `restoreSession` reaches the
     /// network: a homeserver that accepts the connection and then says nothing left the app on that
-    /// spinner **forever**, with no way out but killing it. The rule in `CLAUDE.md` — "every SDK
+    /// spinner **forever**, with no way out but killing it. The rule in `AGENTS.md` — "every SDK
     /// call the user waits on is bounded" — had a hole in it exactly where the user waits longest.
     ///
     /// The same deadline covers the notification extension, which restores a session too and has

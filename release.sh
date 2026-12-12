@@ -17,7 +17,7 @@
 #
 # A Release build has no demo server and no probes (`#if DEBUG`), which is the point of testing it.
 #
-# CODE_SIGNING_ALLOWED=NO is never passed, for the reason in run.sh and CLAUDE.md.
+# CODE_SIGNING_ALLOWED=NO is never passed, for the reason in run.sh and AGENTS.md.
 
 set -euo pipefail
 

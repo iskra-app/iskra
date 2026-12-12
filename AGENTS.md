@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance for working with code in this repository.
 
 Iskra is a native Matrix client for iPhone, iPad and Mac: one Swift/SwiftUI codebase, with all
 Matrix protocol and cryptography work done by `matrix-rust-sdk` over FFI.

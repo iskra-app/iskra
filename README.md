@@ -73,7 +73,7 @@ swift build && swift test         # библиотеки, в которых жи
 | `docs/` | Заметки: [почему всё устроено так](docs/DECISIONS.md), [слепой мост](docs/BLIND-BRIDGE.md), [сервер пушей](docs/PUSH-GATEWAY.md). |
 
 Что сделано и что дальше — в [`ROADMAP.md`](ROADMAP.md). Рабочее руководство по коду — его
-правила и ошибки, от которых они берегут, — в [`CLAUDE.md`](CLAUDE.md).
+правила и ошибки, от которых они берегут, — в [`AGENTS.md`](AGENTS.md).
 
 ## Участие
 

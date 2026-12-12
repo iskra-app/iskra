@@ -14,7 +14,7 @@ import IskraDesign
 /// is read again when the page is closed.
 ///
 /// Pushed onto the sidebar's stack, so it must not read `@Environment(\.dismiss)` — see the rule in
-/// `CLAUDE.md`. It has no reason to: it never closes itself.
+/// `AGENTS.md`. It has no reason to: it never closes itself.
 struct DevicesView: View {
     @State var store: DevicesStore
 

@@ -33,7 +33,7 @@ struct LicensesView: View {
         .formStyle(.groupedRows)
         .tint(AccentInk())
         .navigationTitle(Text(Strings.About.licences))
-        // Neither screen reads `dismiss` — this stack can be the sidebar's, see CLAUDE.md.
+        // Neither screen reads `dismiss` — this stack can be the sidebar's, see AGENTS.md.
         .navigationDestination(item: $opened) { licence in
             LicenceTextView(licence: licence)
         }

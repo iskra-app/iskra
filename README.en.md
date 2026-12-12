@@ -72,7 +72,7 @@ releases are published.
 | `docs/` | Design notes: [why things are the way they are](docs/DECISIONS.md), the [blind bridge](docs/BLIND-BRIDGE.md), the [push gateway](docs/PUSH-GATEWAY.md). |
 
 What is done and what is next is in [`ROADMAP.md`](ROADMAP.md). The working guide to the
-code — its rules and the mistakes they prevent — is [`CLAUDE.md`](CLAUDE.md).
+code — its rules and the mistakes they prevent — is [`AGENTS.md`](AGENTS.md).
 
 ## Contributing
 

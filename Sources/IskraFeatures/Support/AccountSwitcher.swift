@@ -9,7 +9,7 @@ import IskraDesign
 /// closes one session and opens another, and adding one puts a sign-in sheet over the whole app.
 /// So the screens below do not do anything themselves: they *ask*, by setting `requestedAccount` or
 /// `isAddingAccount`, and the root answers. That keeps both out of the sidebar's navigation stack,
-/// where a screen that dismisses itself hangs the Mac (see `CLAUDE.md`).
+/// where a screen that dismisses itself hangs the Mac (see `AGENTS.md`).
 @MainActor
 @Observable
 public final class AccountSwitcher {

@@ -142,7 +142,7 @@ public struct AppEnvironment: Sendable {
     /// `Bundle.main` is the natural answer and is already the right one, because inside an extension
     /// `Bundle.main` is the *extension's* bundle. The app says `wtf.iskra`; the extension
     /// says `wtf.iskra.NotificationService`. (This is the same fact that makes
-    /// `AppIdentifierPrefix` load-bearing in the extension's own Info.plist — see `CLAUDE.md`.)
+    /// `AppIdentifierPrefix` load-bearing in the extension's own Info.plist — see `AGENTS.md`.)
     ///
     /// And the process ID after it. Two copies of the *app* are two holders too — on a Mac that is
     /// a build from Xcode beside one from `run.sh`, which the system starts side by side without a

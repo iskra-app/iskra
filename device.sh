@@ -20,7 +20,7 @@
 #
 # CODE_SIGNING_ALLOWED=NO здесь нет и быть не должно. Сборка бы прошла, приложение бы
 # встало и умерло с SIGTRAP на первом же входе: неподписанному приложению не выдают
-# ни одного entitlement, и контейнер App Group не резолвится. См. CLAUDE.md.
+# ни одного entitlement, и контейнер App Group не резолвится. См. AGENTS.md.
 
 set -euo pipefail
 

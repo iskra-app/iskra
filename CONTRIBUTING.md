@@ -45,7 +45,7 @@ A GitHub noreply address in the sign-off is fine:
 
 ## Before you open a pull request
 
-- **Read [`CLAUDE.md`](CLAUDE.md).** Despite its name it is the project's working guide:
+- **Read [`AGENTS.md`](AGENTS.md).** Despite its name it is the project's working guide:
   how the targets depend on each other, what the bridge must never do, and the
   invariants that fail quietly and far from their cause.
 - **`swift test` passes**, and anything that touches a screen has been looked at on

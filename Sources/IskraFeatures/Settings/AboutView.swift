@@ -72,7 +72,7 @@ struct AboutView: View {
                 }
 
                 // `LicensesView` must not read `dismiss` — this screen is itself pushed onto the
-                // settings stack. See CLAUDE.md.
+                // settings stack. See AGENTS.md.
                 PushRow { isShowingLicences = true } label: {
                     Text(Strings.About.licences)
                 }
@@ -91,7 +91,7 @@ struct AboutView: View {
         .navigationTitle(Text(Strings.About.title))
         // Bound to a flag rather than a value, because nothing on this screen is a row that leads
         // there: the way in is a gesture on the icon. `BetaView` reads no `dismiss` — this stack
-        // can be the sidebar's, see CLAUDE.md.
+        // can be the sidebar's, see AGENTS.md.
         .navigationDestination(isPresented: $isShowingBeta) {
             BetaView(homeserver: homeserver)
         }

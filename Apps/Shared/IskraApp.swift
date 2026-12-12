@@ -28,7 +28,7 @@ struct IskraApp: App {
         // log, which — unlike `Logger` — does not redact anything.
         //
         // The flag was never the protection. `#if DEBUG` is: the code, the strings and the ability
-        // are not in the shipped app at all. Every command in `CLAUDE.md` builds Debug, so nothing
+        // are not in the shipped app at all. Every command in `AGENTS.md` builds Debug, so nothing
         // about how these are run changes.
         #if DEBUG
         // `Iskra --verify-storage` answers the one question the test suite cannot:

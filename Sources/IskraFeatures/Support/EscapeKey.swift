@@ -20,7 +20,7 @@ import IskraDesign
 ///
 /// **The way out is always handed in, never `@Environment(\.dismiss)`.** Half of these screens sit
 /// in the sidebar column's stack, where reading `dismiss` hangs macOS 26 (see `SettingsView.onClose`
-/// and CLAUDE.md) — so the screen that pushed one owns the flag that pushed it, and clearing that
+/// and AGENTS.md) — so the screen that pushed one owns the flag that pushed it, and clearing that
 /// flag is the way back. That is also why rows that push such a screen are `PushRow`s and not
 /// `NavigationLink`s: a link pushes onto the stack and keeps no flag anybody could clear.
 extension View {

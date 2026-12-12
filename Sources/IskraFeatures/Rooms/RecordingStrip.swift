@@ -26,7 +26,7 @@ struct RecordingStrip: View {
     /// Whether the strip is being drawn over the camera rather than in the composer, which
     /// decides what it is made of.
     ///
-    /// Not decoration — it is the Liquid Glass rule (see `CLAUDE.md`). In the composer the strip
+    /// Not decoration — it is the Liquid Glass rule (see `AGENTS.md`). In the composer the strip
     /// *is* the navigation layer, floating over the conversation, and it is glass. Over the
     /// camera it is sitting on a full-screen blur, and glass on glass is the one thing the
     /// guideline flatly forbids: the material has nothing left to refract but more material. So

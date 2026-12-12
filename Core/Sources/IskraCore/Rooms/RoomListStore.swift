@@ -973,7 +973,7 @@ public final class RoomListStore {
 
     /// How long a burst of diffs is allowed to settle before the summaries are rebuilt.
     ///
-    /// Named because it is described by name in `CLAUDE.md` — "coalesces bursts of diffs with a
+    /// Named because it is described by name in `AGENTS.md` — "coalesces bursts of diffs with a
     /// 50 ms debounce" — and a number that the documentation refers to and the code spells out by
     /// hand is a number that drifts apart from its own description.
     private static let debounce = Duration.milliseconds(50)

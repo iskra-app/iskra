@@ -1,7 +1,7 @@
 # Decisions worth knowing
 
 The reasoning behind choices that look arbitrary from the outside. The operational rules
-that follow from them are in [`CLAUDE.md`](../CLAUDE.md); this file is the *why*.
+that follow from them are in [`AGENTS.md`](../AGENTS.md); this file is the *why*.
 
 ## `matrix-org/matrix-rust-components-swift`, not the `element-hq` fork
 

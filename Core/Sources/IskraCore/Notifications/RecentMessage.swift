@@ -21,7 +21,7 @@ enum RecentMessage {
         for room in client.rooms() {
             let store = TimelineStore(room: room, ownUserID: ownUserID)
 
-            // A live timeline arrives empty and history is *fetched* — see `CLAUDE.md`. This
+            // A live timeline arrives empty and history is *fetched* — see `AGENTS.md`. This
             // is `start()` rather than a read of `rows` for that reason: without it the room
             // would look like it had never been spoken in.
             guard (try? await store.start()) != nil else {

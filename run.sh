@@ -18,7 +18,7 @@
 # CODE_SIGNING_ALLOWED=NO is never passed, and must never be added here. The build would
 # succeed, the app would install, and it would then die with SIGTRAP the moment the user
 # signed in: an unsigned app is granted none of its entitlements, so the App Group container
-# cannot be resolved. See CLAUDE.md.
+# cannot be resolved. See AGENTS.md.
 
 set -euo pipefail
 

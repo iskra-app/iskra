@@ -1,4 +1,4 @@
-# SwiftLint, written around the conventions in CLAUDE.md rather than against them.
+# SwiftLint, written around the conventions in AGENTS.md rather than against them.
 #
 # The most important thing this config does is *stay quiet* about the thing a linter would
 # normally shout at hardest: length. The long prose above every non-obvious decision is the
@@ -84,7 +84,7 @@ nesting:
   type_level: 3            # Strings.Room.Manage.* is three, and legitimately so
 
 custom_rules:
-  # 1. Sizes come from Theme. CLAUDE.md: "a view that hard-codes .padding(12) is a bug waiting
+  # 1. Sizes come from Theme. AGENTS.md: "a view that hard-codes .padding(12) is a bug waiting
   #    to drift" — and it had drifted: one play button drawn at 44 and its twin at 40, three
   #    different scrims for the same badge.
   hardcoded_layout_metric:

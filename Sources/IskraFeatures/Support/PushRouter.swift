@@ -12,7 +12,7 @@ import IskraCore
 /// finding twice.
 ///
 /// It is held here rather than in the app shell because it is a decision about screens, and the
-/// shell owns the bundle and nothing else (`CLAUDE.md`). The delegate over there forwards two
+/// shell owns the bundle and nothing else (`AGENTS.md`). The delegate over there forwards two
 /// callbacks and keeps no state.
 ///
 /// ## Why a held value and not the `ChatDirectory` slot

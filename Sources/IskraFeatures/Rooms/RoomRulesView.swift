@@ -12,7 +12,7 @@ import IskraDesign
 /// — one standing above its own rung — is shown as a fact, not as a disabled picker.
 ///
 /// No `@Environment(\.dismiss)` here: this screen can sit in the sidebar's stack on the Mac, where
-/// reading it alongside a push of its own hangs the window. See CLAUDE.md.
+/// reading it alongside a push of its own hangs the window. See AGENTS.md.
 struct RoomRulesView: View {
     let details: RoomDetailsStore
 
