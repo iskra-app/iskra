@@ -1091,7 +1091,7 @@ public final class RoomListStore {
             let toAsk = batch.filter { entry in
                 changed.map { $0.contains(entry.id) } ?? true || summaryCache[entry.id] == nil
             }
-            let answers = toAsk.isEmpty ? [:] : await Self.ask(toAsk.map { ($0.id, $0.room, drafts[$0.id] == nil) })
+            let answers = toAsk.isEmpty ? [:] : await Self.ask(toAsk.map { ($0.id, $0.room, drafts[$0.id] == nil) }, ownUserID: ownUserID)
             guard isCurrent() else { return }
 
             let asked = Set(toAsk.map(\.id))
@@ -1134,11 +1134,12 @@ public final class RoomListStore {
         let latest: LatestEventValue
         /// Only when asked for: `.none` is "not asked", `.some(nil)` is "asked, and there is none".
         let draft: String??
+        let cachedFaces: [RoomFace]
     }
 
     /// Asks about every room in `rooms` at once, off the main actor, and hands back what each
     /// said. A room whose `roomInfo()` fails is simply missing from the answer.
-    nonisolated private static func ask(_ rooms: [(id: String, room: Room, wantsDraft: Bool)]) async
+    nonisolated private static func ask(_ rooms: [(id: String, room: Room, wantsDraft: Bool)], ownUserID: String) async
         -> [String: UnsafeTransfer<Answer>] {
         await withTaskGroup(of: (String, UnsafeTransfer<Answer>?).self) { group in
             for (id, room, wantsDraft) in rooms {
@@ -1151,7 +1152,8 @@ public final class RoomListStore {
                             .trimmingCharacters(in: .whitespacesAndNewlines)
                         draft = .some(saved?.isEmpty == false ? saved : nil)
                     }
-                    return (id, UnsafeTransfer(value: Answer(info: info, latest: latest, draft: draft)))
+                    let faces = await info.cachedGroupFaces(in: room, besides: ownUserID)
+                    return (id, UnsafeTransfer(value: Answer(info: info, latest: latest, draft: draft, cachedFaces: faces)))
                 }
             }
 
@@ -1240,7 +1242,7 @@ public final class RoomListStore {
                                   lastActivity: activity,
                                   lastMessageKind: kind,
                                   lastMessageMark: mark,
-                                  isMuted: mutedRoomIDs.contains(info.id))
+                                  isMuted: mutedRoomIDs.contains(info.id), cachedFaces: answer.cachedFaces)
         summary?.draft = drafts[info.id] ?? nil
         summary?.lastSender = sender
         return summary

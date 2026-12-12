@@ -64,7 +64,7 @@ struct RoomEditView: View {
                 // nothing there the name field itself went up under the toolbar.
                 Section {
                     RoomAvatar(name: details.name, url: details.avatarURL,
-                               size: Theme.Size.avatarProfile, seed: details.avatarSeed)
+                               size: Theme.Size.avatarProfile, seed: details.avatarSeed, faces: details.faces)
                         .frame(maxWidth: .infinity)
                         .padding(.bottom, Theme.Spacing.roomy)
                         .profileHeaderRow()

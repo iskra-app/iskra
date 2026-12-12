@@ -142,6 +142,7 @@ public final class TimelineStore {
     private let room: Room
     /// Who runs a search within the room (`makeSearch`) — the session's client; `nil` where there is none.
     private let searchClient: Client?
+    private var cachedGroupFaces: [RoomFace] = []
     private let ownUserID: String
     private var timeline: Timeline?
 
@@ -386,7 +387,9 @@ public final class TimelineStore {
         let generation = self.generation
 
         if let info = try? await withTimeout(Self.sdkTimeout, operation: { [room] in try await room.roomInfo() }) {
+            let cached = await info.cachedGroupFaces(in: room, besides: ownUserID)
             guard generation == self.generation else { return }
+            cachedGroupFaces = cached
             adopt(info)
         }
 
@@ -594,7 +597,7 @@ public final class TimelineStore {
         // And the seed for the stand-in face, from the same place and by the same rule, so the
         // creature in the header is the creature in the chat list rather than a second one.
         roomAvatarSeed = info.avatarSeed(besides: ownUserID)
-        roomFaces = info.kind == .group ? info.faces(besides: ownUserID) : []
+        roomFaces = info.kind == .group ? info.faces(besides: ownUserID, cached: cachedGroupFaces) : []
         memberCount = Int(info.joinedMembersCount)
         pinnedEventIDs = info.pinnedEventIds
         // The heroes are the people the server names to describe a room that has no

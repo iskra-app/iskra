@@ -52,6 +52,7 @@ struct Avatar: View {
     /// creature makes no sense — a space is not a person — and nil is also what turns the feature
     /// off at a call site: no seed, no creature, initials as before.
     var seed: String?
+    var usesMixedMode = false
 
     @Environment(\.mediaLoader) private var loader
     @AppStorage(BetaFeatures.blobatarKey, store: BetaFeatures.faceStore) private var blobatarEnabled = BetaFeatures.blobatarByDefault
@@ -88,7 +89,7 @@ struct Avatar: View {
     /// actually set — which is a thing to ask for and never a default, and is also the only way
     /// to see this feature at all in an account where everybody has a face already.
     private var drawsBlobatar: Bool {
-        Self.drawsBlobatar(enabled: blobatarEnabled, forced: forceBlobatar, seed: seed, hasPicture: shown != nil)
+        Self.drawsBlobatar(enabled: usesMixedMode || blobatarEnabled, forced: !usesMixedMode && forceBlobatar, seed: seed, hasPicture: shown != nil)
     }
 
     /// The same decision, for a face drawn somewhere a `.task` never runs — the QR card, which is
@@ -133,7 +134,7 @@ struct Avatar: View {
         // Nothing to fetch when a creature is going to be drawn over it anyway. Worth saying out
         // loud, because the alternative — download the photograph and then hide it — is what this
         // would do by itself, and it would be a switch that quietly costs a person their data.
-        guard !(forceBlobatar && blobatarEnabled && seed != nil) else { return }
+        guard usesMixedMode || !(forceBlobatar && blobatarEnabled && seed != nil) else { return }
         guard let url, let loader else { return }
 
         // Cached across every row that shows the same face — and there are many: one person

@@ -291,6 +291,7 @@ public final class RoomDetailsStore {
     public private(set) var hasLeft = false
 
     private let room: Room
+    private var cachedGroupFaces: [RoomFace] = []
     private let ownUserID: String
 
     /// The room's other addresses, kept so that changing the main one does not drop them.
@@ -490,6 +491,8 @@ public final class RoomDetailsStore {
             return false
         }
 
+        let cached = await info.cachedGroupFaces(in: room, besides: ownUserID)
+        cachedGroupFaces = cached
         adopt(info)
         return true
     }
@@ -507,7 +510,7 @@ public final class RoomDetailsStore {
         // `RoomInfo.pictureURL` — a one-to-one room almost never has an avatar of its own.
         avatarURL = info.pictureURL(besides: ownUserID)
         avatarSeed = info.avatarSeed(besides: ownUserID)
-        faces = info.kind == .group ? info.faces(besides: ownUserID) : []
+        faces = info.kind == .group ? info.faces(besides: ownUserID, cached: cachedGroupFaces) : []
         privacy = PrivacyStatus(info.encryptionState)
         kind = info.kind
         isOneToOne = info.isOneToOne

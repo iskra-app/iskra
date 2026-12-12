@@ -119,11 +119,16 @@ extension RoomInfo {
     /// a group looks like the people in it. Three, because a fourth in a 44-point circle is a
     /// smudge, and in that order, because the server's order is stable and a cluster that
     /// reshuffles itself between syncs reads as a glitch.
-    func faces(besides ownUserID: String?) -> [RoomFace] {
-        heroes
+    func faces(besides ownUserID: String?, cached: [RoomFace] = []) -> [RoomFace] {
+        let others = heroes
             .filter { $0.userId != ownUserID }
-            .prefix(3)
+            .prefix(4)
             .map { RoomFace(id: $0.userId, name: $0.displayName ?? $0.userId, avatarURL: $0.avatarUrl) }
+        if others.isEmpty, !cached.isEmpty { return cached }
+        if others.isEmpty, let ownUserID, !ownUserID.isEmpty {
+            return [RoomFace(id: ownUserID, name: ownUserID)]
+        }
+        return others
     }
 
     /// What a generated face for this room is computed from.
@@ -136,5 +141,21 @@ extension RoomInfo {
     func avatarSeed(besides ownUserID: String?) -> String {
         guard kind == .direct, let counterpart = counterpart(besides: ownUserID) else { return id }
         return counterpart.userId
+    }
+}
+
+extension RoomInfo {
+    /// Named rooms can have no sync heroes. Read a few joined profiles already on this device.
+    func cachedGroupFaces(in room: Room, besides ownID: String?) async -> [RoomFace] {
+        guard kind == .group, avatarUrl == nil, heroes.isEmpty,
+              let iterator = try? await room.membersNoSync() else { return [] }
+        var result: [RoomFace] = []
+        while result.count < 4, let members = iterator.nextChunk(chunkSize: 16), !members.isEmpty {
+            for member in members where member.membership == .join && !member.isServiceMember && member.userId != ownID {
+                result.append(RoomFace(id: member.userId, name: member.displayName ?? member.userId, avatarURL: member.avatarUrl))
+                if result.count == 4 { break }
+            }
+        }
+        return result
     }
 }

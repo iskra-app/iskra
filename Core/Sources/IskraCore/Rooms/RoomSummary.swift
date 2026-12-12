@@ -270,7 +270,7 @@ public struct RoomSummary: Sendable, Identifiable, Equatable, Hashable {
           lastActivity: Date?,
           lastMessageKind: PreviewKind? = nil,
           lastMessageMark: LastMessageMark? = nil,
-          isMuted: Bool = false) {
+          isMuted: Bool = false, cachedFaces: [RoomFace] = []) {
         // A room that is neither joined nor invited is not a row. Failing here rather than
         // defaulting to `.joined` is the point: a left or banned room rendered as an ordinary chat
         // is exactly the class of bug this type is being introduced to end.
@@ -287,7 +287,7 @@ public struct RoomSummary: Sendable, Identifiable, Equatable, Hashable {
         self.avatarSeed = info.avatarSeed(besides: ownUserID)
         // Only a group gathers a cluster. A personal chat falls back to the other person's
         // picture a line above this, and a space is a shelf of rooms rather than a set of people.
-        self.faces = info.kind == .group ? info.faces(besides: ownUserID) : []
+        self.faces = info.kind == .group ? info.faces(besides: ownUserID, cached: cachedFaces) : []
         self.kind = info.kind
         self.privacy = PrivacyStatus(info.encryptionState)
         // `numUnread*`, not `notificationCount`/`highlightCount`.
