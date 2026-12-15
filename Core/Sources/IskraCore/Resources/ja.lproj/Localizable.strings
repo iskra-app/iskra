@@ -147,6 +147,7 @@
 "account.staleCodeFailed" = "コードの形式は正しいのですが、このアカウントには合いません。復元コードを作り直すと、以前のコードは二度と使えなくなります。";
 
 /* The reset failed — the rare case where failure is the good news: nothing was lost. */
+"account.browserNeedsDirect" = "この操作にはブラウザの直接接続が必要です。続けるにはブリッジをオフにしてください。";
 "account.startOverFailed" = "最初からやり直せませんでした。もう一度お試しください。今のところ何も変わっていません。";
 "account.blockFailed" = "ブロックできませんでした。もう一度お試しください。";
 "account.unblockFailed" = "ブロックを解除できませんでした。もう一度お試しください。";

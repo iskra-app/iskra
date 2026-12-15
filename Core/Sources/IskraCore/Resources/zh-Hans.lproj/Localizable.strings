@@ -147,6 +147,7 @@
 "account.staleCodeFailed" = "代码格式正确，但和这个账户对不上。重新生成恢复代码后，之前的代码就永久失效了。";
 
 /* The reset failed — the rare case where failure is the good news: nothing was lost. */
+"account.browserNeedsDirect" = "此操作需要浏览器直接连接。要继续，请关闭网桥。";
 "account.startOverFailed" = "没能重新开始。请再试一次，目前一切照旧。";
 "account.blockFailed" = "没能屏蔽。请再试一次。";
 "account.unblockFailed" = "没能取消屏蔽。请再试一次。";

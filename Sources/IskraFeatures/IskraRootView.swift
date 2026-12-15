@@ -812,6 +812,9 @@ public struct IskraRootView: View {
             }
             .buttonStyle(.primaryAction)
         }
+        .overlay(alignment: .topTrailing) {
+            SignInConnectionButton(authentication: authentication, server: "")
+        }
     }
 
     /// Builds the app a new client, without signing anybody out.

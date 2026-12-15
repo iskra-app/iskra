@@ -26,9 +26,11 @@ struct SignInModelTests {
     private func model() -> SignInModel {
         let authentication = AuthenticationService(environment: AppEnvironment(storage: .standalone),
                                                    sessionStore: SessionStore(secrets: InMemorySecrets()))
-        return SignInModel(authentication: authentication) { _ in
+        let model = SignInModel(authentication: authentication) { _ in
             Issue.record("Nothing here should reach a signed-in session")
         }
+        model.begin(.signIn)
+        return model
     }
 
     @Test("typing a real server and continuing offers a way in")
@@ -41,11 +43,12 @@ struct SignInModelTests {
         await model.findServer()
 
         #expect(model.problem == nil)
-        guard case let .found(options) = model.step else {
+        switch model.step {
+        case let .methods(options), let .credentials(options, .signIn):
+            #expect(options.canUseSingleSignOn || options.supportsPassword)
+        default:
             Issue.record("Expected to reach the sign-in step, got \(model.step)")
-            return
         }
-        #expect(options.canUseSingleSignOn || options.supportsPassword)
     }
 
     @Test("a typo produces a sentence the user can act on")
@@ -55,7 +58,7 @@ struct SignInModelTests {
 
         await model.findServer()
 
-        #expect(model.step == .enteringAddress)
+        #expect(model.step == .enteringAddress(.signIn))
 
         let problem = try #require(model.problem.map { String(localized: $0) })
         // The message must be about the address, because that is what is wrong and
@@ -63,8 +66,7 @@ struct SignInModelTests {
         #expect(problem.contains("address"))
         // And it must not leak protocol vocabulary onto the screen.
         #expect(!problem.lowercased().contains("homeserver"))
-        // A block fails the same way a typo does, so the bridge is offered — where it is off.
-        #expect(model.canTryBridge == !TunnelSettings.isEnabled())
+        #expect(model.bridgeEnabled == TunnelSettings.asksForBridge())
     }
 
     /// The field starts empty — no server is chosen for anybody — and an empty one, or one of

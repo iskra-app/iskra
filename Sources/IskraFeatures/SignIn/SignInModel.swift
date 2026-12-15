@@ -2,53 +2,39 @@ import Foundation
 import Observation
 import IskraCore
 
-/// Drives the sign-in screen.
-///
-/// Matrix's sign-in story is genuinely complicated — three auth methods, servers
-/// discovered from a domain name, a browser round-trip — and none of that is the
-/// user's problem. This model absorbs it and exposes three states: the address, the door
-/// ("sign in" or "create an account", on the server that was just found) and, only where the door
-/// alone was not enough, "here's how you get in".
+/// Pick the intent before looking up the server. A browser returning to the app must never
+/// start registration again, so only an explicit submission of the address can launch it.
 @MainActor
 @Observable
 public final class SignInModel {
+    public enum Intent: Equatable { case signIn, createAccount }
     public enum Step: Equatable {
-        /// The opening screen: the server's address, and "Next".
-        case enteringAddress
-        /// The server answered: the two buttons, "sign in" and "create an account", on the same
-        /// screen, in place of the field.
-        case found(SignInOptions)
-        /// The form, where the door alone was not enough — a server with nothing but a password,
-        /// or a browser closed half way.
-        case ready(SignInOptions)
+        case welcome
+        case enteringAddress(Intent)
+        case methods(SignInOptions)
+        case credentials(SignInOptions, Intent)
     }
 
-    /// The server, as typed or as picked from `PublicServer.all`.
-    ///
-    /// It starts empty. It used to start on matrix.org, which quietly made one server's choice for
-    /// everybody and put every new account in the same place; now the question is asked, and
-    /// "Not sure which server to choose?" is right under it for the people who have no answer.
-    public var address: String = ""
-
-    /// What the visitor pressed — sign in, or make an account. Which button spins.
-    public enum Intent: Equatable { case signIn, createAccount }
-    public private(set) var pending: Intent?
-
-    private var hasSignedIn = false
-    public private(set) var step: Step = .enteringAddress
+    public private(set) var step: Step = .welcome
+    public var address: String = "" {
+        didSet {
+            if oldValue != address {
+                problem = nil
+            }
+        }
+    }
+    public var registrationCode = ""
+    public private(set) var needsCode = false
     public private(set) var isBusy = false
     /// Always a sentence, always about what the user should do next.
     public private(set) var problem: LocalizedStringResource?
-    /// Whether the problem is one the bridge might get round: the server did not answer, and the
-    /// bridge is off. A blocked server and a mistyped one fail alike from here — a block cuts the
-    /// connection, and the SDK calls that "not found" — so the offer comes with both, and says it
-    /// is about a block.
-    public private(set) var canTryBridge = false
+
+    var bridgeEnabled: Bool { TunnelSettings.asksForBridge() }
 
     public var username: String = ""
     public var password: String = ""
 
-    private let authentication: AuthenticationService
+    let authentication: AuthenticationService
     private let onSignedIn: @MainActor (UserSession) -> Void
 
     public init(authentication: AuthenticationService = AuthenticationService(),
@@ -60,12 +46,26 @@ public final class SignInModel {
     }
 
     public var canContinue: Bool {
-        !address.trimmingCharacters(in: .whitespaces).isEmpty && !isBusy
+        guard case .enteringAddress = step else { return false }
+        return !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isBusy
     }
 
-    /// The server's name as the screen shows it — what was typed, without a scheme or a slash.
+    public var canSubmit: Bool {
+        !isBusy && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty
+            && (!needsCode || !registrationCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    /// Keep the typed ID in the address field, but show and look up only its server.
+    private var accountAddress: (name: String, server: String) {
+        let typed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if typed.hasPrefix("@"), let colon = typed.firstIndex(of: ":") {
+            return (String(typed[..<colon].dropFirst()), String(typed[typed.index(after: colon)...]))
+        }
+        return ("", typed)
+    }
+
     public var serverName: String {
-        var name = address.trimmingCharacters(in: .whitespaces)
+        var name = accountAddress.server
         for prefix in ["https://", "http://"] where name.lowercased().hasPrefix(prefix) {
             name.removeFirst(prefix.count)
         }
@@ -73,92 +73,89 @@ public final class SignInModel {
         return name
     }
 
-    /// The options of the server that was found, on either of the two steps past the address.
-    private var options: SignInOptions? {
-        switch step {
-        case .enteringAddress: nil
-        case let .found(options), let .ready(options): options
-        }
+    public func begin(_ intent: Intent) {
+        guard step == .welcome, !isBusy else { return }
+        step = .enteringAddress(intent)
     }
 
-    /// One of the two buttons that replace the field once the server is found.
-    ///
-    /// Signing in, on a server with a sign-in page of its own, goes straight to it — no second
-    /// screen asking which way in. Only a server with nothing but a password gets a form, and a
-    /// browser closed half way brings up the same quiet second screen, with the way back to the
-    /// browser and the password beside it. Making an account goes to the server's page for it,
-    /// and says so plainly where the server has none.
-    ///
-    /// The server is not looked up again: "Next" did that, and the attempt it started is still
-    /// open — which is also why a browser closed half way leaves it open rather than cancelling
-    /// it, so the next press goes straight back to the browser.
-    public func begin(_ intent: Intent) async {
-        guard !isBusy, let options else { return }
-        pending = intent
-        defer { pending = nil }
-
+    public func findServer() async {
+        guard case let .enteringAddress(intent) = step, canContinue else { return }
+        let account = accountAddress
+        if address.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("@"),
+           intent == .createAccount || account.name.isEmpty || account.server.isEmpty {
+            problem = Strings.SignIn.Problem.notFound
+            return
+        }
+        guard let options = await lookUp(account.server) else { return }
         switch intent {
         case .signIn:
-            if options.canUseSingleSignOn {
-                await continueWithSingleSignOn()
-                if !hasSignedIn, problem == nil || options.supportsPassword {
-                    step = .ready(options)
-                }
+            username = account.name
+            if options.canUseSingleSignOn && !bridgeEnabled {
+                step = .methods(options)
+            } else if options.supportsPassword {
+                step = .credentials(options, .signIn)
             } else {
-                step = .ready(options)
+                problem = Strings.SignIn.Problem.browserNeedsDirect
             }
-
         case .createAccount:
-            guard options.supportsRegistration else {
+            if options.supportsOAuth && options.supportsRegistration {
+                await inBrowser(registering: true) { try await self.authentication.registrationURL() }
+            } else if options.canTryPasswordRegistration {
+                step = .credentials(options, .createAccount)
+            } else {
                 problem = Strings.SignIn.Problem.noRegistration
-                return
             }
-            await createAccount()
         }
     }
 
-    /// "Next": looks up the address the user typed and works out how they can sign in.
-    public func findServer() async {
-        guard canContinue else { return }
-        if let options = await lookUp() { step = .found(options) }
+    public func usePassword() {
+        guard !isBusy, case let .methods(options) = step, options.supportsPassword else { return }
+        problem = nil
+        step = .credentials(options, .signIn)
     }
 
-    /// From the form back to the two buttons. The server is the same one, so the attempt stays.
-    public func back() {
-        guard let options else { return }
-        step = .found(options)
+    /// Within one server we can reuse the attempt. Returning to the address closes it.
+    public func back() async {
+        guard !isBusy else { return }
+        clearForm()
         problem = nil
+        switch step {
+        case .welcome: return
+        case .enteringAddress:
+            step = .welcome
+        case .methods:
+            step = .enteringAddress(.signIn)
+        case let .credentials(options, intent):
+            if intent == .signIn && options.canUseSingleSignOn && !bridgeEnabled {
+                username = accountAddress.name
+                step = .methods(options)
+                return
+            }
+            step = .enteringAddress(intent)
+        }
+        isBusy = true
+        await authentication.cancelSignIn()
+        isBusy = false
+    }
+
+    private func clearForm() {
         username = ""
         password = ""
+        registrationCode = ""
+        needsCode = false
     }
 
-    /// "Turn on the bridge and try again": the switch in Settings → Connection, flipped from here,
-    /// and the same lookup again.
-    ///
-    /// It is the device's switch and not a one-off for this attempt — an account reached through
-    /// the bridge has to keep being reached through it. `changed` is posted for the account that
-    /// may be open under "Add account", which goes through the bridge from now on as well.
-    public func tryThroughBridge() async {
-        guard canTryBridge, !isBusy else { return }
-        TunnelSettings.store.set(true, forKey: TunnelSettings.enabledKey)
-        NotificationCenter.default.post(name: TunnelSettings.changed, object: nil)
-        await findServer()
-    }
-
-    private func lookUp() async -> SignInOptions? {
+    private func lookUp(_ server: String) async -> SignInOptions? {
         isBusy = true
         problem = nil
-        canTryBridge = false
         defer { isBusy = false }
 
         do {
-            return try await authentication.startSignIn(homeserverAddress: address.trimmingCharacters(in: .whitespaces))
+            return try await authentication.startSignIn(homeserverAddress: server)
         } catch AuthenticationError.homeserverNotFound {
             problem = Strings.SignIn.Problem.notFound
-            canTryBridge = !TunnelSettings.isEnabled()
         } catch AuthenticationError.homeserverUnreachable {
             problem = Strings.SignIn.Problem.unreachable
-            canTryBridge = !TunnelSettings.isEnabled()
         } catch AuthenticationError.noSupportedSignInMethod {
             problem = Strings.SignIn.Problem.unsupportedMethod
         } catch AuthenticationError.storageUnavailable {
@@ -173,35 +170,22 @@ public final class SignInModel {
             problem = Strings.SignIn.Problem.bridgeUnavailable
         } catch {
             problem = Strings.SignIn.Problem.unreachable
-            canTryBridge = !TunnelSettings.isEnabled()
         }
         return nil
     }
 
     /// Opens the browser for single sign-on and waits for it to come back.
     public func continueWithSingleSignOn() async {
-        await inBrowser { try await self.authentication.singleSignOnURL() }
+        guard !isBusy, case .methods = step else { return }
+        await inBrowser(registering: false) { try await self.authentication.singleSignOnURL() }
     }
 
-    /// Opens the browser to *make* an account rather than sign in to one.
-    ///
-    /// The same trip, and the same way home: the server redirects to the same callback, and
-    /// `completeSingleSignOn` finishes it without caring which of the two happened. Past this point
-    /// a brand-new account and a ten-year-old one are the same thing, which is why there is no
-    /// second completion path.
-    public func createAccount() async {
-        await inBrowser { try await self.authentication.registrationURL() }
-    }
-
-    /// The browser round-trip that signing in and registering have in common.
-    ///
-    /// Every failure here used to arrive as the same sentence — "that sign-in didn't complete" — and
-    /// nothing was written down, so a browser that closed itself the instant it opened looked exactly
-    /// like a server that refused the code. It was in fact the first of those, for weeks, and the
-    /// screen had no way to say so. The three steps are told apart now, and each says which one it
-    /// was in the log. The *user* still gets one sentence, because there is only one thing they can
-    /// do about any of them; the developer gets three.
-    private func inBrowser(_ address: @escaping () async throws -> URL) async {
+    private func inBrowser(registering: Bool, _ address: @escaping () async throws -> URL) async {
+        let incomplete = registering ? Strings.SignIn.Problem.registrationIncomplete : Strings.SignIn.Problem.ssoIncomplete
+        guard !TunnelSettings.asksForBridge() else {
+            problem = Strings.SignIn.Problem.browserNeedsDirect
+            return
+        }
         isBusy = true
         problem = nil
         defer { isBusy = false }
@@ -209,9 +193,12 @@ public final class SignInModel {
         let url: URL
         do {
             url = try await address()
+        } catch AccountActionFailure.browserNeedsDirect {
+            problem = Strings.SignIn.Problem.browserNeedsDirect
+            return
         } catch {
             Log.session.error("could not work out where to send the browser: \(Log.describe(error), privacy: .public)")
-            problem = Strings.SignIn.Problem.ssoIncomplete
+            problem = incomplete
             return
         }
 
@@ -219,76 +206,94 @@ public final class SignInModel {
         do {
             let scheme = URL(string: AppEnvironment.default.oauthRedirectURI)?.scheme
             callback = try await WebAuthentication.run(url: url, callbackScheme: scheme)
+        } catch AccountActionFailure.browserNeedsDirect {
+            problem = Strings.SignIn.Problem.browserNeedsDirect
+            return
         } catch is CancellationError {
             // The user closed the browser. Not an error, and not worth a message.
             return
         } catch {
             // The error, not the URL: a callback URL carries the authorization code.
             Log.session.error("the browser did not come back: \(Log.describe(error), privacy: .public)")
-            problem = Strings.SignIn.Problem.ssoIncomplete
+            problem = incomplete
             return
         }
 
         do {
             let session = try await authentication.completeSingleSignOn(callbackURL: callback)
-            await finish(with: session)
+            finish(with: session)
         } catch AuthenticationError.alreadySignedIn {
             alreadyOnTheDevice()
         } catch {
             Log.session.error("the server would not finish the sign-in: \(Log.describe(error), privacy: .public)")
-            problem = Strings.SignIn.Problem.ssoIncomplete
+            problem = incomplete
         }
     }
 
-    public func signInWithPassword() async {
+    public func submitCredentials() async {
+        guard case let .credentials(options, intent) = step, canSubmit else { return }
         isBusy = true
         problem = nil
+        defer {
+            isBusy = false
+            password = ""
+            registrationCode = ""
+        }
+
+        var name = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        if intent == .createAccount {
+            do {
+                name = try await authentication.registerWithPassword(
+                    username: name, password: password,
+                    code: registrationCode.trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+            } catch let failure as RegistrationError {
+                switch failure {
+                case .closed, .unsupportedCheck:
+                    clearForm()
+                    step = .enteringAddress(.createAccount)
+                    problem = failure == .closed ? Strings.SignIn.Problem.registrationClosed : Strings.SignIn.Problem.registrationCheck
+                case .codeRequired, .invalidCode:
+                    needsCode = true
+                    problem = failure == .codeRequired ? Strings.SignIn.Problem.codeRequired : Strings.SignIn.Problem.invalidCode
+                case .nameTaken: problem = Strings.SignIn.Problem.nameTaken
+                case .rejected: problem = Strings.SignIn.Problem.registrationRejected
+                case .incomplete: problem = Strings.SignIn.Problem.registrationIncomplete
+                }
+                return
+            } catch {
+                problem = Strings.SignIn.Problem.unreachable
+                return
+            }
+        }
 
         do {
-            let session = try await authentication.signIn(username: username, password: password)
-            // The password has done its job; do not keep it in memory a moment longer.
-            password = ""
-            await finish(with: session)
+            let session = try await authentication.signIn(username: name, password: password)
+            clearForm()
+            finish(with: session)
         } catch AuthenticationError.alreadySignedIn {
-            isBusy = false
-            password = ""
             alreadyOnTheDevice()
         } catch {
-            isBusy = false
-            password = ""
-            problem = Strings.SignIn.Problem.badCredentials
+            if intent == .createAccount {
+                // A second submission must log in, never try to create the account again.
+                step = .credentials(options, .signIn)
+                needsCode = false
+                username = name
+                problem = Strings.SignIn.Problem.accountCreated
+            } else {
+                problem = Strings.SignIn.Problem.badCredentials
+            }
         }
     }
 
-    /// Signed in to somebody who was already here. The attempt is gone — the service logged the
-    /// new device out again — so the screen goes back to the address, saying why.
     private func alreadyOnTheDevice() {
-        step = .enteringAddress
-        username = ""
-        password = ""
+        step = .enteringAddress(.signIn)
+        clearForm()
         problem = Strings.SignIn.Problem.alreadySignedIn
     }
 
-    /// Back to the address, to change it. What was typed stays, to be corrected rather than
-    /// typed again.
-    public func startOver() async {
-        await authentication.cancelSignIn()
-        step = .enteringAddress
-        problem = nil
-        canTryBridge = false
-        username = ""
-        password = ""
-    }
-
-    /// Signed in. The screen above is handed the session and takes the app into it.
-    ///
-    /// It used to be handed a `Client` — the SDK's own type — and build the session itself, which
-    /// is why this file used to `import MatrixRustSDK` for exactly one word. The sign-in screen has
-    /// no business naming a Matrix type, and now it does not: `AuthenticationService` hands back a
-    /// `UserSession` and the client never leaves `IskraCore`.
-    private func finish(with session: UserSession) async {
+    private func finish(with session: UserSession) {
         isBusy = false
-        hasSignedIn = true
         onSignedIn(session)
     }
 }

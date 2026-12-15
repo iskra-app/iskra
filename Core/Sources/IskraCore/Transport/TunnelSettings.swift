@@ -49,6 +49,15 @@ public enum TunnelSettings {
         retireBridgeList(shared)
     }()
 
+    /// The nonempty invalid marker keeps routing closed without persisting an invalid draft.
+    public static func saveAddress(_ text: String, in defaults: UserDefaults = store) {
+        switch BridgeAddress.publicKey(from: text) {
+        case .success: defaults.set(text.trimmingCharacters(in: .whitespacesAndNewlines), forKey: addressKey)
+        case .failure(.empty): defaults.set("", forKey: addressKey)
+        case .failure: defaults.set("?", forKey: addressKey)
+        }
+    }
+
     /// The bridge in use under the retired keys, carried into the address field: somebody who had
     /// picked a bridge of their own keeps it. A public one was only ever `defaultAddress`, which
     /// an untouched field already means.

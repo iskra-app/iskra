@@ -395,10 +395,6 @@
 
 "signIn.problem.unreachable" = "このアドレスに接続できませんでした。接続を確認して、もう一度お試しください。";
 "signIn.problem.bridgeUnavailable" = "ブリッジを起動できませんでした。ブリッジがオンの間、Iskra は直接接続しません。接続設定でブリッジのアドレスとリレーを確認してください。";
-/* Under "couldn't reach the server", when the bridge is off: the bridge as a second route. */
-"signIn.bridgeOffer" = "直接つながらない場合は、ブリッジ経由をお試しください。";
-/* The button under it: switches the bridge on and looks the server up again. */
-"signIn.tryThroughBridge" = "ブリッジをオンにして再試行";
 
 "signIn.problem.unsupportedMethod" = "このサービスは、Iskra がまだ対応していないサインイン方法を使っています。";
 
@@ -437,6 +433,21 @@
 "signIn.whereIsAccount" = "アカウントはどこにありますか？";
 
 "signIn.whereIsAccountHelp" = "アカウントがあるサーバー、またはアカウントを作りたいサーバーのアドレスを入力してください。";
+"signIn.addressHelp" = "サーバーのアドレスか Matrix ID（例：@anna:example.org）を入力してください。";
+"signIn.whereToRegister" = "どこにアカウントを作成しますか？";
+"signIn.registrationHelp" = "サーバーのアドレスを入力するか、リストから選んでください。";
+"signIn.serverAddress" = "サーバーのアドレス";
+"signIn.registerOn" = "%@ の新規アカウント";
+"signIn.registrationCode" = "招待コード";
+"signIn.problem.nameTaken" = "このユーザー名はすでに使われています。別の名前を選んでください。";
+"signIn.problem.registrationRejected" = "サーバーが登録を拒否しました。ユーザー名とパスワードをご確認ください。";
+"signIn.problem.codeRequired" = "登録には招待コードが必要です。サーバー管理者にお問い合わせください。";
+"signIn.problem.invalidCode" = "招待コードが無効です。コードを確認して、もう一度お試しください。";
+"signIn.problem.registrationClosed" = "このサーバーでは登録を受け付けていません。別のサーバーを選んでください。";
+"signIn.problem.registrationCheck" = "このサーバーで必要な認証には、Iskra はまだ対応していません。サーバーのサイトで登録するか、別のサーバーを選んでください。";
+"signIn.problem.accountCreated" = "アカウントを作成しました。自動ログインに失敗しました。新しいパスワードでログインしてください。";
+"signIn.problem.registrationIncomplete" = "登録が完了しませんでした。もう一度お試しください。";
+"signIn.problem.browserNeedsDirect" = "サーバーはブラウザでページを開きます。続けるには最初の画面に戻り、右上のメニューでブリッジをオフにしてください。";
 
 "room.attachPhoto" = "写真またはビデオ";
 

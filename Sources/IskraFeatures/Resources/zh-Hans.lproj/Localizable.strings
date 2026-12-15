@@ -395,10 +395,6 @@
 
 "signIn.problem.unreachable" = "无法连接到这个地址。请检查网络后再试一次。";
 "signIn.problem.bridgeUnavailable" = "网桥没有启动，而在网桥开启时，Iskra 不会直接连接。请在连接设置中检查网桥地址和中继。";
-/* Under "couldn't reach the server", when the bridge is off: the bridge as a second route. */
-"signIn.bridgeOffer" = "如果无法直接连接，请尝试通过网桥连接。";
-/* The button under it: switches the bridge on and looks the server up again. */
-"signIn.tryThroughBridge" = "开启网桥并重试";
 
 "signIn.problem.unsupportedMethod" = "该服务使用的登录方式 Iskra 暂不支持。";
 
@@ -437,6 +433,21 @@
 "signIn.whereIsAccount" = "您的账户在哪里？";
 
 "signIn.whereIsAccountHelp" = "请输入您账户所在的服务器地址，或您想创建账户的服务器地址。";
+"signIn.addressHelp" = "请输入服务器地址或您的 Matrix ID，例如 @anna:example.org。";
+"signIn.whereToRegister" = "您想在哪个服务器上创建账号？";
+"signIn.registrationHelp" = "请输入服务器地址，或从列表中选择一个服务器。";
+"signIn.serverAddress" = "服务器地址";
+"signIn.registerOn" = "在 %@ 上创建账号";
+"signIn.registrationCode" = "邀请码";
+"signIn.problem.nameTaken" = "此用户名已被使用。请选择其他用户名。";
+"signIn.problem.registrationRejected" = "服务器拒绝了注册请求。请检查您的用户名和密码。";
+"signIn.problem.codeRequired" = "注册需要邀请码。请联系服务器管理员获取。";
+"signIn.problem.invalidCode" = "邀请码无效。请检查后重试。";
+"signIn.problem.registrationClosed" = "此服务器已关闭注册。请选择其他服务器。";
+"signIn.problem.registrationCheck" = "Iskra 暂不支持此服务器要求的验证方式。请尝试在服务器网站上注册，或选择其他服务器。";
+"signIn.problem.accountCreated" = "账号已创建。自动登录失败，请使用新密码登录。";
+"signIn.problem.registrationIncomplete" = "注册未完成。请重试。";
+"signIn.problem.browserNeedsDirect" = "服务器会在浏览器中打开页面。要继续，请返回第一个界面，在右上角的菜单中关闭网桥。";
 
 "room.attachPhoto" = "照片或视频";
 

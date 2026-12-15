@@ -54,6 +54,7 @@ public enum CoreStrings {
         public static let restoreFailed = LocalizedStringResource("account.restoreFailed", bundle: bundle)
         /// A code that is genuine and no longer opens anything. See `AccountActionFailure.staleCode`.
         public static let staleCodeFailed = LocalizedStringResource("account.staleCodeFailed", bundle: bundle)
+        public static let browserNeedsDirect = LocalizedStringResource("account.browserNeedsDirect", bundle: bundle)
         public static let startOverFailed = LocalizedStringResource("account.startOverFailed", bundle: bundle)
         /// A block (Matrix's ignore) that would not take, or would not lift.
         public static let blockFailed = LocalizedStringResource("account.blockFailed", bundle: bundle)

@@ -147,6 +147,7 @@
 "account.staleCodeFailed" = "Der Code ist richtig aufgebaut und passt trotzdem nicht zu diesem Konto. Das passiert, wenn ein Wiederherstellungscode neu erstellt wurde: Der vorherige funktioniert dann nie wieder.";
 
 /* The reset failed — the rare case where failure is the good news: nothing was lost. */
+"account.browserNeedsDirect" = "Dieser Vorgang erfordert eine direkte Browserverbindung. Schalten Sie die Bridge aus, um fortzufahren.";
 "account.startOverFailed" = "Neustart hat nicht geklappt. Versuchen Sie es noch einmal, vorerst ist alles wie vorher.";
 "account.blockFailed" = "Blockieren hat nicht geklappt. Versuchen Sie es noch einmal.";
 "account.unblockFailed" = "Entsperren hat nicht geklappt. Versuchen Sie es noch einmal.";

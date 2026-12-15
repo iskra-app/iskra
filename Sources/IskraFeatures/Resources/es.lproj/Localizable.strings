@@ -395,10 +395,6 @@
 
 "signIn.problem.unreachable" = "No se ha podido conectar con esa dirección. Compruebe la conexión e inténtelo de nuevo.";
 "signIn.problem.bridgeUnavailable" = "El puente no ha arrancado, e Iskra no irá directamente mientras el puente esté activado. Compruebe la dirección del puente y los relays en los ajustes de conexión.";
-/* Under "couldn't reach the server", when the bridge is off: the bridge as a second route. */
-"signIn.bridgeOffer" = "Si la conexión directa no funciona, pruebe a través de un puente.";
-/* The button under it: switches the bridge on and looks the server up again. */
-"signIn.tryThroughBridge" = "Activar el puente e intentarlo de nuevo";
 
 "signIn.problem.unsupportedMethod" = "Este servicio usa una forma de iniciar sesión que Iskra aún no admite.";
 
@@ -437,6 +433,21 @@
 "signIn.whereIsAccount" = "¿Dónde está su cuenta?";
 
 "signIn.whereIsAccountHelp" = "Escriba la dirección del servidor donde tiene su cuenta o donde quiere crearla.";
+"signIn.addressHelp" = "Escriba la dirección de su servidor o su ID de Matrix, por ejemplo @anna:example.org.";
+"signIn.whereToRegister" = "¿Dónde quiere crear su cuenta?";
+"signIn.registrationHelp" = "Escriba la dirección de un servidor o elija uno de la lista.";
+"signIn.serverAddress" = "Dirección del servidor";
+"signIn.registerOn" = "Nueva cuenta en %@";
+"signIn.registrationCode" = "Código de invitación";
+"signIn.problem.nameTaken" = "Este nombre de usuario ya está en uso. Elija otro.";
+"signIn.problem.registrationRejected" = "El servidor rechazó el registro. Compruebe su nombre de usuario y contraseña.";
+"signIn.problem.codeRequired" = "Necesita un código de invitación para registrarse. Pídaselo al administrador del servidor.";
+"signIn.problem.invalidCode" = "El código de invitación no es válido. Compruébelo e inténtelo de nuevo.";
+"signIn.problem.registrationClosed" = "El registro está cerrado en este servidor. Elija otro servidor.";
+"signIn.problem.registrationCheck" = "Iskra aún no admite la verificación que exige el servidor. Intente registrarse en su sitio web o elija otro servidor.";
+"signIn.problem.accountCreated" = "Su cuenta se ha creado. No se pudo iniciar sesión automáticamente. Inicie sesión con su nueva contraseña.";
+"signIn.problem.registrationIncomplete" = "No se completó el registro. Inténtelo de nuevo.";
+"signIn.problem.browserNeedsDirect" = "El servidor abre una página en el navegador. Para continuar, vuelva a la primera pantalla y desactive el puente en el menú superior derecho.";
 
 "room.attachPhoto" = "Foto o vídeo";
 

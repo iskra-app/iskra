@@ -2,25 +2,14 @@ import SwiftUI
 import IskraCore
 import IskraDesign
 
-/// The first thing anyone sees.
-///
-/// The copy here is doing real work. A person arriving at a Matrix client is
-/// typically asked for a "homeserver URL", which is a sentence that means nothing to
-/// them. Here it is asked plainly — where is your account, or where do you want it — with
-/// "Not sure which server to choose?" right under the field for everybody who has no answer, and
-/// the two buttons, sign in and create an account, appearing in its place once the server is found.
+/// Server discovery is shared, but only a new account needs a list of public servers.
 public struct SignInView: View {
     @State private var model: SignInModel
     @FocusState private var focus: Field?
+    @State private var isPickingServer = false
+    @State private var isReadingAboutMatrix = false
 
-    private enum Field { case address, username, password }
-
-    /// Whether the visitor has asked for the password form on a server that also has OAuth.
-    ///
-    /// Only ever true because somebody said so out loud. It is not remembered between launches and
-    /// it is not guessed at: the default is the way in that works for almost everybody, and the
-    /// other one is a door you have to open.
-    @State private var isUsingPassword = false
+    private enum Field { case address, username, password, code }
 
     /// - Parameters:
     ///   - authentication: who to sign in with. Only ever not the default under `--mock-signin`,
@@ -39,11 +28,17 @@ public struct SignInView: View {
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(spacing: Theme.Spacing.generous) {
+                        if model.step != .welcome { backButton }
                         switch model.step {
-                        case .enteringAddress, .found:
-                            door
-                        case let .ready(options):
-                            signInForm(options)
+                        case .welcome:
+                            header
+                            welcome
+                        case let .enteringAddress(intent):
+                            address(intent)
+                        case let .methods(options):
+                            methods(options)
+                        case let .credentials(_, intent):
+                            credentials(intent)
                         }
                         // The foot of the form — what is scrolled to when the keyboard comes up.
                         Color.clear.frame(height: 0).id(Self.foot)
@@ -68,7 +63,12 @@ public struct SignInView: View {
         }
         .animation(.smooth, value: model.step)
         .animation(.smooth, value: model.problem)
-        .animation(.smooth, value: model.canTryBridge)
+        .overlay(alignment: .topTrailing) {
+            if model.step == .welcome {
+                SignInConnectionButton(authentication: model.authentication, server: model.serverName)
+                    .disabled(model.isBusy)
+            }
+        }
         .pageSheet(isPresented: $isPickingServer) {
             ServerPickerView { model.address = $0 }
         }
@@ -87,73 +87,71 @@ public struct SignInView: View {
         }
     }
 
-    // MARK: - The door
-
-    /// Whether the list of public servers is open.
-    @State private var isPickingServer = false
-
-    /// Whether "What is Matrix?" is open.
-    @State private var isReadingAboutMatrix = false
-
-    /// The opening screen: the app, a sentence, and under them first the address with "Next", then —
-    /// in the same place, once the server has answered — the two buttons every messenger's first
-    /// screen has.
-    ///
-    /// It once opened on matrix.org already filled in, with "Change" in small print. That made the
-    /// choice for everybody, and the server it made it for is not reachable from everywhere; so the
-    /// field is empty, and the help for people who have never heard the word "server" is a button
-    /// right under it, not a paragraph above it.
-    private var door: some View {
-        VStack(spacing: Theme.Spacing.generous) {
-            Spacer(minLength: Theme.Spacing.generous)
-
-            header
-
-            Spacer(minLength: Theme.Spacing.generous)
-
-            if case .found = model.step {
-                choice
-            } else {
-                address
-            }
+    private var backButton: some View {
+        Button {
+            Task { await model.back() }
+        } label: {
+            Label(String(app: Strings.SignIn.back), systemImage: "chevron.backward")
+                .font(.body.weight(.medium))
         }
+        .buttonStyle(.plain)
+        .foregroundStyle(.tint)
+        .disabled(model.isBusy)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The field, "Next", the way to the list of servers, and the link to what Matrix is.
-    private var address: some View {
+    private var welcome: some View {
         VStack(spacing: Theme.Spacing.normal) {
-            VStack(alignment: .leading, spacing: Theme.Spacing.close) {
-                Text(Strings.SignIn.whereIsAccount)
-                    .font(.headline)
-
-                Text(Strings.SignIn.whereIsAccountHelp)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                TextField(String(app: Strings.SignIn.addressPlaceholder), text: $model.address)
-                    .textContentType(.URL)
-                    #if !os(macOS)
-                    .textInputAutocapitalization(.never)
-                    .keyboardType(.URL)
-                    #endif
-                    .autocorrectionDisabled()
-                    .focused($focus, equals: .address)
-                    .submitLabel(.next)
-                    .onSubmit { Task { await model.findServer() } }
-                    .disabled(model.isBusy)
-                    .entryField()
-                    .accessibilityLabel(Text(Strings.SignIn.addressLabel))
+            Button { model.begin(.signIn) } label: {
+                Text(Strings.SignIn.signIn).frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            if let problem = model.problem {
-                problemPanel(problem)
+            .buttonStyle(.glassAction)
+            Button { model.begin(.createAccount) } label: {
+                Text(Strings.SignIn.createAccount).frame(maxWidth: .infinity)
             }
+            .buttonStyle(.glassSecondary)
+            aboutMatrixButton
+        }
+        .disabled(model.isBusy)
+    }
 
-            if model.canTryBridge {
-                bridgeOffer
-            }
+    private var aboutMatrixButton: some View {
+        Button(String(app: Strings.SignIn.whatIsMatrix)) {
+            isReadingAboutMatrix = true
+        }
+        .font(.footnote)
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .padding(.top, Theme.Spacing.close)
+        .frame(maxWidth: .infinity)
+        .disabled(model.isBusy)
+    }
+
+    private func address(_ intent: SignInModel.Intent) -> some View {
+        let creating = intent == .createAccount
+        return VStack(alignment: .leading, spacing: Theme.Spacing.normal) {
+            Text(creating ? Strings.SignIn.whereToRegister : Strings.SignIn.whereIsAccount)
+                .font(.largeTitle.bold())
+                .fixedSize(horizontal: false, vertical: true)
+            Text(creating ? Strings.SignIn.registrationHelp : Strings.SignIn.addressHelp)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField(String(app: Strings.SignIn.addressPlaceholder), text: $model.address)
+                .textContentType(.URL)
+                #if !os(macOS)
+                .textInputAutocapitalization(.never)
+                .keyboardType(creating ? .URL : .emailAddress)
+                #endif
+                .autocorrectionDisabled()
+                .focused($focus, equals: .address)
+                .submitLabel(.next)
+                .onSubmit { Task { await model.findServer() } }
+                .disabled(model.isBusy)
+                .entryField()
+                .accessibilityLabel(Text(creating ? Strings.SignIn.serverAddress : Strings.SignIn.addressLabel))
+
+            if let problem = model.problem { problemPanel(problem) }
 
             Button {
                 Task { await model.findServer() }
@@ -164,56 +162,57 @@ public struct SignInView: View {
             .frame(maxWidth: .infinity)
             .disabled(!model.canContinue)
 
-            Button {
-                isPickingServer = true
-            } label: {
-                Text(Strings.SignIn.chooseServer).frame(maxWidth: .infinity)
+            if creating {
+                Button {
+                    isPickingServer = true
+                } label: {
+                    Text(Strings.SignIn.chooseServer)
+                        .lineLimit(nil)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassSecondary)
+                .frame(maxWidth: .infinity)
+                .disabled(model.isBusy)
+                aboutMatrixButton
             }
-            .buttonStyle(.glassSecondary)
-            .frame(maxWidth: .infinity)
-            .disabled(model.isBusy)
-
-            Button(String(app: Strings.SignIn.whatIsMatrix)) {
-                isReadingAboutMatrix = true
-            }
-            .font(.footnote)
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity)
-            .padding(.top, Theme.Spacing.close)
         }
-        .transition(.opacity.combined(with: .move(edge: .bottom)))
+        .onAppear { focus = .address }
     }
 
-    /// Once the server has answered: sign in, or make an account — and the server they go to, with
-    /// the way back to the field.
-    private var choice: some View {
-        VStack(spacing: Theme.Spacing.normal) {
-            if let problem = model.problem {
-                problemPanel(problem)
-            }
-
+    private func methods(_ options: SignInOptions) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.normal) {
+            Text(Strings.SignIn.signInTo(model.serverName))
+                .font(.largeTitle.bold())
+                .fixedSize(horizontal: false, vertical: true)
+            Text(Strings.SignIn.browserHelp)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let problem = model.problem { problemPanel(problem) }
             Button {
-                Task { await model.begin(.signIn) }
+                Task { await model.continueWithSingleSignOn() }
             } label: {
-                busyLabel(Strings.SignIn.signIn, when: model.pending == .signIn)
+                busyLabel(Strings.SignIn.signIn)
             }
             .buttonStyle(.glassAction)
             .frame(maxWidth: .infinity)
             .disabled(model.isBusy)
 
-            Button {
-                Task { await model.begin(.createAccount) }
-            } label: {
-                busyLabel(Strings.SignIn.createAccount, when: model.pending == .createAccount)
+            if options.supportsPassword {
+                Button { model.usePassword() } label: {
+                    Text(Strings.SignIn.usePasswordInstead)
+                        .lineLimit(nil)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassSecondary)
+                .frame(maxWidth: .infinity)
+                .disabled(model.isBusy)
             }
-            .buttonStyle(.glassSecondary)
-            .frame(maxWidth: .infinity)
-            .disabled(model.isBusy)
-
-            server
         }
-        .transition(.opacity.combined(with: .move(edge: .bottom)))
     }
 
     private var header: some View {
@@ -240,66 +239,6 @@ public struct SignInView: View {
                 .foregroundStyle(.secondary)
         }
         .multilineTextAlignment(.center)
-    }
-
-    /// Where the account will be, in one line, and "Change" to go back to the field.
-    private var server: some View {
-        HStack(spacing: Theme.Spacing.tight) {
-            Text(Strings.SignIn.server(model.serverName))
-                .foregroundStyle(.secondary)
-            Button(String(app: Strings.SignIn.changeServer)) {
-                Task {
-                    await model.startOver()
-                    focus = .address
-                }
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.tint)
-            .disabled(model.isBusy)
-        }
-        .font(.footnote)
-        .frame(maxWidth: .infinity)
-        .padding(.top, Theme.Spacing.close)
-    }
-
-    /// What went wrong, said so that somebody sees it.
-    ///
-    /// It used to be a line of grey text with a small outline icon beside it — the same colour,
-    /// the same weight and very nearly the same size as the helper text under the field it was
-    /// about. On a screen whose entire job is to say either "you are in" or "that did not work",
-    /// the second answer was the quietest thing on it: people typed a wrong password, saw nothing
-    /// change, and typed it again.
-    ///
-    /// So it is red, it is filled, it stands on a panel of its own, and it arrives from above
-    /// rather than fading in — a thing that appears where nothing was is a thing the eye goes to.
-    /// It is *not* glass and not a banner over the form: it is content, it is about the field
-    /// directly above it, and it belongs in the layout beside it rather than floating over it.
-    /// Under a server that did not answer, with the bridge off: the way round a block, one tap
-    /// away instead of three screens into Settings — where somebody stuck on this screen, with no
-    /// account yet, would not think to look.
-    private var bridgeOffer: some View {
-        VStack(spacing: Theme.Spacing.close) {
-            Text(Strings.SignIn.bridgeOffer)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Button {
-                Task { await model.tryThroughBridge() }
-            } label: {
-                Label {
-                    Text(Strings.SignIn.tryThroughBridge)
-                } icon: {
-                    Image(systemName: "point.3.filled.connected.trianglepath.dotted")
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.glassSecondary)
-            .frame(maxWidth: .infinity)
-            .disabled(model.isBusy)
-        }
-        .transition(.opacity)
     }
 
     private func problemPanel(_ problem: LocalizedStringResource) -> some View {
@@ -336,131 +275,63 @@ public struct SignInView: View {
         }
     }
 
-    /// How you get in, once the server has said how it lets people in.
-    ///
-    /// **One way in, not two.** This screen used to show the browser button and the password form
-    /// together, separated by the word "or", each with a button of its own — and that is a screen
-    /// handing the visitor a decision instead of a door. A server that speaks OAuth almost always
-    /// accepts a password as well, so almost everybody was being asked to choose between two ways
-    /// into the same account, on their first encounter with the app, on no information whatsoever.
-    /// Nobody arrives wanting to pick an authentication method. They arrive wanting to be let in.
-    ///
-    /// So: where the server has OAuth, that *is* the way in, and the password form is behind a quiet
-    /// sentence for the people who know they need it — and they do know; that is the whole character
-    /// of the case. Where the server has no OAuth, there is no choice to hide and no cleverness
-    /// required: it is a username, a password, and a button.
-    @ViewBuilder
-    private func signInForm(_ options: SignInOptions) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.roomy) {
-            Button {
-                // The disclosure goes back with the address. It was a decision about *that* server,
-                // and the next one may not even have a password to offer.
-                isUsingPassword = false
-                model.back()
-            } label: {
-                Label(String(app: Strings.SignIn.back), systemImage: "chevron.backward")
-                    .font(.body.weight(.medium))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.tint)
-            .disabled(model.isBusy)
-
-            Text(Strings.SignIn.signInTo(model.serverName))
+    private func credentials(_ intent: SignInModel.Intent) -> some View {
+        let creating = intent == .createAccount
+        return VStack(alignment: .leading, spacing: Theme.Spacing.normal) {
+            Text(creating ? Strings.SignIn.registerOn(model.serverName) : Strings.SignIn.signInTo(model.serverName))
                 .font(.largeTitle.bold())
                 .fixedSize(horizontal: false, vertical: true)
-
-            if options.canUseSingleSignOn && !(isUsingPassword && options.supportsPassword) {
-                // The browser was closed before it finished. The way back to it, said as what it
-                // is, and the password for the people who came back on purpose.
-                Text(Strings.SignIn.browserHelp)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Button {
-                    Task { await model.continueWithSingleSignOn() }
-                } label: {
-                    busyLabel(Strings.SignIn.continueInBrowser)
-                }
-                .buttonStyle(.glassAction)
-                .controlSize(.large)
-                .frame(maxWidth: .infinity)
-                .disabled(model.isBusy)
-
-                if options.supportsPassword {
-                    Button(String(app: Strings.SignIn.usePasswordInstead)) {
-                        isUsingPassword = true
-                        focus = .username
-                    }
-                    .font(.footnote)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                }
-            } else if options.supportsPassword {
+            if !creating {
                 Text(Strings.SignIn.passwordHelp)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-
-                passwordFields
-                passwordButton(prominent: true)
-                    .onAppear { if focus == nil { focus = .username } }
             }
+            Group {
+                TextField(String(app: Strings.SignIn.username), text: $model.username)
+                    .textContentType(.username)
+                    #if !os(macOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .autocorrectionDisabled()
+                    .focused($focus, equals: .username)
+                    .submitLabel(.next)
+                    .onSubmit { focus = .password }
 
-            if let problem = model.problem {
-                problemPanel(problem)
+                SecureField(String(app: Strings.SignIn.password), text: $model.password)
+                    .textContentType(creating ? .newPassword : .password)
+                    .focused($focus, equals: .password)
+                    .submitLabel(model.needsCode ? .next : .go)
+                    .onSubmit {
+                        if model.needsCode { focus = .code }
+                        else { Task { await model.submitCredentials() } }
+                    }
+                if model.needsCode {
+                    SecureField(String(app: Strings.SignIn.registrationCode), text: $model.registrationCode)
+                        .focused($focus, equals: .code)
+                        .submitLabel(.go)
+                        .onSubmit { Task { await model.submitCredentials() } }
+                }
             }
+            .entryField()
+            .disabled(model.isBusy)
 
-            Spacer(minLength: 0)
+            if let problem = model.problem { problemPanel(problem) }
+            Button {
+                Task { await model.submitCredentials() }
+            } label: {
+                busyLabel(creating ? Strings.SignIn.createAccount : Strings.SignIn.signIn)
+            }
+            .buttonStyle(.glassAction)
+            .frame(maxWidth: .infinity)
+            .disabled(!model.canSubmit)
         }
-        .animation(.smooth, value: isUsingPassword)
-    }
-
-    private var passwordFields: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.normal) {
-            TextField(String(app: Strings.SignIn.username), text: $model.username)
-                .textContentType(.username)
-                #if !os(macOS)
-                .textInputAutocapitalization(.never)
-                #endif
-                .autocorrectionDisabled()
-                .focused($focus, equals: .username)
-                .submitLabel(.next)
-                .onSubmit { focus = .password }
-
-            SecureField(String(app: Strings.SignIn.password), text: $model.password)
-                .textContentType(.password)
-                .focused($focus, equals: .password)
-                .submitLabel(.go)
-                .onSubmit { Task { await model.signInWithPassword() } }
-        }
-        .entryField()
-    }
-
-    /// Tinted only where it is the whole of the screen. Behind the browser button it is the fallback
-    /// somebody went looking for, and tinted glass is spent on the one action a screen is about.
-    @ViewBuilder
-    private func passwordButton(prominent: Bool) -> some View {
-        let button = Button {
-            Task { await model.signInWithPassword() }
-        } label: {
-            busyLabel(prominent ? Strings.SignIn.signIn : Strings.SignIn.signInWithPassword)
-        }
-        .controlSize(.large)
-        .frame(maxWidth: .infinity)
-        .disabled(model.isBusy || model.username.isEmpty || model.password.isEmpty)
-
-        if prominent {
-            button.buttonStyle(.glassAction)
-        } else {
-            button.buttonStyle(.glassSecondary)
-        }
+        .onAppear { focus = model.username.isEmpty ? .username : .password }
     }
 
     @ViewBuilder
-    private func busyLabel(_ title: LocalizedStringResource, when spinning: Bool? = nil) -> some View {
-        if spinning ?? model.isBusy {
+    private func busyLabel(_ title: LocalizedStringResource) -> some View {
+        if model.isBusy {
             ProgressView()
                 .controlSize(.small)
                 .frame(maxWidth: .infinity)

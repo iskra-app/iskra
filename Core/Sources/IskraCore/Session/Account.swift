@@ -18,6 +18,7 @@ public enum AccountActionFailure: String, CaseIterable, ActionFailure, Error {
     /// telling somebody to check their typing when the code is *perfect* sends them round in circles.
     case staleCode
     case startOver
+    case browserNeedsDirect
 
     /// A block (Matrix's ignore) that would not take, or a block that would not lift. One sentence
     /// each: the user believes they are rid of someone, or believes they have let them back, and in
@@ -35,6 +36,7 @@ public enum AccountActionFailure: String, CaseIterable, ActionFailure, Error {
         case .newKey: CoreStrings.Account.newKeyFailed
         case .restore: CoreStrings.Account.restoreFailed
         case .staleCode: CoreStrings.Account.staleCodeFailed
+        case .browserNeedsDirect: CoreStrings.Account.browserNeedsDirect
         case .startOver: CoreStrings.Account.startOverFailed
         case .block: CoreStrings.Account.blockFailed
         case .unblock: CoreStrings.Account.unblockFailed

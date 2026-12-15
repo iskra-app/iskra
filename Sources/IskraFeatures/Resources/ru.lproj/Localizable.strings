@@ -392,10 +392,6 @@
 
 "signIn.problem.unreachable" = "Не удалось связаться с этим адресом. Проверьте соединение и попробуйте снова.";
 "signIn.problem.bridgeUnavailable" = "Мост не включился, а напрямую Iskra не пойдёт, пока мост включён. Проверьте адрес моста и relay в настройках соединения.";
-/* Under "couldn't reach the server", when the bridge is off: the bridge as a second route. */
-"signIn.bridgeOffer" = "Если напрямую соединиться не получается, попробуйте через мост.";
-/* The button under it: switches the bridge on and looks the server up again. */
-"signIn.tryThroughBridge" = "Включить мост и попробовать снова";
 
 "signIn.problem.unsupportedMethod" = "Этот сервис использует способ входа, который Iskra пока не поддерживает.";
 
@@ -435,6 +431,21 @@
 "signIn.whereIsAccount" = "Где ваш аккаунт?";
 
 "signIn.whereIsAccountHelp" = "Введите адрес сервера, на котором у вас аккаунт или где вы хотите его создать.";
+"signIn.addressHelp" = "Введите адрес сервера или ваш Matrix ID, например @anna:example.org.";
+"signIn.whereToRegister" = "Где создать аккаунт?";
+"signIn.registrationHelp" = "Введите адрес сервера или выберите его из списка.";
+"signIn.serverAddress" = "Адрес сервера";
+"signIn.registerOn" = "Новый аккаунт на %@";
+"signIn.registrationCode" = "Код приглашения";
+"signIn.problem.nameTaken" = "Это имя уже занято. Выберите другое.";
+"signIn.problem.registrationRejected" = "Сервер отклонил регистрацию. Проверьте имя и пароль.";
+"signIn.problem.codeRequired" = "Для регистрации нужен код приглашения. Его можно получить у администратора сервера.";
+"signIn.problem.invalidCode" = "Код приглашения не подошёл. Проверьте его и попробуйте снова.";
+"signIn.problem.registrationClosed" = "На этом сервере регистрация закрыта. Выберите другой сервер.";
+"signIn.problem.registrationCheck" = "Iskra пока не поддерживает проверку, которую требует сервер. Попробуйте зарегистрироваться на его сайте или выберите другой сервер.";
+"signIn.problem.accountCreated" = "Аккаунт создан. Не удалось войти автоматически. Войдите с новым паролем.";
+"signIn.problem.registrationIncomplete" = "Регистрация не завершилась. Попробуйте ещё раз.";
+"signIn.problem.browserNeedsDirect" = "Сервер открывает страницу в браузере. Чтобы продолжить, вернитесь на первый экран и выключите мост в меню справа вверху.";
 
 "room.attachPhoto" = "Фото или видео";
 
@@ -1054,7 +1065,6 @@
 "recovery.close" = "Закрыть";
 
 
-/* Кнопка есть только там, где сервер сам говорит, что умеет заводить аккаунты. */
 "signIn.createAccount" = "Создать аккаунт";
 
 /* Меню сообщения — своё, а не системное: см. MessageMenu. Тёмный фон за поднятым сообщением

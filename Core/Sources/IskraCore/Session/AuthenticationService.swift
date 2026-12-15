@@ -15,14 +15,11 @@ public struct SignInOptions: Sendable, Equatable {
     public let supportsLegacySSO: Bool
     public let supportsPassword: Bool
 
-    /// Whether this server will let somebody make an account, rather than only sign in to one.
-    ///
-    /// The server's own answer, not a guess: OIDC advertises the prompts it honours, and `create` is
-    /// the one that means "and you may send me people who do not have an account yet". Servers that
-    /// do not speak OIDC cannot do this at all — there is no `register` in the FFI and no
-    /// user-interactive auth to drive one with — so on those the button is not offered. An offer we
-    /// could not keep would be worse than no offer.
+    /// The OAuth registration page, advertised with prompt=create.
     public let supportsRegistration: Bool
+    /// A password form is only appropriate on a legacy server. It can still refuse registration.
+    public var canTryPasswordRegistration: Bool { !supportsOAuth && supportsPassword }
+
     /// The address we actually resolved, which may differ from what was typed
     /// (typing "example.com" can resolve to "https://matrix.example.com").
     public let resolvedHomeserverURL: String
@@ -135,6 +132,9 @@ public actor AuthenticationService {
     private var tunnelState: TunnelStatus = .off
 
     /// The client we are mid-sign-in with. Discarded if the flow is abandoned.
+    private var pendingRouteIsBridged = false
+    private var pendingAllowsPassword = false
+    private var pendingRegistrationServer: String?
     private var pendingClient: Client?
     private var pendingSessionID: String?
     private var pendingOAuth: OAuthAuthorizationData?
@@ -369,10 +369,7 @@ public actor AuthenticationService {
         if let abandoned = pendingSessionID {
             discardStore(forSessionID: abandoned)
         }
-        pendingClient = nil
-        pendingSessionID = nil
-        pendingOAuth = nil
-        pendingSSO = nil
+        clearPendingSignIn()
 
         let sessionID = UUID().uuidString
 
@@ -426,6 +423,32 @@ public actor AuthenticationService {
             throw refused() ?? AuthenticationError.homeserverUnreachable
         }
 
+        var passwordAllowed = details.supportsPasswordLogin()
+        if passwordAllowed, details.supportsSsoLogin() {
+            // The FFI exposes the flow types but omits the server's OAuth-aware preference.
+            guard let url = URL(string: details.url())?.appending(path: "_matrix/client/v3/login") else {
+                throw AuthenticationError.homeserverNotFound
+            }
+            do {
+                let body = try await withTimeout(Self.lookupTimeout) {
+                    try await client.getUrl(url: url.absoluteString)
+                }
+                passwordAllowed = try Self.allowsBridgedPassword(body)
+            } catch {
+                // Keep browser sign-in available if we could not confirm the password option.
+                if route.proxy != nil { throw refused() ?? AuthenticationError.homeserverUnreachable }
+                passwordAllowed = false
+            }
+        }
+        let options = SignInOptions(supportsOAuth: details.supportsOauthLogin(),
+                                    supportsLegacySSO: details.supportsSsoLogin(),
+                                    supportsPassword: passwordAllowed,
+                                    supportsRegistration: details.supportedOauthPrompts().contains(.create),
+                                    resolvedHomeserverURL: details.url())
+
+        guard options.canUseSingleSignOn || options.supportsPassword else {
+            throw AuthenticationError.noSupportedSignInMethod
+        }
         pendingClient = client
         pendingSessionID = sessionID
 
@@ -438,16 +461,26 @@ public actor AuthenticationService {
         pendingOAuth = nil
         pendingSSO = nil
 
-        let options = SignInOptions(supportsOAuth: details.supportsOauthLogin(),
-                                    supportsLegacySSO: details.supportsSsoLogin(),
-                                    supportsPassword: details.supportsPasswordLogin(),
-                                    supportsRegistration: details.supportedOauthPrompts().contains(.create),
-                                    resolvedHomeserverURL: details.url())
-
-        guard options.canUseSingleSignOn || options.supportsPassword else {
-            throw AuthenticationError.noSupportedSignInMethod
-        }
+        pendingRouteIsBridged = route.proxy != nil
+        pendingAllowsPassword = passwordAllowed
+        pendingRegistrationServer = options.canTryPasswordRegistration ? options.resolvedHomeserverURL : nil
         return options
+    }
+
+    static func allowsBridgedPassword(_ data: Data) throws -> Bool {
+        struct Flow: Decodable {
+            let type: String
+            let oauthAwarePreferred: Bool?
+
+            enum CodingKeys: String, CodingKey {
+                case type
+                case oauthAwarePreferred = "oauth_aware_preferred"
+            }
+        }
+        struct Response: Decodable { let flows: [Flow] }
+        let flows = try JSONDecoder().decode(Response.self, from: data).flows
+        return flows.contains { $0.type == "m.login.password" } &&
+            !flows.contains { $0.type == "m.login.sso" && $0.oauthAwarePreferred == true }
     }
 
     /// The URL to open in the browser for single sign-on.
@@ -455,6 +488,7 @@ public actor AuthenticationService {
     /// Prefers OAuth when the server has it and silently falls back to legacy SSO,
     /// because from the user's point of view these are the same act.
     public func singleSignOnURL() async throws -> URL {
+        guard !pendingRouteIsBridged, !TunnelSettings.asksForBridge() else { throw AccountActionFailure.browserNeedsDirect }
         guard let client = pendingClient else { throw AuthenticationError.noSignInInProgress }
 
         let urlString: String
@@ -477,11 +511,8 @@ public actor AuthenticationService {
     /// one". The way back is the same too: the server redirects to the same callback, and
     /// `completeSingleSignOn` finishes it without needing to know which of the two it was. From here
     /// down, a new account and an old one are the same thing.
-    ///
-    /// There is no legacy fallback, and there cannot be: registration over the old API needs
-    /// user-interactive auth, which the FFI does not expose. `SignInOptions.supportsRegistration` is
-    /// what stops this being offered where it cannot work.
     public func registrationURL() async throws -> URL {
+        guard !pendingRouteIsBridged, !TunnelSettings.asksForBridge() else { throw AccountActionFailure.browserNeedsDirect }
         guard let client = pendingClient else { throw AuthenticationError.noSignInInProgress }
 
         let urlString = try await oauthURL(client: client, prompt: .create)
@@ -501,6 +532,7 @@ public actor AuthenticationService {
 
     /// Finishes single sign-on once the browser redirects back to us.
     public func completeSingleSignOn(callbackURL: URL) async throws -> UserSession {
+        guard !TunnelSettings.asksForBridge(), !pendingRouteIsBridged else { throw AccountActionFailure.browserNeedsDirect }
         guard let client = pendingClient, let sessionID = pendingSessionID else {
             throw AuthenticationError.noSignInInProgress
         }
@@ -522,22 +554,56 @@ public actor AuthenticationService {
         return try await persist(client: client, sessionID: sessionID)
     }
 
+    /// Send only to the server and over the route chosen by this attempt. The caller follows a
+    /// success with signIn, so a failed login never submits the registration twice.
+    public func registerWithPassword(username: String, password: String, code: String) async throws -> String {
+        guard let homeserver = pendingRegistrationServer, let id = pendingSessionID, pendingClient != nil,
+              URL(string: homeserver)?.scheme == "https" || TunnelSettings.isLoopback(homeserver) else {
+            throw RegistrationError.incomplete
+        }
+        return try await PasswordRegistration.register(username: username, password: password, code: code) { request in
+            guard pendingSessionID == id, pendingRouteIsBridged == TunnelSettings.asksForBridge(),
+                  !pendingRouteIsBridged || tunnel != nil else { throw RegistrationError.incomplete }
+            return try await withTimeout(Self.lookupTimeout) {
+                try await self.send(request, toHomeserver: homeserver)
+            }
+        }
+    }
+
     /// The fallback for homeservers without any SSO.
     public func signIn(username: String, password: String) async throws -> UserSession {
         guard let client = pendingClient, let sessionID = pendingSessionID else {
             throw AuthenticationError.noSignInInProgress
         }
 
+        guard pendingRouteIsBridged || !TunnelSettings.asksForBridge() else {
+            throw AuthenticationError.noSignInInProgress
+        }
+        guard pendingAllowsPassword else {
+            if pendingRouteIsBridged { throw AccountActionFailure.browserNeedsDirect }
+            throw AuthenticationError.noSupportedSignInMethod
+        }
+
         do {
-            try await client.login(username: username,
-                                   password: password,
-                                   initialDeviceName: Self.deviceName,
-                                   deviceId: nil)
+            try await withTimeout(Self.lookupTimeout) {
+                try await client.login(username: username, password: password,
+                                       initialDeviceName: Self.deviceName, deviceId: nil)
+            }
         } catch {
             throw AuthenticationError.sdk(error)
         }
 
         return try await persist(client: client, sessionID: sessionID)
+    }
+
+    private func clearPendingSignIn() {
+        pendingClient = nil
+        pendingSessionID = nil
+        pendingOAuth = nil
+        pendingSSO = nil
+        pendingRegistrationServer = nil
+        pendingAllowsPassword = false
+        pendingRouteIsBridged = false
     }
 
     /// Abandons a half-finished sign-in and lets the SDK tear down its side.
@@ -549,10 +615,7 @@ public actor AuthenticationService {
             discardStore(forSessionID: sessionID)
         }
 
-        pendingClient = nil
-        pendingSessionID = nil
-        pendingOAuth = nil
-        pendingSSO = nil
+        clearPendingSignIn()
     }
 
     /// Deletes the directories a sign-in attempt made for itself and never used.
@@ -696,20 +759,14 @@ public actor AuthenticationService {
         } else if existing != nil {
             _ = try? await withTimeout(Self.logoutTimeout) { try await client.logout() }
             discardStore(forSessionID: sessionID)
-            pendingClient = nil
-            pendingSessionID = nil
-            pendingOAuth = nil
-            pendingSSO = nil
+            clearPendingSignIn()
             throw AuthenticationError.alreadySignedIn
         }
 
         let stored = StoredSession(sessionID: sessionID, session: session)
         try sessionStore.register(stored)
 
-        pendingClient = nil
-        pendingSessionID = nil
-        pendingOAuth = nil
-        pendingSSO = nil
+        clearPendingSignIn()
 
         return await UserSession(client: client, authentication: self, sessionID: sessionID)
     }

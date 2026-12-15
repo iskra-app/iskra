@@ -395,10 +395,6 @@
 
 "signIn.problem.unreachable" = "Impossible de joindre cette adresse. Vérifiez la connexion et réessayez.";
 "signIn.problem.bridgeUnavailable" = "Le pont n’a pas démarré, et Iskra ne passera pas en direct tant que le pont est activé. Vérifiez l’adresse du pont et les relais dans les réglages de connexion.";
-/* Under "couldn't reach the server", when the bridge is off: the bridge as a second route. */
-"signIn.bridgeOffer" = "Si la connexion directe ne fonctionne pas, essayez de passer par un pont.";
-/* The button under it: switches the bridge on and looks the server up again. */
-"signIn.tryThroughBridge" = "Activer le pont et réessayer";
 
 "signIn.problem.unsupportedMethod" = "Ce service utilise un mode de connexion qu’Iskra ne prend pas encore en charge.";
 
@@ -437,6 +433,21 @@
 "signIn.whereIsAccount" = "Où est votre compte ?";
 
 "signIn.whereIsAccountHelp" = "Saisissez l’adresse du serveur où se trouve votre compte, ou celui où vous souhaitez en créer un.";
+"signIn.addressHelp" = "Saisissez l’adresse de votre serveur ou votre identifiant Matrix, par exemple @anna:example.org.";
+"signIn.whereToRegister" = "Où souhaitez-vous créer votre compte ?";
+"signIn.registrationHelp" = "Saisissez l’adresse d’un serveur ou choisissez-en un dans la liste.";
+"signIn.serverAddress" = "Adresse du serveur";
+"signIn.registerOn" = "Nouveau compte sur %@";
+"signIn.registrationCode" = "Code d’invitation";
+"signIn.problem.nameTaken" = "Ce nom d’utilisateur est déjà pris. Choisissez-en un autre.";
+"signIn.problem.registrationRejected" = "Le serveur a refusé l’inscription. Vérifiez votre nom d’utilisateur et votre mot de passe.";
+"signIn.problem.codeRequired" = "Un code d’invitation est nécessaire pour vous inscrire. Demandez-le à l’administrateur du serveur.";
+"signIn.problem.invalidCode" = "Le code d’invitation a été refusé. Vérifiez-le et réessayez.";
+"signIn.problem.registrationClosed" = "Les inscriptions sont fermées sur ce serveur. Choisissez un autre serveur.";
+"signIn.problem.registrationCheck" = "Iskra ne prend pas encore en charge la vérification requise. Essayez de vous inscrire sur le site du serveur ou choisissez un autre serveur.";
+"signIn.problem.accountCreated" = "Votre compte a été créé. La connexion automatique a échoué. Connectez-vous avec votre nouveau mot de passe.";
+"signIn.problem.registrationIncomplete" = "L’inscription n’a pas abouti. Réessayez.";
+"signIn.problem.browserNeedsDirect" = "Le serveur ouvre une page dans le navigateur. Pour continuer, revenez au premier écran et désactivez le pont dans le menu en haut à droite.";
 
 "room.attachPhoto" = "Photo ou vidéo";
 

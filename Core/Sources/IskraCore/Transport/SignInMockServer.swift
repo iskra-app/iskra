@@ -36,7 +36,7 @@ public final class SignInMockServer: HTTPUpstream {
         public var offersLegacySSO: Bool
         /// OIDC through `/auth_metadata`, the way Matrix Authentication Service does it.
         public var offersOAuth: Bool
-        /// Whether OIDC advertises `prompt=create`. Only meaningful with `offersOAuth`.
+        /// Whether to offer prompt=create, or /register on a password-only server.
         public var offersRegistration: Bool
         /// Added to every answer, so that a spinner can be looked at.
         public var latency: Duration
@@ -206,6 +206,25 @@ public final class SignInMockServer: HTTPUpstream {
 
         case ("GET", "/_matrix/client/v3/login"), ("GET", "/_matrix/client/r0/login"):
             return loginFlows()
+
+        case ("POST", "/_matrix/client/v3/register"):
+            guard !configuration.offersOAuth, configuration.offersPassword, configuration.offersRegistration else {
+                return .forbidden
+            }
+            guard let body = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],
+                  let name = body["username"] as? String, let password = body["password"] as? String,
+                  body["inhibit_login"] as? Bool == true else { return .badJSON }
+            let auth = body["auth"] as? [String: String]
+            guard auth?["type"] == "m.login.dummy", auth?["session"] == "signup" else {
+                return .json(["flows": [["stages": ["m.login.dummy"]]], "session": "signup"], status: 401)
+            }
+            return state.withLock { state in
+                guard state.accounts[name] == nil else {
+                    return .error("M_USER_IN_USE", "Taken", status: 400)
+                }
+                state.accounts[name] = password
+                return .json(["user_id": userID(for: name)])
+            }
 
         case ("POST", "/_matrix/client/v3/login"), ("POST", "/_matrix/client/r0/login"):
             return login(request.body)

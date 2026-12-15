@@ -135,6 +135,8 @@ private final class SameHostRedirects: NSObject, URLSessionTaskDelegate, Sendabl
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? {
-        request.url?.host() == host ? request : nil
+        // A 307/308 can replay the POST body, including a new password.
+        guard task.originalRequest?.url?.path != "/_matrix/client/v3/register" else { return nil }
+        return request.url?.host() == host ? request : nil
     }
 }

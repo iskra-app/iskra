@@ -147,6 +147,7 @@
 "account.staleCodeFailed" = "Le code est bien formé, et pourtant il ne correspond pas à ce compte. Cela arrive quand un code de récupération a été recréé : le précédent cesse de fonctionner pour de bon.";
 
 /* The reset failed — the rare case where failure is the good news: nothing was lost. */
+"account.browserNeedsDirect" = "Cette opération nécessite une connexion directe du navigateur. Désactivez le pont pour continuer.";
 "account.startOverFailed" = "Impossible de recommencer. Réessayez : pour l’instant, tout est resté comme avant.";
 "account.blockFailed" = "Impossible de bloquer. Réessayez.";
 "account.unblockFailed" = "Impossible de débloquer. Réessayez.";

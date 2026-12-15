@@ -1,5 +1,6 @@
 import Foundation
 import AuthenticationServices
+import IskraCore
 
 #if os(macOS)
 import AppKit
@@ -40,6 +41,7 @@ enum WebAuthentication {
         //
         // The `defer` is not tidiness. It is the read that keeps the box — and the session inside it
         // — alive across the suspension.
+        guard !TunnelSettings.asksForBridge() else { throw AccountActionFailure.browserNeedsDirect }
         let holder = Holder()
         defer { holder.session = nil }
 

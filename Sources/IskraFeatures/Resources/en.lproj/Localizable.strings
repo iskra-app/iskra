@@ -395,10 +395,6 @@
 
 "signIn.problem.unreachable" = "Something went wrong reaching that address. Check your connection and try again.";
 "signIn.problem.bridgeUnavailable" = "The bridge didn’t come up, and Iskra won’t go direct while the bridge is on. Check the bridge address and relays in Connection settings.";
-/* Under "couldn't reach the server", when the bridge is off: the bridge as a second route. */
-"signIn.bridgeOffer" = "If a direct connection doesn’t work, try going through a bridge.";
-/* The button under it: switches the bridge on and looks the server up again. */
-"signIn.tryThroughBridge" = "Turn on the bridge and try again";
 
 "signIn.problem.unsupportedMethod" = "That service uses a way of signing in that Iskra doesn’t support yet.";
 
@@ -437,6 +433,21 @@
 "signIn.whereIsAccount" = "Where’s your account?";
 
 "signIn.whereIsAccountHelp" = "Type the address of the server where your account is, or where you’d like to create one.";
+"signIn.addressHelp" = "Enter your server address or Matrix ID, for example @anna:example.org.";
+"signIn.whereToRegister" = "Where would you like to create your account?";
+"signIn.registrationHelp" = "Enter a server address or choose one from the list.";
+"signIn.serverAddress" = "Server address";
+"signIn.registerOn" = "New account on %@";
+"signIn.registrationCode" = "Invitation code";
+"signIn.problem.nameTaken" = "That username is taken. Choose another one.";
+"signIn.problem.registrationRejected" = "The server declined registration. Check your username and password.";
+"signIn.problem.codeRequired" = "You need an invitation code to register. Ask the server administrator for one.";
+"signIn.problem.invalidCode" = "The invitation code didn’t work. Check it and try again.";
+"signIn.problem.registrationClosed" = "Registration is closed on this server. Choose another server.";
+"signIn.problem.registrationCheck" = "Iskra can’t complete the check this server requires yet. Try registering on its website or choose another server.";
+"signIn.problem.accountCreated" = "Your account was created. Automatic sign-in failed. Sign in with your new password.";
+"signIn.problem.registrationIncomplete" = "Registration didn’t finish. Try again.";
+"signIn.problem.browserNeedsDirect" = "This server opens a page in your browser. To continue, go back to the first screen and turn off the bridge in the top-right menu.";
 
 "room.attachPhoto" = "Photo or video";
 

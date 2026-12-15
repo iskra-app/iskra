@@ -395,10 +395,6 @@
 
 "signIn.problem.unreachable" = "Diese Adresse ist nicht erreichbar. Prüfen Sie Ihre Verbindung und versuchen Sie es noch einmal.";
 "signIn.problem.bridgeUnavailable" = "Die Bridge ist nicht hochgekommen, und solange sie eingeschaltet ist, verbindet sich Iskra nicht direkt. Prüfen Sie Adresse und Relays der Bridge in den Verbindungseinstellungen.";
-/* Under "couldn't reach the server", when the bridge is off: the bridge as a second route. */
-"signIn.bridgeOffer" = "Klappt die direkte Verbindung nicht, versuchen Sie es über eine Bridge.";
-/* The button under it: switches the bridge on and looks the server up again. */
-"signIn.tryThroughBridge" = "Bridge einschalten und erneut versuchen";
 
 "signIn.problem.unsupportedMethod" = "Dieser Dienst nutzt eine Anmeldeart, die Iskra noch nicht unterstützt.";
 
@@ -437,6 +433,21 @@
 "signIn.whereIsAccount" = "Wo ist Ihr Konto?";
 
 "signIn.whereIsAccountHelp" = "Geben Sie die Adresse des Servers ein, auf dem Ihr Konto liegt oder auf dem Sie eines anlegen möchten.";
+"signIn.addressHelp" = "Geben Sie Ihre Serveradresse oder Ihre Matrix-ID ein, zum Beispiel @anna:example.org.";
+"signIn.whereToRegister" = "Wo möchten Sie Ihr Konto erstellen?";
+"signIn.registrationHelp" = "Geben Sie eine Serveradresse ein oder wählen Sie einen Server aus der Liste.";
+"signIn.serverAddress" = "Serveradresse";
+"signIn.registerOn" = "Neues Konto auf %@";
+"signIn.registrationCode" = "Einladungscode";
+"signIn.problem.nameTaken" = "Dieser Benutzername ist vergeben. Wählen Sie einen anderen.";
+"signIn.problem.registrationRejected" = "Der Server hat die Registrierung abgelehnt. Prüfen Sie Ihren Benutzernamen und Ihr Passwort.";
+"signIn.problem.codeRequired" = "Zur Registrierung brauchen Sie einen Einladungscode. Fragen Sie die Serververwaltung danach.";
+"signIn.problem.invalidCode" = "Der Einladungscode wurde nicht akzeptiert. Prüfen Sie ihn und versuchen Sie es erneut.";
+"signIn.problem.registrationClosed" = "Auf diesem Server ist die Registrierung geschlossen. Wählen Sie einen anderen Server.";
+"signIn.problem.registrationCheck" = "Iskra unterstützt die erforderliche Prüfung noch nicht. Versuchen Sie, sich auf der Website des Servers zu registrieren, oder wählen Sie einen anderen Server.";
+"signIn.problem.accountCreated" = "Ihr Konto wurde erstellt. Die automatische Anmeldung ist fehlgeschlagen. Melden Sie sich mit Ihrem neuen Passwort an.";
+"signIn.problem.registrationIncomplete" = "Die Registrierung wurde nicht abgeschlossen. Versuchen Sie es erneut.";
+"signIn.problem.browserNeedsDirect" = "Dieser Server öffnet eine Seite im Browser. Gehe zum ersten Bildschirm zurück und schalte die Brücke im Menü oben rechts aus, um fortzufahren.";
 
 "room.attachPhoto" = "Foto oder Video";
 

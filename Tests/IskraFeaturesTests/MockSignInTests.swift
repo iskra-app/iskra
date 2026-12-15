@@ -15,66 +15,97 @@ struct MockSignInTests {
                               sessionStore: SessionStore(secrets: InMemorySecrets()))
     }
 
-    @Test("\"Next\" finds the server and offers the two buttons")
+    @Test("choose an intent before discovery, then change it without losing the address")
+    func welcome() async {
+        let model = SignInModel(authentication: authentication(), address: "example.org") { _ in }
+        #expect(model.step == .welcome)
+        #expect(!model.canContinue)
+        model.begin(.createAccount)
+        #expect(model.step == .enteringAddress(.createAccount))
+        await model.back()
+        #expect(model.step == .welcome)
+        model.begin(.signIn)
+        #expect(model.step == .enteringAddress(.signIn))
+        #expect(model.address == "example.org")
+    }
+
+    @Test("the password option is available before opening the browser")
     func findsServer() async throws {
         let server = SignInMockServer()
         let (proxy, address) = try await server.start()
         defer { Task { await proxy.stop() } }
-
         let model = SignInModel(authentication: authentication(), address: address) { _ in }
+        model.begin(.signIn)
         await model.findServer()
-
-        #expect(model.problem == nil)
-        guard case let .found(options) = model.step else {
-            Issue.record("expected the server to be found, got \(model.step)")
+        guard case let .methods(options) = model.step else {
+            Issue.record("expected the sign-in methods, got \(model.step)")
             return
         }
-        #expect(options.supportsRegistration)
+        #expect(options.supportsPassword)
+        model.usePassword()
+        #expect(model.step == .credentials(options, .signIn))
+        model.password = "unused"
+        await model.back()
+        #expect(model.password.isEmpty)
+        #expect(model.step == .methods(options))
+        await model.back()
+        #expect(model.step == .enteringAddress(.signIn))
+        #expect(model.address == address)
     }
 
-    @Test("\"Sign in\" on a password-only server goes to the form, and back returns to the buttons")
+    @Test("password-only servers go straight to the form")
     func signInOpensFormAndBack() async throws {
         let server = SignInMockServer(configuration: .init(offersOAuth: false, offersRegistration: false))
         let (proxy, address) = try await server.start()
         defer { Task { await proxy.stop() } }
-
         let model = SignInModel(authentication: authentication(), address: address) { _ in }
+        model.begin(.signIn)
         await model.findServer()
-        await model.begin(.signIn)
-        guard case .ready = model.step else {
+        guard case .credentials(_, .signIn) = model.step else {
             Issue.record("expected the form, got \(model.step)")
             return
         }
-
-        model.back()
-        guard case .found = model.step else {
-            Issue.record("expected the two buttons again, got \(model.step)")
-            return
-        }
-
-        // The attempt "Next" started is still the one in use: the form signs in without a second lookup.
-        await model.begin(.signIn)
-        model.username = "alice"
-        model.password = "password"
-        await model.signInWithPassword()
-        #expect(model.problem == nil)
+        await model.back()
+        #expect(model.step == .enteringAddress(.signIn))
     }
 
-    @Test("\"Create account\" on a server that cannot make one says so and stays")
+    @Test("a closed OAuth server never falls through to password registration")
     func noRegistrationStays() async throws {
         let server = SignInMockServer(configuration: .init(offersRegistration: false))
         let (proxy, address) = try await server.start()
         defer { Task { await proxy.stop() } }
-
         let model = SignInModel(authentication: authentication(), address: address) { _ in }
+        model.begin(.createAccount)
         await model.findServer()
-        await model.begin(.createAccount)
-
         #expect(model.problem == Strings.SignIn.Problem.noRegistration)
-        guard case .found = model.step else {
-            Issue.record("expected to stay on the two buttons, got \(model.step)")
+        #expect(model.step == .enteringAddress(.createAccount))
+    }
+
+    @Test("a legacy registration creates one account and signs in with the SDK")
+    func registersWithPassword() async throws {
+        let server = SignInMockServer(configuration: .init(offersOAuth: false))
+        let (proxy, address) = try await server.start()
+        defer { Task { await proxy.stop() } }
+        var signedIn: UserSession?
+        let model = SignInModel(authentication: authentication(), address: address) { signedIn = $0 }
+        model.begin(.createAccount)
+        await model.findServer()
+        guard case .credentials(_, .createAccount) = model.step else {
+            Issue.record("expected the registration form, got \(model.step)")
             return
         }
+        #expect(server.requests.allSatisfy { !$0.target.hasSuffix("/register") })
+        model.username = "alice"
+        model.password = "new-password"
+        await model.submitCredentials()
+        #expect(model.problem == Strings.SignIn.Problem.nameTaken)
+        model.username = "newuser"
+        model.password = "new-password"
+        await model.submitCredentials()
+        #expect(model.problem == nil)
+        #expect(model.password.isEmpty)
+        #expect(signedIn?.userID == "@newuser:iskra.test")
+        await signedIn?.signOut()
     }
 
     @Test("a password signs in and hands the session up")
@@ -85,10 +116,12 @@ struct MockSignInTests {
 
         var signedIn: UserSession?
         let model = SignInModel(authentication: authentication(), address: address) { signedIn = $0 }
+        model.begin(.signIn)
         await model.findServer()
+        model.usePassword()
         model.username = "alice"
         model.password = "password"
-        await model.signInWithPassword()
+        await model.submitCredentials()
 
         #expect(model.problem == nil)
         #expect(model.password.isEmpty)
@@ -104,10 +137,12 @@ struct MockSignInTests {
         let model = SignInModel(authentication: authentication(), address: address) { _ in
             Issue.record("a wrong password must not sign anybody in")
         }
+        model.begin(.signIn)
         await model.findServer()
+        model.usePassword()
         model.username = "alice"
         model.password = "nope"
-        await model.signInWithPassword()
+        await model.submitCredentials()
 
         #expect(model.problem == Strings.SignIn.Problem.badCredentials)
         #expect(!model.isBusy)
@@ -121,10 +156,12 @@ struct MockSignInTests {
 
         var signedIn: UserSession?
         let model = SignInModel(authentication: authentication(), address: address) { signedIn = $0 }
+        model.begin(.signIn)
         await model.findServer()
+        model.usePassword()
         model.username = "alice"
         model.password = "password"
-        await model.signInWithPassword()
+        await model.submitCredentials()
         let session = try #require(signedIn)
 
         // What the root view does next: start the session, and ask where the account stands.
@@ -166,10 +203,12 @@ struct MockSignInTests {
                         at address: String) async -> (UserSession?, SignInModel) {
         var signedIn: UserSession?
         let model = SignInModel(authentication: authentication, address: address) { signedIn = $0 }
+        model.begin(.signIn)
         await model.findServer()
+        model.usePassword()
         model.username = username
         model.password = "password"
-        await model.signInWithPassword()
+        await model.submitCredentials()
         return (signedIn, model)
     }
 
@@ -211,7 +250,7 @@ struct MockSignInTests {
 
         #expect(again == nil)
         #expect(model.problem == Strings.SignIn.Problem.alreadySignedIn)
-        #expect(model.step == .enteringAddress)
+        #expect(model.step == .enteringAddress(.signIn))
         #expect(authentication.accounts().count == 1)
     }
 

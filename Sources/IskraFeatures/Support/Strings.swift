@@ -135,7 +135,14 @@ public enum Strings {
         public static let tagline = LocalizedStringResource("signIn.tagline", bundle: bundle)
 
         public static let whereIsAccount = LocalizedStringResource("signIn.whereIsAccount", bundle: bundle)
-        public static let whereIsAccountHelp = LocalizedStringResource("signIn.whereIsAccountHelp", bundle: bundle)
+        public static let addressHelp = LocalizedStringResource("signIn.addressHelp", bundle: bundle)
+        public static let whereToRegister = LocalizedStringResource("signIn.whereToRegister", bundle: bundle)
+        public static let registrationHelp = LocalizedStringResource("signIn.registrationHelp", bundle: bundle)
+        public static let serverAddress = LocalizedStringResource("signIn.serverAddress", bundle: bundle)
+        public static let registrationCode = LocalizedStringResource("signIn.registrationCode", bundle: bundle)
+        public static func registerOn(_ name: String) -> LocalizedStringResource {
+            LocalizedStringResource("signIn.registerOn", defaultValue: "New account on \(name)", bundle: bundle)
+        }
         public static let addressPlaceholder = LocalizedStringResource("signIn.addressPlaceholder", bundle: bundle)
         public static let addressLabel = LocalizedStringResource("signIn.addressLabel", bundle: bundle)
         public static let `continue` = LocalizedStringResource("signIn.continue", bundle: bundle)
@@ -148,35 +155,21 @@ public enum Strings {
         public static let readyTitle = LocalizedStringResource("signIn.readyTitle", bundle: bundle)
         public static let readyHelp = LocalizedStringResource("signIn.readyHelp", bundle: bundle)
 
-        /// Shown only where the server says it can make accounts — OIDC advertises `prompt=create`,
-        /// and a server that does not cannot register anybody through this app at all. An offer we
-        /// could not keep would be worse than no offer.
         public static let createAccount = LocalizedStringResource("signIn.createAccount", bundle: bundle)
         public static let signIn = LocalizedStringResource("signIn.signIn", bundle: bundle)
         public static let username = LocalizedStringResource("signIn.username", bundle: bundle)
         public static let password = LocalizedStringResource("signIn.password", bundle: bundle)
         public static let signInWithPassword = LocalizedStringResource("signIn.signInWithPassword", bundle: bundle)
 
-        /// The quiet way to the password fields, on a server that offers both.
-        ///
-        /// There used to be an "or" here, with two buttons of equal weight under it, and that was
-        /// the screen handing the user a decision instead of a way in. Almost nobody arriving at a
-        /// server with OAuth *wants* the password form — they want to be let in — and the ones who
-        /// do need it know they need it. So there is one way in, and a sentence for the people it
-        /// does not work for.
         public static let usePasswordInstead = LocalizedStringResource("signIn.usePasswordInstead", bundle: bundle)
         public static let differentAddress = LocalizedStringResource("signIn.differentAddress", bundle: bundle)
 
-        /// The one line on the opening screen that says where the account will be — matrix.org
-        /// unless somebody changes it — and the word that changes it.
         public static func server(_ name: String) -> LocalizedStringResource {
             LocalizedStringResource("signIn.server", defaultValue: "Server: \(name)", bundle: bundle)
         }
         public static let changeServer = LocalizedStringResource("signIn.changeServer", bundle: bundle)
         public static let serverDone = LocalizedStringResource("signIn.serverDone", bundle: bundle)
 
-        /// The second screen, reached only on a server with nothing but a password, or after the
-        /// browser was closed half way: whose sign-in it is, and the way back.
         public static func signInTo(_ name: String) -> LocalizedStringResource {
             LocalizedStringResource("signIn.signInTo", defaultValue: "Sign in to \(name)", bundle: bundle)
         }
@@ -184,10 +177,6 @@ public enum Strings {
         public static let continueInBrowser = LocalizedStringResource("signIn.continueInBrowser", bundle: bundle)
         public static let browserHelp = LocalizedStringResource("signIn.browserHelp", bundle: bundle)
         public static let passwordHelp = LocalizedStringResource("signIn.passwordHelp", bundle: bundle)
-        /// Under a server that could not be reached, with the bridge off: the bridge as the way round
-        /// a block, and the button that switches it on and looks again.
-        public static let bridgeOffer = LocalizedStringResource("signIn.bridgeOffer", bundle: bundle)
-        public static let tryThroughBridge = LocalizedStringResource("signIn.tryThroughBridge", bundle: bundle)
 
         /// Errors. Each says what happened and what to do; none names a protocol.
         public enum Problem {
@@ -197,11 +186,20 @@ public enum Strings {
             public static let unreachable = LocalizedStringResource("signIn.problem.unreachable", bundle: bundle)
             /// The bridge is switched on and would not come up — and the app will not go direct.
             public static let bridgeUnavailable = LocalizedStringResource("signIn.problem.bridgeUnavailable", bundle: bundle)
+            public static let browserNeedsDirect = LocalizedStringResource("signIn.problem.browserNeedsDirect", bundle: bundle)
             public static let ssoIncomplete = LocalizedStringResource("signIn.problem.ssoIncomplete", bundle: bundle)
             public static let badCredentials = LocalizedStringResource("signIn.problem.badCredentials", bundle: bundle)
             /// Signing in, from "Add account", to somebody who is already on the device.
             public static let alreadySignedIn = LocalizedStringResource("signIn.problem.alreadySignedIn", bundle: bundle)
             /// "Create an account" on a server that will not make one through an app.
+            public static let nameTaken = LocalizedStringResource("signIn.problem.nameTaken", bundle: bundle)
+            public static let registrationRejected = LocalizedStringResource("signIn.problem.registrationRejected", bundle: bundle)
+            public static let codeRequired = LocalizedStringResource("signIn.problem.codeRequired", bundle: bundle)
+            public static let invalidCode = LocalizedStringResource("signIn.problem.invalidCode", bundle: bundle)
+            public static let registrationClosed = LocalizedStringResource("signIn.problem.registrationClosed", bundle: bundle)
+            public static let registrationCheck = LocalizedStringResource("signIn.problem.registrationCheck", bundle: bundle)
+            public static let accountCreated = LocalizedStringResource("signIn.problem.accountCreated", bundle: bundle)
+            public static let registrationIncomplete = LocalizedStringResource("signIn.problem.registrationIncomplete", bundle: bundle)
             public static let noRegistration = LocalizedStringResource("signIn.problem.noRegistration", bundle: bundle)
         }
     }
