@@ -11,6 +11,7 @@ struct SignInConnectionButton: View {
     @State private var isPresented = false
     @Environment(\.accent) private var accent
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var throughBridge: Bool {
         enabled && !(address ?? TunnelSettings.defaultAddress).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -27,7 +28,10 @@ struct SignInConnectionButton: View {
         .buttonStyle(ConnectionButtonStyle())
         .help(Text(Strings.Connection.title))
         .accessibilityAddTraits(throughBridge ? .isSelected : [])
-        .padding(Theme.Spacing.close)
+        // On wide phones the sign-in column stops growing before the screen does.
+        .padding([.horizontal, .top], Theme.Spacing.generous)
+        .frame(maxWidth: horizontalSizeClass == .compact ? Theme.Size.signInColumn : .infinity, alignment: .trailing)
+        .frame(maxWidth: .infinity)
         .pageSheet(isPresented: $isPresented) {
             VStack(spacing: 0) {
                 HStack {
@@ -42,8 +46,7 @@ struct SignInConnectionButton: View {
                     }
                     .buttonStyle(ConnectionButtonStyle())
                 }
-                .padding(.horizontal, Theme.Spacing.generous)
-                .padding(.top, Theme.Spacing.close)
+                .padding([.horizontal, .top], Theme.Spacing.generous)
                 ConnectionView(authentication: authentication, server: server)
             }
             #if os(macOS)
