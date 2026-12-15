@@ -24,7 +24,7 @@ struct SignInConnectionButton: View {
                 .labelStyle(.iconOnly)
                 .foregroundStyle(throughBridge ? accent.control(in: scheme) : Color.secondary)
         }
-        .connectionButtonStyle()
+        .buttonStyle(ConnectionButtonStyle())
         .help(Text(Strings.Connection.title))
         .accessibilityAddTraits(throughBridge ? .isSelected : [])
         .padding(Theme.Spacing.close)
@@ -40,7 +40,7 @@ struct SignInConnectionButton: View {
                             .labelStyle(.iconOnly)
                             .foregroundStyle(.secondary)
                     }
-                    .connectionButtonStyle()
+                    .buttonStyle(ConnectionButtonStyle())
                 }
                 .padding(.horizontal, Theme.Spacing.generous)
                 .padding(.top, Theme.Spacing.close)
@@ -49,22 +49,14 @@ struct SignInConnectionButton: View {
             #if os(macOS)
             .frame(minWidth: Theme.Size.signInColumn, minHeight: Theme.Size.windowMinimumHeight)
             .presentationSizing(.form)
+            #else
+            .scrollContentBackground(.hidden)
+            .presentationBackground(Color.page)
             #endif
         }
     }
 }
 
-private extension View {
-    func connectionButtonStyle() -> some View {
-        #if os(macOS)
-        buttonStyle(ConnectionButtonStyle())
-        #else
-        navigationGlassButton().controlSize(.large)
-        #endif
-    }
-}
-
-#if os(macOS)
 /// Keep the glass neutral even when the window tints native buttons with the text colour.
 private struct ConnectionButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
@@ -76,4 +68,3 @@ private struct ConnectionButtonStyle: ButtonStyle {
             .fallbackPress(configuration.isPressed)
     }
 }
-#endif
