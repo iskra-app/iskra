@@ -52,10 +52,10 @@ struct SignInConnectionButton: View {
             #if os(macOS)
             .frame(minWidth: Theme.Size.signInColumn, minHeight: Theme.Size.windowMinimumHeight)
             .presentationSizing(.form)
-            #else
-            .scrollContentBackground(.hidden)
-            .presentationBackground(Color.page)
             #endif
+            .scrollContentBackground(.hidden)
+            .environment(\.formPage, Color.groupedPage)
+            .background(Color.groupedPage)
         }
     }
 }

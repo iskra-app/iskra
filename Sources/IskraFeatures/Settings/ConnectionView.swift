@@ -69,7 +69,6 @@ struct ConnectionView: View {
                     #endif
                     .font(.body.monospaced())
                     .lineLimit(1...3)
-                    .entryField()
 
                 if let complaint {
                     Label(complaint, systemImage: "exclamationmark.triangle")
@@ -102,7 +101,6 @@ struct ConnectionView: View {
                     #endif
                     .font(.body.monospaced())
                     .lineLimit(1...4)
-                    .entryField()
             } header: {
                 Text(Strings.Connection.relays)
             } footer: {
@@ -136,7 +134,6 @@ struct ConnectionView: View {
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
                         #endif
-                        .entryField()
                 } else {
                     LabeledContent(String(app: Strings.Connection.status)) {
                         Text(describe(status))
