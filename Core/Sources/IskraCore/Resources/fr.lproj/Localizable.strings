@@ -172,6 +172,8 @@
 "share.lockedBody" = "Déverrouillez-la et vos discussions apparaîtront.";
 "share.unlock" = "Déverrouiller";
 "share.unlockReason" = "Pour envoyer ceci dans Iskra";
+"share.openReason" = "Pour ouvrir une conversation dans Iskra";
+"share.chatUnavailable" = "Cette conversation est indisponible. Sélectionnez-la à nouveau.";
 
 /* Room invitations. */
 "roomAction.acceptInviteFailed" = "Impossible de rejoindre la discussion. L’invitation a peut-être été retirée.";

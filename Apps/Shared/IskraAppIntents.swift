@@ -22,14 +22,13 @@ import IskraCore
 struct SendMessageIntent: AppIntent {
     static var title: LocalizedStringResource { "Send Message" }
     static var openAppWhenRun: Bool { true }
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
 
     @Parameter(title: "Chat") var chat: ChatEntity
     @Parameter(title: "Message") var message: String
 
     func perform() async throws -> some IntentResult {
-        ChatDirectory.enqueue(.init(roomID: chat.roomID, text: message, accountID: chat.accountID))
-        // Open the chat too, so the sender can see it land.
-        ChatDirectory.requestOpen(roomID: chat.roomID, accountID: chat.accountID)
+        try await ChatIntents.perform(id: chat.id, message: message)
         return .result()
     }
 }

@@ -120,7 +120,8 @@ public final class AppLock {
                                               now: Date,
                                               timeout: AppLockTimeout) -> Bool {
         guard enabled else { return false }
-        guard let lastActive else { return true }
+        // A clock adjustment cannot establish that the owner left within the grace period.
+        guard let lastActive, lastActive <= now else { return true }
         return now.timeIntervalSince(lastActive) >= timeout.interval
     }
 

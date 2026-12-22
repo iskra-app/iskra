@@ -172,6 +172,8 @@
 "share.lockedBody" = "解锁后就会显示您的聊天。";
 "share.unlock" = "解锁";
 "share.unlockReason" = "以便分享到 Iskra";
+"share.openReason" = "以便在 Iskra 中打开聊天";
+"share.chatUnavailable" = "此聊天不可用。请重新选择。";
 
 /* Room invitations. */
 "roomAction.acceptInviteFailed" = "没能加入聊天。邀请可能已被撤回。";

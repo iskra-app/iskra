@@ -328,6 +328,8 @@ public enum CoreStrings {
         public static let unlock = LocalizedStringResource("share.unlock", bundle: bundle)
         /// Face ID's own line — the system shows it under the prompt.
         public static let unlockReason = LocalizedStringResource("share.unlockReason", bundle: bundle)
+        public static let openReason = LocalizedStringResource("share.openReason", bundle: bundle)
+        public static let chatUnavailable = LocalizedStringResource("share.chatUnavailable", bundle: bundle)
     }
 
     /// The favourites widget on the home screen — see `Apps/Widgets`.

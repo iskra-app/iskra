@@ -175,6 +175,8 @@
 "share.lockedBody" = "Разблокируйте её, и появятся ваши чаты.";
 "share.unlock" = "Разблокировать";
 "share.unlockReason" = "Чтобы отправить это в Iskra";
+"share.openReason" = "Чтобы открыть чат в Iskra";
+"share.chatUnavailable" = "Чат недоступен. Выберите его заново.";
 
 /* Приглашения в комнату. */
 "roomAction.acceptInviteFailed" = "Не получилось войти в чат. Возможно, приглашение отозвали.";

@@ -25,6 +25,14 @@ struct AppLockTests {
         #expect(AppLock.shouldLock(enabled: true, lastActive: aMomentAgo, now: now, timeout: .immediately))
     }
 
+    @Test("moving the clock back cannot extend a grace period")
+    func futureStampLocks() {
+        let future = now.addingTimeInterval(30)
+        #expect(AppLock.shouldLock(enabled: true, lastActive: future, now: now, timeout: .afterFiveMinutes))
+        #expect(AppLock.shouldLock(enabled: true, lastActive: future, now: now, timeout: .immediately))
+        #expect(!AppLock.shouldLock(enabled: false, lastActive: future, now: now, timeout: .immediately))
+    }
+
     @Test("within the grace period it stays open")
     func withinGraceStaysOpen() throws {
         let thirtySecondsAgo = now.addingTimeInterval(-30)

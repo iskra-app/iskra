@@ -172,6 +172,8 @@
 "share.lockedBody" = "Desbloquéela y aparecerán sus chats.";
 "share.unlock" = "Desbloquear";
 "share.unlockReason" = "Para enviar esto a Iskra";
+"share.openReason" = "Para abrir un chat en Iskra";
+"share.chatUnavailable" = "Este chat no está disponible. Vuelva a elegirlo.";
 
 /* Room invitations. */
 "roomAction.acceptInviteFailed" = "No ha podido unirse al chat. Puede que hayan retirado la invitación.";

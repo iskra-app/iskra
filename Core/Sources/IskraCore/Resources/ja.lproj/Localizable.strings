@@ -172,6 +172,8 @@
 "share.lockedBody" = "ロックを解除すると、チャットが表示されます。";
 "share.unlock" = "ロックを解除";
 "share.unlockReason" = "Iskra に共有するため";
+"share.openReason" = "Iskra でチャットを開くため";
+"share.chatUnavailable" = "このチャットは利用できません。もう一度選択してください。";
 
 /* Room invitations. */
 "roomAction.acceptInviteFailed" = "チャットに参加できませんでした。招待が取り消されたのかもしれません。";

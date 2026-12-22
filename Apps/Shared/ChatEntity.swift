@@ -30,8 +30,10 @@ struct ChatEntity: AppEntity, Identifiable {
 
     static var typeDisplayRepresentation: TypeDisplayRepresentation { "Chat" }
     static let defaultQuery = ChatQuery()
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
 
     var displayRepresentation: DisplayRepresentation {
+        guard !ChatIntents.isLocked() else { return DisplayRepresentation(title: CoreStrings.Share.locked) }
         if let accountName {
             return DisplayRepresentation(title: "\(name)", subtitle: "\(accountName)")
         }
@@ -41,19 +43,15 @@ struct ChatEntity: AppEntity, Identifiable {
 
 /// Resolves chats from the App-Group directory the app maintains — no client, no network.
 struct ChatQuery: EntityQuery {
-    private func entities() -> [ChatEntity] {
-        let entries = ChatDirectory.directory()
+    private func entities(matching identifiers: [ChatEntity.ID]? = nil) -> [ChatEntity] {
+        let entries = ChatIntents.entries()
         let showsAccount = Set(entries.compactMap(\.accountID)).count > 1
-        return entries.map { ChatEntity($0, showsAccount: showsAccount) }
+        let matches = identifiers?.compactMap { ChatIntents.resolve($0, in: entries) } ?? entries
+        return matches.map { ChatEntity($0, showsAccount: showsAccount) }
     }
 
     func entities(for identifiers: [ChatEntity.ID]) async throws -> [ChatEntity] {
-        let all = entities()
-        // The composite ID first; a bare room ID — from a shortcut older than accounts — then
-        // takes the first account that has that room.
-        return identifiers.compactMap { id in
-            all.first { $0.id == id } ?? all.first { $0.roomID == id }
-        }
+        entities(matching: identifiers)
     }
 
     func suggestedEntities() async throws -> [ChatEntity] {
@@ -65,6 +63,7 @@ struct ChatQuery: EntityQuery {
 struct OpenChatIntent: AppIntent {
     static var title: LocalizedStringResource { "Open Chat" }
     static var openAppWhenRun: Bool { true }
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
 
     @Parameter(title: "Chat") var chat: ChatEntity
 
@@ -76,7 +75,7 @@ struct OpenChatIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        ChatDirectory.requestOpen(roomID: chat.roomID, accountID: chat.accountID)
+        try await ChatIntents.perform(id: chat.id)
         return .result()
     }
 }
