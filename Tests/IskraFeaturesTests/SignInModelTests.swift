@@ -11,11 +11,16 @@ extension Tag {
 /// calls, with the same arguments. Everything between the tap and the homeserver is
 /// under test here; only the literal SwiftUI button press is not.
 @MainActor
-@Suite(.tags(.network))
+@Suite
 struct SignInModelTests {
-    private func model() -> SignInModel {
-        let authentication = AuthenticationService(environment: AppEnvironment(storage: .standalone),
-                                                   sessionStore: SessionStore(secrets: InMemorySecrets()))
+    private let root = URL.temporaryDirectory.appending(component: "IskraSignInModel-\(UUID())")
+
+    private func model(loopback: Bool = false) -> SignInModel {
+        let authentication = AuthenticationService(
+            environment: AppEnvironment(storage: .scratch(root)),
+            sessionStore: SessionStore(secrets: InMemorySecrets()),
+            fixedRoute: loopback ? .init(proxy: nil, rootCertificates: []) : nil
+        )
         let model = SignInModel(authentication: authentication) { _ in
             Issue.record("Nothing here should reach a signed-in session")
         }
@@ -23,8 +28,11 @@ struct SignInModelTests {
         return model
     }
 
-    @Test("typing a real server and continuing offers a way in")
+    @Test("typing a real server and continuing offers a way in", .tags(.network),
+          .enabled(if: ProcessInfo.processInfo.environment["ISKRA_LIVE_DISCOVERY"] == "1",
+                   "Set ISKRA_LIVE_DISCOVERY=1 to contact matrix.org"))
     func findsRealServer() async {
+        defer { try? FileManager.default.removeItem(at: root) }
         let model = model()
         model.address = "matrix.org"
 
@@ -39,12 +47,34 @@ struct SignInModelTests {
         default:
             Issue.record("Expected to reach the sign-in step, got \(model.step)")
         }
+        await model.back()
     }
 
-    @Test("a typo produces a sentence the user can act on")
+    @Test("a typo produces a sentence the user can act on", .tags(.network),
+          .enabled(if: ProcessInfo.processInfo.environment["ISKRA_LIVE_DISCOVERY"] == "1",
+                   "Set ISKRA_LIVE_DISCOVERY=1 to exercise DNS resolution"))
     func explainsBadAddress() async throws {
-        let model = model()
-        model.address = "definitely-not-a-homeserver.invalid"
+        try await checkBadAddress("definitely-not-a-homeserver.invalid", loopback: false)
+    }
+
+    private struct NotAHomeserver: HTTPUpstream {
+        func send(_ request: ProxiedRequest) async throws -> ProxiedResponse {
+            ProxiedResponse(status: 404)
+        }
+    }
+
+    @Test("a local server without Matrix produces the address error without public DNS")
+    func explainsNonHomeserver() async throws {
+        let proxy = LocalHTTPProxy(upstream: NotAHomeserver())
+        let port = try await proxy.start()
+        defer { Task { await proxy.stop() } }
+        try await checkBadAddress("http://127.0.0.1:\(port)", loopback: true)
+    }
+
+    private func checkBadAddress(_ address: String, loopback: Bool) async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = model(loopback: loopback)
+        model.address = address
 
         await model.findServer()
 
