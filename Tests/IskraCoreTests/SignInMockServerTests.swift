@@ -64,6 +64,8 @@ struct SignInMockServerTests {
         let holdLogin: Bool
 
         func send(_ request: ProxiedRequest) async throws -> ProxiedResponse {
+            // The test supplies an explicit loopback URL and uses no discovery document.
+            if request.target.hasPrefix("/.well-known/") { return ProxiedResponse(status: 404) }
             let response = try await server.send(request)
             let login = request.method == "POST" && request.target.contains("/login")
             if holdLogin ? login : request.target.contains("/versions") {
@@ -89,7 +91,6 @@ struct SignInMockServerTests {
         let oldProxy = LocalHTTPProxy(upstream: first)
         let port = try await oldProxy.start()
         let oldAddress = "http://127.0.0.1:\(port)"
-        first.server.advertise(homeserver: oldAddress, issuer: oldAddress)
         defer {
             first.resume.continuation.finish()
             Task { await oldProxy.stop() }
