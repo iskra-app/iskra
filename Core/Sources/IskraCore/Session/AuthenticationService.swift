@@ -140,6 +140,7 @@ public actor AuthenticationService {
     private var pendingRouteIsBridged = false
     private var pendingAllowsPassword = false
     private var pendingRegistrationServer: String?
+    private var discoveryID: String?
     private var pendingClient: Client?
     private var pendingSessionID: String?
     private var pendingOAuth: OAuthAuthorizationData?
@@ -392,8 +393,10 @@ public actor AuthenticationService {
         clearPendingSignIn()
 
         let sessionID = UUID().uuidString
+        discoveryID = sessionID
         // A failed lookup never reaches pendingSessionID, so cancelSignIn cannot clean it up.
         defer {
+            if discoveryID == sessionID { discoveryID = nil }
             if pendingSessionID != sessionID { discardStore(forSessionID: sessionID) }
         }
 
@@ -415,6 +418,7 @@ public actor AuthenticationService {
         // "Continue" button spinning with no way out and nothing on screen to explain
         // it. A wrong answer the user can act on beats a spinner that never stops.
         let route = try await route(to: address)
+        try checkDiscovery(sessionID)
         let entryPoint = route.homeserver
         let routed = try through(route, builder)
         // Where the bridge's record stood before this lookup, so that a refusal from an earlier
@@ -439,6 +443,7 @@ public actor AuthenticationService {
             throw refused() ?? AuthenticationError.homeserverNotFound
         }
 
+        try checkDiscovery(sessionID)
         let details: HomeserverLoginDetails
         do {
             details = try await withTimeout(Self.lookupTimeout) {
@@ -448,6 +453,7 @@ public actor AuthenticationService {
             throw refused() ?? AuthenticationError.homeserverUnreachable
         }
 
+        try checkDiscovery(sessionID)
         var passwordAllowed = details.supportsPasswordLogin()
         if passwordAllowed, details.supportsSsoLogin() {
             // The FFI exposes the flow types but omits the server's OAuth-aware preference.
@@ -465,6 +471,7 @@ public actor AuthenticationService {
                 passwordAllowed = false
             }
         }
+        try checkDiscovery(sessionID)
         let options = SignInOptions(supportsOAuth: details.supportsOauthLogin(),
                                     supportsLegacySSO: details.supportsSsoLogin(),
                                     supportsPassword: passwordAllowed,
@@ -492,6 +499,13 @@ public actor AuthenticationService {
         return options
     }
 
+    /// Actor isolation ends at an await. An old answer must never choose where the next
+    /// password or browser callback goes, even if the newer attempt already finished.
+    private func checkDiscovery(_ id: String) throws {
+        try Task.checkCancellation()
+        guard discoveryID == id else { throw AuthenticationError.noSignInInProgress }
+    }
+
     static func allowsBridgedPassword(_ data: Data) throws -> Bool {
         struct Flow: Decodable {
             let type: String
@@ -517,10 +531,13 @@ public actor AuthenticationService {
         guard let client = pendingClient else { throw AuthenticationError.noSignInInProgress }
 
         let urlString: String
-        if await client.homeserverLoginDetails().supportsOauthLogin() {
+        let oauth = await client.homeserverLoginDetails().supportsOauthLogin()
+        guard pendingClient === client else { throw AuthenticationError.noSignInInProgress }
+        if oauth {
             urlString = try await oauthURL(client: client, prompt: nil)
         } else {
             let handler = try await client.startSsoLogin(redirectUrl: environment.oauthRedirectURI, idpId: nil)
+            guard pendingClient === client else { throw AuthenticationError.noSignInInProgress }
             pendingSSO = handler
             urlString = handler.url()
         }
@@ -551,6 +568,7 @@ public actor AuthenticationService {
                                                 loginHint: nil,
                                                 deviceId: nil,
                                                 additionalScopes: nil)
+        guard pendingClient === client else { throw AuthenticationError.noSignInInProgress }
         pendingOAuth = data
         return data.loginUrl()
     }
@@ -622,6 +640,7 @@ public actor AuthenticationService {
     }
 
     private func clearPendingSignIn() {
+        discoveryID = nil
         pendingClient = nil
         pendingSessionID = nil
         pendingOAuth = nil
@@ -633,14 +652,15 @@ public actor AuthenticationService {
 
     /// Abandons a half-finished sign-in and lets the SDK tear down its side.
     public func cancelSignIn() async {
-        if let client = pendingClient, let data = pendingOAuth {
-            await client.abortOauthAuth(authorizationData: data)
-        }
-        if let sessionID = pendingSessionID {
-            discardStore(forSessionID: sessionID)
-        }
-
+        // Detach this attempt before suspending. Another lookup may begin during abort.
+        let client = pendingClient
+        let data = pendingOAuth
+        let sessionID = pendingSessionID
         clearPendingSignIn()
+        if let client, let data {
+            _ = try? await withTimeout(Self.logoutTimeout) { await client.abortOauthAuth(authorizationData: data) }
+        }
+        if let sessionID { discardStore(forSessionID: sessionID) }
     }
 
     /// Deletes the directories a sign-in attempt made for itself and never used.
@@ -772,6 +792,15 @@ public actor AuthenticationService {
     // MARK: - Private
 
     private func persist(client: Client, sessionID: String) async throws -> UserSession {
+        guard pendingClient === client, pendingSessionID == sessionID else {
+            // A cancelled login may still have created a server session. Do not sign out an
+            // already committed login if the same callback completed twice.
+            if try sessionStore.loadSession(id: sessionID) == nil {
+                _ = try? await withTimeout(Self.logoutTimeout) { try await client.logout() }
+                discardStore(forSessionID: sessionID)
+            }
+            throw AuthenticationError.noSignInInProgress
+        }
         let session = try client.session()
 
         // The same person a second time. If it is the account that is open right now, this is
@@ -787,7 +816,7 @@ public actor AuthenticationService {
         } else if existing != nil {
             _ = try? await withTimeout(Self.logoutTimeout) { try await client.logout() }
             discardStore(forSessionID: sessionID)
-            clearPendingSignIn()
+            if pendingSessionID == sessionID { clearPendingSignIn() }
             throw AuthenticationError.alreadySignedIn
         }
 

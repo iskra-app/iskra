@@ -55,9 +55,68 @@ private final class Browser: NSObject, URLSessionTaskDelegate {
 @MainActor
 @Suite("Sign-in mock server", .serialized)
 struct SignInMockServerTests {
+    /// Delay just the response under test. The next server can finish before the first
+    /// one answers, without a timing assumption or any public network traffic.
+    private struct HeldResponse: HTTPUpstream {
+        let server = SignInMockServer(configuration: .init(serverName: "first.test", offersOAuth: false))
+        let started = AsyncStream<Void>.makeStream()
+        let resume = AsyncStream<Void>.makeStream()
+        let holdLogin: Bool
+
+        func send(_ request: ProxiedRequest) async throws -> ProxiedResponse {
+            let response = try await server.send(request)
+            let login = request.method == "POST" && request.target.contains("/login")
+            if holdLogin ? login : request.target.contains("/versions") {
+                started.continuation.finish()
+                for await _ in resume.stream {}
+            }
+            return response
+        }
+    }
+
     private func service() -> AuthenticationService {
         AuthenticationService(environment: AppEnvironment(storage: .scratch(.temporaryDirectory.appending(component: "IskraMockTests-\(UUID())"))),
                               sessionStore: SessionStore(secrets: InMemorySecrets()))
+    }
+
+    @Test("a late server response cannot displace the newer sign-in", arguments: [false, true])
+    func supersededSignIn(holdLogin: Bool) async throws {
+        let root = URL.temporaryDirectory.appending(component: "IskraSignInRace-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SessionStore(secrets: InMemorySecrets())
+        let authentication = AuthenticationService(environment: .init(storage: .scratch(root)), sessionStore: store)
+        let first = HeldResponse(holdLogin: holdLogin)
+        let oldProxy = LocalHTTPProxy(upstream: first)
+        let port = try await oldProxy.start()
+        let oldAddress = "http://127.0.0.1:\(port)"
+        first.server.advertise(homeserver: oldAddress, issuer: oldAddress)
+        defer {
+            first.resume.continuation.finish()
+            Task { await oldProxy.stop() }
+        }
+        let old = Task {
+            _ = try await authentication.startSignIn(homeserverAddress: oldAddress)
+            if holdLogin { _ = try await authentication.signIn(username: "alice", password: "password") }
+        }
+        try await withTimeout(.seconds(5)) {
+            for await _ in first.started.stream {}
+        }
+        if holdLogin { await authentication.cancelSignIn() }
+        let (newProxy, newAddress) = try await SignInMockServer().start()
+        defer { Task { await newProxy.stop() } }
+        _ = try await authentication.startSignIn(homeserverAddress: newAddress)
+        first.resume.continuation.finish()
+        do {
+            try await old.value
+            Issue.record("The superseded attempt finished")
+        } catch AuthenticationError.noSignInInProgress {}
+        #expect(try store.accounts().isEmpty)
+        if holdLogin {
+            #expect(first.server.requests.contains { $0.method == "POST" && $0.target.contains("/logout") })
+        }
+        let current = try await authentication.signIn(username: "alice", password: "password")
+        #expect(current.userID == "@alice:iskra.test")
+        #expect(try store.accounts().map(\.sessionID) == [current.sessionID])
     }
 
     @Test("discovery reports every way in that the server was told to offer")
