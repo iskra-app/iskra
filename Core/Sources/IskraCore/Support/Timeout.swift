@@ -76,9 +76,19 @@ public func withTimeout<T: Sendable>(
             // was cancelled before the body ran. In that case the answer is waiting in `pending`
             // and there is nothing left to start: resume with it and do not launch the work or
             // the timer, which would be a network call made on behalf of somebody who has gone.
-            let pending = state.withLock { state -> Result<T, any Error>? in
-                if let pending = state.pending { return pending }
-                state.continuation = continuation
+            let pending = state.withLock { race -> Result<T, any Error>? in
+                if let pending = race.pending { return pending }
+                race.continuation = continuation
+                // Publish both handles together. A cancellation between installing the
+                // continuation and recording the task used to leave live work behind.
+                race.work = Task {
+                    do {
+                        try Task.checkCancellation()
+                        settle(.success(try await operation()))
+                    } catch {
+                        settle(.failure(error))
+                    }
+                }
                 return nil
             }
 
@@ -86,11 +96,6 @@ public func withTimeout<T: Sendable>(
                 continuation.resume(with: pending)
                 return
             }
-
-            let work = Task {
-                do { settle(.success(try await operation())) } catch { settle(.failure(error)) }
-            }
-            state.withLock { $0.work = work }
 
             Task {
                 try? await Task.sleep(for: limit)

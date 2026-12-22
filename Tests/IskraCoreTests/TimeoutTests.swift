@@ -51,6 +51,29 @@ struct TimeoutTests {
         #expect(ContinuousClock.now - started < .seconds(2), "withTimeout waited for the operation it gave up on")
     }
 
+    @Test("cancelling as work starts reaches the operation as well as the caller")
+    func cancellationReachesWork() async throws {
+        let started = AsyncStream<Void>.makeStream()
+        let cancelled = AsyncStream<Void>.makeStream()
+        let caller = Task {
+            try await withTimeout(.seconds(30)) {
+                try await withTaskCancellationHandler {
+                    started.continuation.finish()
+                    try await Task.sleep(for: .seconds(30))
+                } onCancel: {
+                    cancelled.continuation.finish()
+                }
+            }
+        }
+        defer { caller.cancel() }
+        try await withTimeout(.seconds(2)) {
+            for await _ in started.stream {}
+            caller.cancel()
+            await #expect(throws: CancellationError.self) { try await caller.value }
+            for await _ in cancelled.stream {}
+        }
+    }
+
     /// A task that is *already* cancelled before `withTimeout` is even reached.
     ///
     /// This is not a contrived state. It is what a notification extension is in when iOS
@@ -66,24 +89,24 @@ struct TimeoutTests {
     @Test("a caller whose task was already cancelled is released, not hung")
     func alreadyCancelledCallerIsReleased() async {
         let finished = Mutex(false)
+        let ran = Mutex(false)
 
         let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
             // Deliberately deaf to cancellation, so nothing but `withTimeout` can free us.
-            try? await withTimeout(.seconds(30)) {
+            _ = try? await withTimeout(.seconds(30)) {
+                ran.withLock { $0 = true }
                 try? await Task.sleep(for: .seconds(30))
                 return 0
             }
             finished.withLock { $0 = true }
         }
 
-        // Cancelled before the body can run. `Task { }` does not start synchronously, so this
-        // lands first in practice — and that is exactly the window the bug lived in.
-        task.cancel()
-
         // Bounded, because the whole point is that the unfixed code never comes back: an
         // unguarded `await task.value` here would hang the entire test run rather than fail it.
         _ = try? await withTimeout(.seconds(2)) { await task.value }
 
         #expect(finished.withLock { $0 }, "withTimeout never resumed a caller that was cancelled before it started")
+        #expect(!ran.withLock { $0 })
     }
 }
