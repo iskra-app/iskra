@@ -15,6 +15,26 @@ import Foundation
 /// carries the homeserver's own response. Both used to go straight in.
 @Suite("What a failure is allowed to say about itself")
 struct LogTests {
+    @Test("Matrix diagnostics use the system log only in debug builds")
+    func sdkLogDestinations() {
+        let configuration = SDKLogging.configuration
+        #if DEBUG
+        #expect(configuration.writeToStdoutOrSystem)
+        #expect(configuration.logLevel == .info)
+        #expect(Set(configuration.extraTargets) == [
+            "matrix_sdk::client", "matrix_sdk_crypto", "matrix_sdk_crypto::olm::account",
+            "matrix_sdk::authentication::oauth", "matrix_sdk::http_client",
+        ])
+        #else
+        #expect(!configuration.writeToStdoutOrSystem)
+        #expect(configuration.logLevel == .error)
+        #expect(configuration.extraTargets.isEmpty)
+        #endif
+        #expect(configuration.traceLogPacks.isEmpty)
+        #expect(configuration.writeToFiles == nil)
+        #expect(configuration.sentryConfig == nil)
+    }
+
     /// The shape of the SDK's errors, and of ours: an enum whose case carries the interesting and
     /// dangerous part.
     private enum Failure: Error {

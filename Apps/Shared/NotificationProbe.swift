@@ -23,8 +23,8 @@ import IskraCore
 ///   on the built extension, and confirmed for real only when a push actually arrives.
 /// - It **does not** prove that iOS wakes the extension at all. Nothing but a real push can.
 ///
-/// Run it signed and signed-in. Any message in any chat will do; the SDK's own log prints
-/// event IDs, or take one from the room's timeline.
+/// Run it signed and signed-in. Choose an event ID from the timeline or omit both IDs
+/// to let the probe find a recent event.
 enum NotificationProbe {
     static var wasRequested: Bool {
         CommandLine.arguments.contains("--probe-notification")

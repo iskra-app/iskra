@@ -13,9 +13,7 @@ import IskraDesign
 @main
 struct IskraApp: App {
     init() {
-        // The SDK is silent until asked, and a signed build on a device has no debugger
-        // attached — the log is the only witness to a sign-in that stalls. Capped at
-        // .info, which is the last level that does not log message bodies.
+        // Initialise the runtime in every build. Only Debug routes SDK logs to the console.
         SDKLogging.start()
 
         // The probes, and they are compiled *out* of a release build entirely.
