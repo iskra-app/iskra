@@ -305,7 +305,7 @@ public actor AuthenticationService {
             let corrected = StoredSession(sessionID: stored.sessionID, session: refreshed)
             if corrected.homeserverURL != stored.homeserverURL,
                !TunnelSettings.isLoopback(corrected.homeserverURL) {
-                try? sessionStore.save(corrected)
+                try? sessionStore.refresh(corrected)
             }
         }
 

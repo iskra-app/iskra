@@ -3,16 +3,6 @@ import Foundation
 @testable import IskraCore
 @testable import IskraFeatures
 
-private final class InMemorySecrets: SecretStoring, @unchecked Sendable {
-    private let lock = NSLock()
-    private var items: [String: Data] = [:]
-
-    func data(for key: String) throws -> Data? { lock.withLock { items[key] } }
-    func set(_ data: Data, for key: String) throws { lock.withLock { items[key] = data } }
-    func removeItem(for key: String) throws { lock.withLock { _ = items.removeValue(forKey: key) } }
-    func removeAll() throws { lock.withLock { items.removeAll() } }
-}
-
 extension Tag {
     @Tag static var network: Self
 }

@@ -229,13 +229,21 @@ public struct SessionStore: Sendable {
         return try JSONDecoder().decode(StoredSession.self, from: data)
     }
 
-    /// Writes one account's tokens, and nothing else.
-    ///
-    /// This is what a token refresh calls, synchronously and from a Rust thread, possibly in the
-    /// notification extension — so it deliberately does not touch the index. Adding somebody to
-    /// the list is `register`, and only a sign-in does that.
+    /// Initial storage at sign-in or during migration. Only these paths may create the item.
     public func save(_ session: StoredSession) throws {
         try keychain.set(try JSONEncoder().encode(session), for: Key.session(session.sessionID))
+    }
+
+    /// A refresh can finish in the extension while the app signs out. The session ID is unique
+    /// to this sign-in. Even if deletion happens after the identity check, the single Keychain
+    /// update cannot recreate the item. The callback never writes the account index.
+    func refresh(_ session: StoredSession) throws {
+        let key = Key.session(session.sessionID)
+        guard let data = try keychain.data(for: key) else { return }
+        let current = try JSONDecoder().decode(StoredSession.self, from: data)
+        guard current.sessionID == session.sessionID, current.userID == session.userID,
+              current.deviceID == session.deviceID else { throw SessionDelegateError.sessionMismatch }
+        _ = try keychain.replaceIfPresent(try JSONEncoder().encode(session), for: key)
     }
 
     /// Forgets one account entirely: secrets first, so that a crash midway through can never leave

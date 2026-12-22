@@ -72,7 +72,7 @@ final class SessionDelegate: ClientSessionDelegate {
 
     func saveSessionInKeychain(session: Session) {
         do {
-            try sessionStore.save(StoredSession(sessionID: sessionID, session: session))
+            try sessionStore.refresh(StoredSession(sessionID: sessionID, session: session))
         } catch {
             // Nothing to do about it here, and nothing the user could do either — but a refresh
             // that failed to land is precisely the thing that will look, tomorrow, like the app
@@ -89,4 +89,5 @@ final class SessionDelegate: ClientSessionDelegate {
 enum SessionDelegateError: Error {
     case nobodySignedIn
     case wrongUser
+    case sessionMismatch
 }

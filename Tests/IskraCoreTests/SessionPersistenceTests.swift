@@ -3,29 +3,6 @@ import Foundation
 import MatrixRustSDK
 @testable import IskraCore
 
-/// Stands in for the Keychain, which an unsigned `swift test` binary cannot open at all
-/// (`errSecMissingEntitlement`, -34018). Same reason as `HomeserverDiscoveryTests`.
-private final class InMemorySecrets: SecretStoring, @unchecked Sendable {
-    private let lock = NSLock()
-    private var items: [String: Data] = [:]
-
-    func data(for key: String) throws -> Data? {
-        lock.withLock { items[key] }
-    }
-
-    func set(_ data: Data, for key: String) throws {
-        lock.withLock { items[key] = data }
-    }
-
-    func removeItem(for key: String) throws {
-        lock.withLock { _ = items.removeValue(forKey: key) }
-    }
-
-    func removeAll() throws {
-        lock.withLock { items.removeAll() }
-    }
-}
-
 /// What happens to the session on disk when the SDK refreshes a token.
 ///
 /// The answer used to be "nothing", and that is the whole reason this file exists. The tokens
@@ -142,6 +119,37 @@ struct SessionPersistenceTests {
         #expect(throws: SessionDelegateError.self) {
             try delegate.retrieveSessionFromKeychain(userId: "@boris:matrix.org")
         }
+    }
+
+    @Test("a delayed refresh from another client cannot recreate deleted tokens")
+    func refreshAfterSignOut() throws {
+        let shared = InMemorySecrets()
+        let app = SessionStore(secrets: shared)
+        let callback = SessionDelegate(sessionStore: SessionStore(secrets: shared), sessionID: "previous")
+        try app.register(StoredSession(sessionID: "previous", session: session(accessToken: "a1", refreshToken: "r1")))
+        try app.discardSecrets(forSessionID: "previous")
+        let current = StoredSession(sessionID: "current", session: session(accessToken: "a2", refreshToken: "r2"))
+        try app.register(current)
+
+        callback.saveSessionInKeychain(session: session(accessToken: "late", refreshToken: "old"))
+        #expect(try app.loadSession(id: "previous") == nil)
+        #expect(try app.loadSession() == current)
+    }
+
+    @Test("a refresh must match the registered user and device")
+    func refreshChecksIdentity() throws {
+        let store = SessionStore(secrets: InMemorySecrets())
+        let original = StoredSession(sessionID: "id", session: session(accessToken: "a1", refreshToken: "r1"))
+        try store.register(original)
+        let otherUser = session(accessToken: "a2", refreshToken: "r2", userID: "@anya:matrix.org")
+        var otherDevice = session(accessToken: "a2", refreshToken: "r2")
+        otherDevice.deviceId = "OTHER"
+        for replacement in [otherUser, otherDevice] {
+            #expect(throws: SessionDelegateError.self) {
+                try store.refresh(StoredSession(sessionID: "id", session: replacement))
+            }
+        }
+        #expect(try store.loadSession() == original)
     }
 }
 

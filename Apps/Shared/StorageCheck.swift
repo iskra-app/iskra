@@ -48,18 +48,10 @@ enum StorageCheck {
 
         // A full round-trip through the real Keychain, in the real access group.
         let keychain = Keychain(service: "wtf.iskra.storagecheck", accessGroup: accessGroup)
-        let secret = Data("iskra-storage-check".utf8)
-
         do {
-            try keychain.set(secret, for: "probe")
-            let readBack = try keychain.data(for: "probe")
-            try keychain.removeItem(for: "probe")
-
-            guard readBack == secret else {
-                print("  ❌ keychain returned something other than what was written")
-                exit(1)
-            }
+            try checkRefresh(in: keychain)
             print("  ✅ keychain read/write in the shared access group")
+            print("  ✅ a late update left the deleted item absent")
         } catch let KeychainError.unexpectedStatus(status) {
             let message = SecCopyErrorMessageString(status, nil) as String? ?? "unknown"
             print("  ❌ keychain refused us: \(status) — \(message)")
@@ -75,5 +67,19 @@ enum StorageCheck {
 
         print("\nShared storage is working. The notification extension will be able to read this.")
         exit(0)
+    }
+
+    private static func checkRefresh(in keychain: Keychain) throws {
+        let key = "probe.\(UUID().uuidString)"
+        let original = Data("iskra-storage-check".utf8)
+        let refreshed = Data("iskra-refreshed".utf8)
+        try keychain.set(original, for: key)
+        defer { try? keychain.removeItem(for: key) }
+        guard try keychain.data(for: key) == original,
+              try keychain.replaceIfPresent(refreshed, for: key),
+              try keychain.data(for: key) == refreshed else { throw KeychainError.dataCorrupted }
+        try keychain.removeItem(for: key)
+        guard try !keychain.replaceIfPresent(original, for: key),
+              try keychain.data(for: key) == nil else { throw KeychainError.dataCorrupted }
     }
 }

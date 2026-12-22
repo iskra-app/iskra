@@ -45,23 +45,27 @@ public struct Keychain: Sendable {
         return query
     }
 
-    public func set(_ data: Data, for key: String) throws {
-        var query = baseQuery(for: key)
-
-        // Upsert. Try to update first, because SecItemAdd on an existing item fails
-        // with errSecDuplicateItem rather than overwriting.
-        let updates: [CFString: Any] = [
+    private func attributes(for data: Data) -> [CFString: Any] {
+        [
             kSecValueData: data,
             kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
+    }
 
-        let updateStatus = SecItemUpdate(query as CFDictionary, updates as CFDictionary)
-        if updateStatus == errSecSuccess { return }
-        guard updateStatus == errSecItemNotFound else {
-            throw KeychainError.unexpectedStatus(updateStatus)
+    /// A late refresh from the notification extension must never add a deleted item.
+    public func replaceIfPresent(_ data: Data, for key: String) throws -> Bool {
+        let status = SecItemUpdate(baseQuery(for: key) as CFDictionary, attributes(for: data) as CFDictionary)
+        switch status {
+        case errSecSuccess: return true
+        case errSecItemNotFound: return false
+        default: throw KeychainError.unexpectedStatus(status)
         }
+    }
 
-        query.merge(updates) { current, _ in current }
+    public func set(_ data: Data, for key: String) throws {
+        if try replaceIfPresent(data, for: key) { return }
+        var query = baseQuery(for: key)
+        query.merge(attributes(for: data)) { current, _ in current }
         let addStatus = SecItemAdd(query as CFDictionary, nil)
         guard addStatus == errSecSuccess else {
             throw KeychainError.unexpectedStatus(addStatus)
