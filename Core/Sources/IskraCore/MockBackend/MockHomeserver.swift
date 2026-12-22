@@ -425,7 +425,17 @@ public actor MockHomeserver: HTTPUpstream {
     }
 
     private func initialRoom(_ room: Room, limit: Int) -> JSON {
-        let start = max(0, room.events.count - limit)
+        // Keep a short thread together. If sync begins with just its last answer, the SDK
+        // can cache that partial count before pagination brings in the root and its bundle.
+        let boundary = max(0, room.events.count - limit)
+        let roots = Set(room.events[boundary...].compactMap { event in
+            (event["content"] as? JSON).flatMap(Self.threadRoot(of:))
+        })
+        let earlier = max(0, room.events.count - 50)..<boundary
+        let start = earlier.first { index in
+            guard let id = room.events[index]["event_id"] as? String else { return false }
+            return roots.contains(id)
+        } ?? boundary
         var entry = summary(room)
         entry["initial"] = true
         entry["required_state"] = Array(room.state.values)

@@ -145,10 +145,10 @@ struct LiveBridgeTests {
             .passphrase(passphrase: UUID().uuidString)
         let client = try await ClientBuilder()
             .sqliteStore(config: store)
-            .withSearchIndexStore(path: search.path(percentEncoded: false), password: UUID().uuidString)
+            .withSearchIndexStore(path: search.path(percentEncoded: false), key: UUID().uuidString)
             .serverNameOrHomeserverUrl(serverNameOrUrl: "matrix.org")
-            .proxy(url: proxy)
-            .slidingSyncVersionBuilder(versionBuilder: .discoverNative)
+            .httpSettings(settings: HttpSettings(proxy: proxy))
+            .slidingSyncVersionBuilder(versionBuilder: .discoverUnstable)
             .build()
 
         let details = await client.homeserverLoginDetails()

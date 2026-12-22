@@ -74,7 +74,7 @@ public struct StoredSession: Codable, Sendable, Equatable {
                 deviceId: deviceID,
                 homeserverUrl: homeserverURL,
                 oauthData: oauthData,
-                slidingSyncVersion: .native)
+                slidingSyncVersion: .unstable)
     }
 }
 

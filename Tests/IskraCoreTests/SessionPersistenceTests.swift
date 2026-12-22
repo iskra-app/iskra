@@ -47,7 +47,7 @@ struct SessionPersistenceTests {
                 deviceId: "DEVICE",
                 homeserverUrl: "https://matrix.org",
                 oauthData: nil,
-                slidingSyncVersion: .native)
+                slidingSyncVersion: .unstable)
     }
 
     @Test("a refreshed token replaces the one on disk")
@@ -196,7 +196,7 @@ struct SessionStoreTests {
                                                       deviceId: "DEVICE",
                                                       homeserverUrl: "https://matrix.org",
                                                       oauthData: nil,
-                                                      slidingSyncVersion: .native)))
+                                                      slidingSyncVersion: .unstable)))
         #expect(try store.loadSession() != nil)
 
         try store.clear(environment: AppEnvironment(storage: .standalone))
@@ -214,7 +214,7 @@ struct SessionStoreTests {
                                        deviceId: "DEVICE",
                                        homeserverUrl: "https://matrix.org",
                                        oauthData: nil,
-                                       slidingSyncVersion: .native))
+                                       slidingSyncVersion: .unstable))
     }
 
     @Test("two accounts are listed in the order they were added, the newest on screen")

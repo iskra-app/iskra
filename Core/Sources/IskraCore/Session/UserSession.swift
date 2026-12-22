@@ -410,7 +410,7 @@ public final class UserSession {
             roomList.noteDraft(roomID: roomID, text: text)
         }
         store.downloadMedia = { [client] url in
-            try await client.getMediaContent(mediaSource: MediaSource.fromUrl(url: url))
+            try await client.getMediaContent(mediaSource: MediaSource.fromUrl(url: url), progressWatcher: nil)
         }
         store.mediaJobs = mediaJobs
         if !isDemo {
@@ -444,7 +444,7 @@ public final class UserSession {
             try await client.uploadMedia(mimeType: mimeType, data: data, progressWatcher: nil)
         }
         store.downloadMedia = { [client] url in
-            try await client.getMediaContent(mediaSource: MediaSource.fromUrl(url: url))
+            try await client.getMediaContent(mediaSource: MediaSource.fromUrl(url: url), progressWatcher: nil)
         }
         return store
     }

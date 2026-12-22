@@ -1,7 +1,9 @@
 import Testing
 @testable import IskraCore
 
-/// If this passes, the Rust SDK is linked and callable on the host platform.
+/// Check the revision returned by the linked binary, independently of the SwiftPM tag.
 @Test func rustSDKIsLinkedAndCallable() {
-    #expect(!Iskra.sdkVersion.isEmpty)
+    let revision = Iskra.sdkVersion
+    let published = "9d1a09c7908597a9f5180804d3ebe147d0a7f0b3"
+    #expect(revision.count >= 7 && published.hasPrefix(revision), "Loaded Matrix SDK \(revision)")
 }

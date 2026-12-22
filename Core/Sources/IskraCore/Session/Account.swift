@@ -189,7 +189,7 @@ public final class RecoveryStore {
 
         do {
             let key = try await encryption.enableRecovery(waitForBackupsToUpload: true,
-                                                         passphrase: nil,
+                                                         key: nil,
                                                          progressListener: IgnoreProgress())
             protection = .on
             return RecoveryKey(value: key)
@@ -401,12 +401,8 @@ public final class RecoveryStore {
         defer { isWorking = false }
 
         do {
-            if let password, let userID {
-                let details = AuthDataPasswordDetails(identifier: userID, password: password)
-                try await reset.reset(auth: .password(passwordDetails: details))
-            } else {
-                try await reset.reset(auth: nil)
-            }
+            let auth = try reset.authType().resetApproval(password: password, userID: userID)
+            try await reset.reset(auth: auth)
         } catch {
             Log.session.error("the reset would not finish: \(Log.describe(error), privacy: .public)")
             throw .startOver
@@ -458,6 +454,20 @@ public final class RecoveryStore {
 
         func onUpdate(status: RecoveryState) {
             changed(status)
+        }
+    }
+}
+
+extension CrossSigningResetAuthType {
+    /// Keep the proof tied to the challenge issued for this reset, including after a browser round trip.
+    func resetApproval(password: String?, userID: String?) throws(AccountActionFailure) -> AuthData {
+        switch self {
+        case let .uiaa(info):
+            guard !info.session.isEmpty, let password, let userID else { throw .startOver }
+            return .password(passwordDetails: .init(identifier: userID, password: password, session: info.session))
+        case let .oAuth(info):
+            guard !info.session.isEmpty, password == nil else { throw .startOver }
+            return .oAuth(session: info.session)
         }
     }
 }

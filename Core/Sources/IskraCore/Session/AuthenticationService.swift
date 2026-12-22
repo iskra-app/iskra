@@ -232,11 +232,11 @@ public actor AuthenticationService {
 
         let builder: ClientBuilder
         do {
-            // `.native`, and not `.discoverNative` as signing in uses: the discovery was done then,
+            // `.unstable`, and not `.discoverUnstable` as signing in uses: the discovery was done then,
             // and doing it again is the whole reason a launch with no network used to end on the
             // sign-in screen. See `makeClientBuilder`.
             builder = try makeClientBuilder(sessionID: stored.sessionID, forPush: roomID != nil,
-                                            slidingSync: .native)
+                                            slidingSync: .unstable)
         } catch {
             throw AuthenticationError.storageUnavailable(error)
         }
@@ -266,7 +266,7 @@ public actor AuthenticationService {
                 // rooms out of the local store. The bound stays anyway — a call that *should* not
                 // reach the network is not a call that may hold the launch screen forever if it
                 // does. The repair above is the one case that deliberately does look one up.
-                let routed = self.through(route, builder)
+                let routed = try self.through(route, builder)
                 let configured = poisoned
                     ? routed.serverNameOrHomeserverUrl(serverNameOrUrl: homeserver)
                     : routed.homeserverUrl(url: homeserver)
@@ -379,7 +379,7 @@ public actor AuthenticationService {
         // user's to fix, so only the second one may be reported as such.
         let builder: ClientBuilder
         do {
-            builder = try makeClientBuilder(sessionID: sessionID, slidingSync: .discoverNative)
+            builder = try makeClientBuilder(sessionID: sessionID, slidingSync: .discoverUnstable)
         } catch {
             throw AuthenticationError.storageUnavailable(error)
         }
@@ -391,7 +391,7 @@ public actor AuthenticationService {
         // it. A wrong answer the user can act on beats a spinner that never stops.
         let route = try await route(to: address)
         let entryPoint = route.homeserver
-        let routed = through(route, builder)
+        let routed = try through(route, builder)
         // Where the bridge's record stood before this lookup, so that a refusal from an earlier
         // attempt — another address, another bridge list — is not blamed on this one.
         let heard = tunnel?.streams.heard ?? fixedRoute?.heard
@@ -431,7 +431,7 @@ public actor AuthenticationService {
             }
             do {
                 let body = try await withTimeout(Self.lookupTimeout) {
-                    try await client.getUrl(url: url.absoluteString)
+                    try await client.httpClient().getUrl(url: url.absoluteString)
                 }
                 passwordAllowed = try Self.allowsBridgedPassword(body)
             } catch {
@@ -788,13 +788,12 @@ public actor AuthenticationService {
     /// homeserver's, TLS stays the SDK's, and the certificate is checked against the real one.
     /// No `disableSslVerification`, no roots of our own — except the tests', which have a
     /// homeserver nobody else trusts.
-    private nonisolated func through(_ route: ClientRoute, _ builder: ClientBuilder) -> ClientBuilder {
-        var builder = builder
-        if let proxy = route.proxy { builder = builder.proxy(url: proxy) }
-        if let roots = fixedRoute?.rootCertificates, !roots.isEmpty {
-            builder = builder.addRootCertificates(certificates: roots)
-        }
-        return builder
+    private nonisolated func through(_ route: ClientRoute, _ builder: ClientBuilder) throws -> ClientBuilder {
+        let roots = try fixedRoute?.rootCertificates.map { try HttpCertificate.fromBytes(bytes: $0) }
+        let settings = HttpSettings(proxy: route.proxy, userAgent: DeviceDescription.userAgent,
+                                    additionalRootCertificates: roots,
+                                    disableBuiltInRootCertificates: roots?.isEmpty == false)
+        return builder.httpSettings(settings: settings)
     }
 
     /// This device's nostr public key, for the settings screen to show: it is what somebody
@@ -929,11 +928,11 @@ public actor AuthenticationService {
     /// - Parameter slidingSync: how to settle on a sliding-sync version, and the one thing in here
     ///   that differs between signing in and coming back.
     ///
-    ///   `.discoverNative` asks the homeserver — `/versions`, over the network — whether it speaks
+    ///   `.discoverUnstable` asks the homeserver — `/versions`, over the network — whether it speaks
     ///   native sliding sync. That is the right question to ask of a server we have never met, and
     ///   the wrong one to ask on every launch afterwards: the answer was already had at sign-in and
     ///   is written down in the session (`StoredSession.rustSession` pins `slidingSyncVersion:
-    ///   .native`). Asking again made `build()` reach the network in the one code path that has no
+    ///   .unstable`). Asking again made `build()` reach the network in the one code path that has no
     ///   business needing it, and so a launch with no network could not get past it — see
     ///   `restoreClient`, which is where that cost the user their conversations.
     private func makeClientBuilder(sessionID: String, forPush: Bool = false,
@@ -966,7 +965,7 @@ public actor AuthenticationService {
             // It is the *only* lever for a session signed in through the browser: `login` takes an
             // `initialDeviceName` and always passed one, but `urlForOauth` has no such parameter and
             // the FFI exports no way to rename a device afterwards. See `DeviceDescription`.
-            .userAgent(userAgent: DeviceDescription.userAgent)
+            // `through` sets the User-Agent and the route together in the SDK's HTTP settings.
             // The one thing that keeps the Keychain telling the truth about this session for
             // longer than an hour. The SDK refreshes tokens by itself and holds the new pair in
             // memory; without a delegate to hand them to, the pair on disk is the one from
@@ -1007,7 +1006,7 @@ public actor AuthenticationService {
             // The search index is a second copy of every message we can read, so it
             // gets the same treatment rather than being left in the clear.
             .withSearchIndexStore(path: searchURL.path(percentEncoded: false),
-                                  password: try sessionStore.searchIndexPassword(forSessionID: sessionID))
+                                  key: try sessionStore.searchIndexPassword(forSessionID: sessionID))
             .slidingSyncVersionBuilder(versionBuilder: slidingSync)
             .tuned(forPush: forPush)
     }

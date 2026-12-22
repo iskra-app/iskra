@@ -63,7 +63,7 @@ public enum DeviceListProbe {
         }
 
         do {
-            let data = try await client.getUrl(url: url.absoluteString)
+            let data = try await client.httpClient().getUrl(url: url.absoluteString)
             return .answered(String(data: data, encoding: .utf8) ?? "\(data.count) bytes, not UTF-8")
         } catch {
             // The refusal arrives as a `ClientError.Generic` whose details carry the response

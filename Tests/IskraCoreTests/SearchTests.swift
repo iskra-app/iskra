@@ -14,7 +14,6 @@ import MatrixRustSDK
 struct SearchTests {
     private func content(_ kind: MsgLikeKind) -> TimelineItemContent {
         .msgLike(content: MsgLikeContent(kind: kind,
-                                         reactions: [],
                                          inReplyTo: nil,
                                          threadRoot: nil,
                                          threadSummary: nil))

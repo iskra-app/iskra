@@ -29,7 +29,7 @@ public struct MediaLoader: Sendable, Equatable {
 
     /// Full-size media. Use for the photo the user tapped, not for the timeline.
     public func data(for attachment: Attachment) async throws -> Data {
-        try await client.getMediaContent(mediaSource: attachment.source)
+        try await client.getMediaContent(mediaSource: attachment.source, progressWatcher: nil)
     }
 
     /// A thumbnail. Use in the timeline, so that scrolling past a video does not
@@ -42,7 +42,7 @@ public struct MediaLoader: Sendable, Equatable {
     /// still thumbnailed the ordinary way when its sender sent no still of their own.
     public func thumbnail(for attachment: Attachment, size: Int) async throws -> Data {
         if let thumbnail = attachment.thumbnailSource {
-            return try await client.getMediaContent(mediaSource: thumbnail)
+            return try await client.getMediaContent(mediaSource: thumbnail, progressWatcher: nil)
         }
 
         // A video note whose sender attached no still — including every one this app sent
@@ -94,7 +94,8 @@ public struct MediaLoader: Sendable, Equatable {
                                                        ?? MediaMetadata.mimeType(ofFilename: attachment.filename)
                                                        ?? "application/octet-stream",
                                                    useCache: true,
-                                                   tempDir: nil)
+                                                   tempDir: nil,
+                                                   progressWatcher: nil)
         return try MediaFile(handle: handle)
     }
 }

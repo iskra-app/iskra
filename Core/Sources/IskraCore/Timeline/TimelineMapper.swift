@@ -457,7 +457,7 @@ enum TimelineMapper {
                        readAt: event.isOwn ? readAt(of: event, ownUserID: ownUserID) : nil,
                        isEdited: isEdited(event.content),
                        replyTo: replyPreview(from: event.content),
-                       reactions: reactions(from: event.content, ownUserID: ownUserID),
+                       reactions: reactions(from: event, ownUserID: ownUserID),
                        deletedAt: kind == .deleted ? redaction(of: event) : nil,
                        mentionedUserIDs: mentionedUserIDs(from: event.content),
                        formattedBody: formattedBody(from: event.content),
@@ -717,10 +717,8 @@ enum TimelineMapper {
     /// else pressed a different one. An emoji nobody has left is dropped: the SDK can
     /// report a reaction with no senders once the last person takes theirs back, and an
     /// empty pill reading "0" would be a lie about a thing that is no longer there.
-    private static func reactions(from content: TimelineItemContent, ownUserID: String) -> [MessageReaction] {
-        guard case let .msgLike(msgLike) = content else { return [] }
-
-        return msgLike.reactions
+    private static func reactions(from event: EventTimelineItem, ownUserID: String) -> [MessageReaction] {
+        event.reactions
             .filter { !$0.senders.isEmpty }
             .sorted { first, second in
                 let firstSeen = first.senders.map(\.timestamp).min() ?? 0
@@ -974,7 +972,7 @@ enum TimelineMapper {
         case .crossVerificationRequired: .verificationRequired
         case .missingMediaContent: .missingMedia
         case .invalidMimeType: .unsupportedFileType
-        case .genericApiError: .server
+        case .genericApiError, .expiredAccessToken: .server
         }
     }
 

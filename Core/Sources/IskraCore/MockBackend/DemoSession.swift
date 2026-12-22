@@ -42,14 +42,14 @@ public enum DemoBackend {
 
         let client = try await ClientBuilder()
             .sqliteStore(config: store)
-            .userAgent(userAgent: DeviceDescription.userAgent)
+            .httpSettings(settings: HttpSettings(userAgent: DeviceDescription.userAgent))
             .autoEnableBackups(autoEnableBackups: true)
             .autoEnableCrossSigning(autoEnableCrossSigning: true)
             .encryptionPolicy()
             .tuned(forPush: false)
-            .withSearchIndexStore(path: search.path(percentEncoded: false), password: UUID().uuidString)
+            .withSearchIndexStore(path: search.path(percentEncoded: false), key: UUID().uuidString)
             .homeserverUrl(url: homeserver)
-            .slidingSyncVersionBuilder(versionBuilder: .native)
+            .slidingSyncVersionBuilder(versionBuilder: .unstable)
             .build()
 
         try await client.login(username: username, password: "demo",

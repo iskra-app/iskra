@@ -285,7 +285,7 @@ struct SDKThroughProxyTests {
         let client = try await ClientBuilder()
             .sqliteStore(config: store)
             .homeserverUrl(url: "http://127.0.0.1:\(port)")
-            .slidingSyncVersionBuilder(versionBuilder: .discoverNative)
+            .slidingSyncVersionBuilder(versionBuilder: .discoverUnstable)
             .build()
 
         let seen = await proxy.requestLog
@@ -323,7 +323,7 @@ struct SDKThroughProxyTests {
         let client = try await ClientBuilder()
             .sqliteStore(config: store)
             .serverNameOrHomeserverUrl(serverNameOrUrl: "http://127.0.0.1:\(port)")
-            .slidingSyncVersionBuilder(versionBuilder: .discoverNative)
+            .slidingSyncVersionBuilder(versionBuilder: .discoverUnstable)
             .build()
 
         let seen = await proxy.requestLog

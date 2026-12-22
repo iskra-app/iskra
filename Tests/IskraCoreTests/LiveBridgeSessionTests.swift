@@ -123,13 +123,14 @@ struct LiveBridgeSessionTests {
         let store = SqliteStoreBuilder(dataPath: data.path(percentEncoded: false),
                                        cachePath: cache.path(percentEncoded: false))
             .passphrase(passphrase: UUID().uuidString)
-        var builder = ClientBuilder()
+        let builder = ClientBuilder()
             .sqliteStore(config: store)
-            .withSearchIndexStore(path: search.path(percentEncoded: false), password: UUID().uuidString)
+            .withSearchIndexStore(path: search.path(percentEncoded: false), key: UUID().uuidString)
             .homeserverUrl(url: homeserver)
-            .addRootCertificates(certificates: roots)
-            .slidingSyncVersionBuilder(versionBuilder: .native)
-        if let proxy { builder = builder.proxy(url: proxy) }
+            .httpSettings(settings: HttpSettings(proxy: proxy, additionalRootCertificates: try roots.map {
+                try HttpCertificate.fromBytes(bytes: $0)
+            }))
+            .slidingSyncVersionBuilder(versionBuilder: .unstable)
         let client = try await builder.build()
         try await client.login(username: DemoBackend.username, password: "demo",
                                initialDeviceName: "Iskra (bridge session)", deviceId: nil)

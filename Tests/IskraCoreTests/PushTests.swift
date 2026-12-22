@@ -25,7 +25,8 @@ struct PushTests {
                              isEncrypted: true,
                              isDirect: isDm,
                              isSpace: false,
-                             isDm: isDm)
+                             isDm: isDm,
+                             canSendMessage: true)
     }
 
     private static func sender(named name: String?) -> NotificationSenderInfo {

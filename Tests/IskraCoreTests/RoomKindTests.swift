@@ -174,7 +174,6 @@ struct RoomKindTests {
                  numUnreadMessages: 0,
                  numUnreadNotifications: 0,
                  numUnreadMentions: 0,
-                 fullyReadEventId: nil,
                  pinnedEventIds: [],
                  joinRule: nil,
                  historyVisibility: .shared,

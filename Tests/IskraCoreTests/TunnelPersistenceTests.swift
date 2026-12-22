@@ -18,7 +18,7 @@ struct TunnelPersistenceTests {
                 deviceId: "DEVICE",
                 homeserverUrl: homeserver,
                 oauthData: nil,
-                slidingSyncVersion: .native)
+                slidingSyncVersion: .unstable)
     }
 
     /// The address is written down as the SDK has it: with the bridge a proxy, that is the real one.
