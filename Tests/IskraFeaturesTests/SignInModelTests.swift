@@ -15,11 +15,10 @@ extension Tag {
 struct SignInModelTests {
     private let root = URL.temporaryDirectory.appending(component: "IskraSignInModel-\(UUID())")
 
-    private func model(loopback: Bool = false) -> SignInModel {
+    private func model() -> SignInModel {
         let authentication = AuthenticationService(
             environment: AppEnvironment(storage: .scratch(root)),
-            sessionStore: SessionStore(secrets: InMemorySecrets()),
-            fixedRoute: loopback ? .init(proxy: nil, rootCertificates: []) : nil
+            sessionStore: SessionStore(secrets: InMemorySecrets())
         )
         let model = SignInModel(authentication: authentication) { _ in
             Issue.record("Nothing here should reach a signed-in session")
@@ -54,7 +53,7 @@ struct SignInModelTests {
           .enabled(if: ProcessInfo.processInfo.environment["ISKRA_LIVE_DISCOVERY"] == "1",
                    "Set ISKRA_LIVE_DISCOVERY=1 to exercise DNS resolution"))
     func explainsBadAddress() async throws {
-        try await checkBadAddress("definitely-not-a-homeserver.invalid", loopback: false)
+        try await checkBadAddress("definitely-not-a-homeserver.invalid")
     }
 
     private struct NotAHomeserver: HTTPUpstream {
@@ -68,12 +67,12 @@ struct SignInModelTests {
         let proxy = LocalHTTPProxy(upstream: NotAHomeserver())
         let port = try await proxy.start()
         defer { Task { await proxy.stop() } }
-        try await checkBadAddress("http://127.0.0.1:\(port)", loopback: true)
+        try await checkBadAddress("http://127.0.0.1:\(port)")
     }
 
-    private func checkBadAddress(_ address: String, loopback: Bool) async throws {
+    private func checkBadAddress(_ address: String) async throws {
         defer { try? FileManager.default.removeItem(at: root) }
-        let model = model(loopback: loopback)
+        let model = model()
         model.address = address
 
         await model.findServer()
