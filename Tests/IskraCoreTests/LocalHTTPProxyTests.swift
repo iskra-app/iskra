@@ -121,6 +121,8 @@ struct LocalHTTPProxyTests {
         _ = try await session().data(from: url)
 
         #expect(upstream.requests.first?.target == "/_matrix/client/v3/sync?timeout=30000&since=s1")
+        let log = await proxy.requestLog
+        #expect(log == [ProxiedRequest(method: "GET", target: "/_matrix/client/v3/sync")])
     }
 
     @Test("a POST carries its body and its headers")
@@ -141,6 +143,8 @@ struct LocalHTTPProxyTests {
         #expect(seen.method == "POST")
         #expect(seen.body == Data(#"{"type":"m.login.token"}"#.utf8))
         #expect(seen.headers["Authorization"] == "Bearer token")
+        let log = await proxy.requestLog
+        #expect(log == [ProxiedRequest(method: "POST", target: "/_matrix/client/v3/login")])
     }
 
     @Test("an error status is passed through rather than turned into a failure")

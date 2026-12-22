@@ -990,6 +990,8 @@ TLS насквозь до хоумсервера, мост перекладыв�
       строится с `.proxy`, без адреса — напрямую, статус `.off`; `.routingLocally` и подмена адреса
       (`listenerStandsIn`, `persistableHomeserver`) ушли. `LocalHTTPProxy` остался для демо- и
       sign-in-серверов.
+- [x] Журнал `LocalHTTPProxy` хранит только метод и путь. Заголовки, тело и параметры
+      запроса получает сам тестовый сервер. В журнале они не сохраняются.
 - [x] Клиент: `LocalConnectProxy`, `NostrStreamTunnel`, `.proxy` в `ClientBuilder`, `DirectPipe`.
       `StreamFrame` и окно — зеркало `stream.rs` с теми же тестами-вопросами; через прокси ходит всё
       (`BlindRouteTests`: вход, sliding sync, медиа, клиент расширения — к хоумсерверу с настоящим

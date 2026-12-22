@@ -121,7 +121,12 @@ public actor LocalHTTPProxy {
     }
 
     private func record(_ request: ProxiedRequest) {
-        seen.append(ProxiedRequest(method: request.method, target: request.target))
+        // A query can carry a login code or a sync cursor. Keep the path alone and never
+        // change the target that actually goes to the upstream.
+        guard request.target.hasPrefix("/"), !request.target.hasPrefix("//") else { return }
+        let path = request.target.utf8.prefix { $0 != UInt8(ascii: "?") && $0 != UInt8(ascii: "#") }
+        guard let target = String(bytes: path, encoding: .utf8) else { return }
+        seen.append(ProxiedRequest(method: request.method, target: target))
         if seen.count > Self.seenLimit { seen.removeFirst(seen.count - Self.seenLimit) }
     }
 }
