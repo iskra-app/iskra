@@ -1,6 +1,6 @@
+#if DEBUG
 import Foundation
 import IskraCore
-import MatrixRustSDK
 
 /// `Iskra --probe-signin <address>` runs the real sign-in lookup and says where it stops.
 ///
@@ -21,7 +21,7 @@ enum SignInProbe {
     }
 
     static func runAndExit() -> Never {
-        print("Iskra sign-in probe → \(address)")
+        print("Iskra sign-in probe")
 
         SDKLogging.start()
 
@@ -43,16 +43,19 @@ enum SignInProbe {
             let options: SignInOptions
             do {
                 options = try await authentication.startSignIn(homeserverAddress: address)
-                print("  ✅ resolved in \(elapsed())s: \(options)")
+                // The input and the resolved URL can contain private server details.
+                print("  ✅ resolved in \(elapsed())s")
+                print("     OAuth \(options.supportsOAuth), SSO \(options.supportsLegacySSO), " +
+                      "password \(options.supportsPassword), registration \(options.supportsRegistration)")
             } catch let AuthenticationError.storageUnavailable(cause) {
                 print("  ❌ storage is unavailable — this is the App Group or the Keychain group,")
-                print("     not the address. Run --verify-storage, which says which: \(cause)")
+                print("     not the address. Run --verify-storage for details. \(Log.describe(cause))")
                 exit(1)
             } catch AuthenticationError.homeserverUnreachable {
                 print("  ❌ the server never answered (\(elapsed())s). Reachable from the phone?")
                 exit(1)
             } catch {
-                print("  ❌ failed in \(elapsed())s: \(error)")
+                print("  ❌ failed in \(elapsed())s: \(Log.describe(error))")
                 exit(1)
             }
 
@@ -69,16 +72,13 @@ enum SignInProbe {
             }
 
             do {
-                let url = try await authentication.singleSignOnURL()
-                // The host and path only. The query carries the client ID, the PKCE challenge and
-                // the state — none of which is a secret exactly, and all of which is noise.
-                let shown = "\(url.scheme ?? "?")://\(url.host() ?? "?")\(url.path())"
-                print("  ✅ the browser would open: \(shown)")
+                _ = try await authentication.singleSignOnURL()
+                print("  ✅ the sign-in URL is ready")
                 print("     OAuth is working end to end, up to the point a human takes over.")
                 exit(0)
             } catch {
                 print("  ❌ could not get the OAuth URL in \(elapsed())s.")
-                print("     \(error)")
+                print("     \(Log.describe(error))")
                 print()
                 print("     This is where the sign-in dies before the browser ever opens. The usual")
                 print("     cause is the redirect URI: an authentication service will refuse a")
@@ -100,3 +100,4 @@ enum SignInProbe {
         dispatchMain()
     }
 }
+#endif
