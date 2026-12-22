@@ -106,6 +106,30 @@ struct DemoBackendTests {
         #expect(await MockHomeserver.shared.unrecognized.isEmpty)
     }
 
+    @Test("the last owner of a send-only timeline ends its listener")
+    func transientTimeline() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(component: "iskra-demo-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await DemoBackend.makeClient(data: root.appending(component: "data"),
+                                                      cache: root.appending(component: "cache"),
+                                                      search: root.appending(component: "search"))
+        let list = RoomListStore(client: client)
+        try await list.start()
+        defer { Task { await list.stop() } }
+        let id = "!anya:iskra.demo"
+        try #require(await eventually { list.room(withID: id) != nil })
+        let room = try #require(list.room(withID: id))
+        var send: TimelineStore? = TimelineStore(room: room, ownUserID: "@sasha:iskra.demo")
+        try await send?.start()
+        let listener = try #require(send?.diffTask)
+        var screen = send
+        send = nil
+        #expect(screen?.liveTimeline != nil)
+        #expect(!listener.isCancelled)
+        screen = nil
+        #expect(await eventually { listener.isCancelled })
+    }
+
     /// The rest of what the screens do, through a whole `UserSession` started the way the app
     /// starts one: an invitation, a new chat, a space, a reaction, a new name, and recovery.
     @Test("the session's other paths all reach an answer")

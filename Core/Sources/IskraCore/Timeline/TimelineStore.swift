@@ -132,7 +132,7 @@ public final class TimelineStore {
     /// typing at once, and "someone is typing" would be a worse thing to say than naming them.
     public private(set) var typing: [String] = []
 
-    private var typingHandle: TaskHandle?
+    @ObservationIgnored private var typingHandle: TaskHandle?
 
     /// The last thing we told the server about ourselves, so that we do not tell it again on
     /// every keystroke — a typing notice is a request, and one per character is a flood.
@@ -189,19 +189,19 @@ public final class TimelineStore {
     /// The SDK timeline, for the media-sending extension in `TimelineStore+Media`.
     /// Nil until `start()` has run.
     var liveTimeline: Timeline? { timeline }
-    private var listenerHandle: TaskHandle?
+    @ObservationIgnored private var listenerHandle: TaskHandle?
 
     /// The one ordered road from the Rust callback thread to this actor — see `open()`. The
     /// continuation is what the listener yields into; the task is the only thing that reads it.
-    private var diffContinuation: AsyncStream<UnsafeTransfer<[TimelineDiff]>>.Continuation?
-    private var diffTask: Task<Void, Never>?
+    @ObservationIgnored private var diffContinuation: AsyncStream<UnsafeTransfer<[TimelineDiff]>>.Continuation?
+    @ObservationIgnored private(set) var diffTask: Task<Void, Never>?
 
     /// Whether the room is being read again after the diffs stopped making sense — see `desynced`.
     /// It is a guard against a stampede: the batch that exposed the problem may hold twenty more
     /// impossible indices behind it, and they are all the same one fault.
     private var isResyncing = false
-    private var sendQueueHandle: TaskHandle?
-    private var roomInfoHandle: TaskHandle?
+    @ObservationIgnored private var sendQueueHandle: TaskHandle?
+    @ObservationIgnored private var roomInfoHandle: TaskHandle?
     private var items: [TimelineItem] = []
 
     /// `items`, already mapped — so a diff maps only the items it brought. See `TimelineMapper.Memo`.
@@ -268,6 +268,18 @@ public final class TimelineStore {
             // And the messages, which carry the name too — see `applyingLocalName`.
             self.rebuildRows()
         }
+    }
+
+    // Forwarding and the outbox can be the last owners of a timeline. They cannot call stop()
+    // unconditionally, since the visible chat can share this store. Release subscriptions when
+    // the last owner goes away without moving the read marker or interrupting the send queue.
+    deinit {
+        listenerHandle?.cancel()
+        diffContinuation?.finish()
+        diffTask?.cancel()
+        sendQueueHandle?.cancel()
+        roomInfoHandle?.cancel()
+        typingHandle?.cancel()
     }
 
     /// Which opening of this room we are on.
