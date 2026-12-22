@@ -43,8 +43,6 @@ disabled_rules:
 opt_in_rules:
   - force_unwrapping
   - implicitly_unwrapped_optional
-  - unused_import
-  - unused_declaration
   - empty_count
   - empty_string
   - first_where

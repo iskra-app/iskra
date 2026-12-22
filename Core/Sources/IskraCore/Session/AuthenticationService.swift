@@ -125,7 +125,7 @@ public actor AuthenticationService {
         var proxy: String
         var rootCertificates: [Data]
         /// What the stand-in bridge said, for the tests about refusals reaching the screen.
-        var heard: Heard? = nil
+        var heard: Heard?
     }
 
     private let fixedRoute: FixedRoute?
@@ -788,7 +788,7 @@ public actor AuthenticationService {
     /// homeserver's, TLS stays the SDK's, and the certificate is checked against the real one.
     /// No `disableSslVerification`, no roots of our own — except the tests', which have a
     /// homeserver nobody else trusts.
-    private nonisolated func through(_ route: ClientRoute, _ builder: ClientBuilder) throws -> ClientBuilder {
+    nonisolated private func through(_ route: ClientRoute, _ builder: ClientBuilder) throws -> ClientBuilder {
         let roots = try fixedRoute?.rootCertificates.map { try HttpCertificate.fromBytes(bytes: $0) }
         let settings = HttpSettings(proxy: route.proxy, userAgent: DeviceDescription.userAgent,
                                     additionalRootCertificates: roots,

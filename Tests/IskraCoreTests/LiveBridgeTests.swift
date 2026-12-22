@@ -50,7 +50,8 @@ struct LiveBridgeTests {
         }
 
         func get(_ path: String, timeout: Double = 30) async throws -> (Int, Data) {
-            var request = URLRequest(url: URL(string: path, relativeTo: LiveBridgeTests.api)!.absoluteURL)
+            let url = try #require(URL(string: path, relativeTo: LiveBridgeTests.api))
+            var request = URLRequest(url: url.absoluteURL)
             request.timeoutInterval = timeout
             let (data, response) = try await connect.urlSession().data(for: request)
             return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
