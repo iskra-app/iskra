@@ -121,6 +121,22 @@ struct SessionPersistenceTests {
         }
     }
 
+    @Test("restoring a session distinguishes reauthentication from revocation")
+    func restorePolicy() {
+        func tokenError(soft: Bool) -> ClientError {
+            .MatrixApi(kind: .unknownToken(softLogout: soft), code: "M_UNKNOWN_TOKEN", msg: "", details: nil)
+        }
+        guard case .reauthenticationRequired = AuthenticationService.restoreFailure(tokenError(soft: true)) else {
+            Issue.record("A soft logout must keep this account's keys and history")
+            return
+        }
+        guard case .sessionEnded = AuthenticationService.restoreFailure(tokenError(soft: false)) else {
+            Issue.record("A hard logout must retire this session")
+            return
+        }
+        #expect(AuthenticationService.restoreFailure(ClientError.Generic(msg: "network", details: nil)) == nil)
+    }
+
     @Test("a delayed refresh from another client cannot recreate deleted tokens")
     func refreshAfterSignOut() throws {
         let shared = InMemorySecrets()

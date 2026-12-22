@@ -49,6 +49,8 @@ public enum AuthenticationError: Error {
     /// could not reach the server on its way in. A person on a train is not a person who has been
     /// signed out, and they must not be shown a sign-in screen — see `IskraRootView.restore`.
     case networkUnavailable
+    /// Ask for credentials again while retaining this device's store and keys.
+    case reauthenticationRequired
     /// The server does not offer any sign-in method we can drive.
     case noSupportedSignInMethod
     /// The bridge is switched on, an address is set, and the tunnel could not be raised.
@@ -129,6 +131,9 @@ public actor AuthenticationService {
     }
 
     private let fixedRoute: FixedRoute?
+    /// The app also owns data outside the SDK store, including the share directory and
+    /// delivered notifications. A record can disappear before there is a screen for it.
+    private let onSessionRemoved: @MainActor @Sendable (String) -> Void
     private var tunnelState: TunnelStatus = .off
 
     /// The client we are mid-sign-in with. Discarded if the flow is abandoned.
@@ -141,16 +146,19 @@ public actor AuthenticationService {
     private var pendingSSO: SsoHandler?
 
     public init(environment: AppEnvironment = .default,
-                sessionStore: SessionStore? = nil) {
-        self.init(environment: environment, sessionStore: sessionStore, fixedRoute: nil)
+                sessionStore: SessionStore? = nil,
+                onSessionRemoved: @escaping @MainActor @Sendable (String) -> Void = { _ in }) {
+        self.init(environment: environment, sessionStore: sessionStore, fixedRoute: nil, onSessionRemoved: onSessionRemoved)
     }
 
-    init(environment: AppEnvironment = .default, sessionStore: SessionStore? = nil, fixedRoute: FixedRoute?) {
+    init(environment: AppEnvironment = .default, sessionStore: SessionStore? = nil, fixedRoute: FixedRoute?,
+         onSessionRemoved: @escaping @MainActor @Sendable (String) -> Void = { _ in }) {
         let store = sessionStore ?? SessionStore(environment: environment)
 
         self.environment = environment
         self.sessionStore = store
         self.fixedRoute = fixedRoute
+        self.onSessionRemoved = onSessionRemoved
     }
 
     // MARK: - Restoring
@@ -292,8 +300,7 @@ public actor AuthenticationService {
             //
             // A dead token is the opposite, and is left to travel up as itself. It is the one honest
             // reason to ask somebody to sign in again.
-            if Self.isNetworkFailure(error) { throw AuthenticationError.networkUnavailable }
-            if Self.isDeadToken(error) { throw AuthenticationError.sessionEnded }
+            if let failure = Self.restoreFailure(error) { throw failure }
             throw error
         }
 
@@ -310,6 +317,15 @@ public actor AuthenticationService {
         }
 
         return client
+    }
+
+    /// Match the live session delegate on cold launch. Only a hard logout retires a session.
+    static func restoreFailure(_ error: Error) -> AuthenticationError? {
+        if isNetworkFailure(error) { return .networkUnavailable }
+        if case .MatrixApi(.unknownToken(softLogout: true), _, _, _) = error as? ClientError {
+            return .reauthenticationRequired
+        }
+        return isDeadToken(error) ? .sessionEnded : nil
     }
 
     /// Whether this is the network's fault rather than the session's.
@@ -715,8 +731,7 @@ public actor AuthenticationService {
             try await client.logout()
         }
 
-        try? sessionStore.remove(sessionID: sessionID, environment: environment)
-        LocalNames.forget(account: sessionID)
+        await forgetSession(sessionID)
     }
 
     /// Long enough for a server that is merely slow, short enough that a server which is never
@@ -733,7 +748,12 @@ public actor AuthenticationService {
     /// Everything local still goes, and that is the part that matters: the keys, the tokens, and
     /// the encrypted store. A session the server has revoked must not leave the room keys sitting
     /// on the disk of a device that can no longer reach the account they belong to.
-    public func forgetSession(_ sessionID: String) {
+    public func forgetSession(_ sessionID: String) async {
+        removeStoredSession(sessionID)
+        await onSessionRemoved(sessionID)
+    }
+
+    private func removeStoredSession(_ sessionID: String) {
         try? sessionStore.remove(sessionID: sessionID, environment: environment)
         // The nicknames go too. They are one person's private notes about the people they talk
         // to, kept in the clear, and the next account on this device is somebody else.
@@ -754,8 +774,7 @@ public actor AuthenticationService {
         // signing in again is exactly how somebody mends it.
         let existing = accounts().first { $0.userID == session.userId }
         if let existing, !isOpen(existing) {
-            try? sessionStore.remove(sessionID: existing.sessionID, environment: environment)
-            LocalNames.forget(account: existing.sessionID)
+            removeStoredSession(existing.sessionID)
         } else if existing != nil {
             _ = try? await withTimeout(Self.logoutTimeout) { try await client.logout() }
             discardStore(forSessionID: sessionID)
@@ -764,9 +783,12 @@ public actor AuthenticationService {
         }
 
         let stored = StoredSession(sessionID: sessionID, session: session)
-        try sessionStore.register(stored)
-
-        clearPendingSignIn()
+        // Keep replacement and registration on this actor without a suspension in between.
+        // Even if saving the new session fails, the old one has already left the device.
+        let registration = Result { try sessionStore.register(stored) }
+        if case .success = registration { clearPendingSignIn() }
+        if let existing { await onSessionRemoved(existing.sessionID) }
+        try registration.get()
 
         return await UserSession(client: client, authentication: self, sessionID: sessionID)
     }

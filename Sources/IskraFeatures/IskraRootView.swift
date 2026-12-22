@@ -116,7 +116,9 @@ public struct IskraRootView: View {
     /// simply has one button instead of two.
     @State private var devicesURL: URL?
 
-    private let authentication = MockSignIn.isRequested ? MockSignIn.authentication : AuthenticationService()
+    private let authentication = MockSignIn.isRequested
+        ? MockSignIn.authentication
+        : AuthenticationService(onSessionRemoved: IskraRootView.accountLeft)
 
     /// Where `--mock-signin` is listening, once it is. Nil in every ordinary launch.
     @State private var mockAddress: String?
@@ -310,7 +312,6 @@ public struct IskraRootView: View {
                     // every message it sends waits in a queue for a server that will not have it.
                     .onChange(of: session.wasEndedElsewhere) { _, wasEnded in
                         guard wasEnded else { return }
-                        accountLeft(session)
                         selectedRoomID = nil
                         selectedEventID = nil
                         // One of several: the app goes on to the next account and says whose
@@ -673,7 +674,6 @@ public struct IskraRootView: View {
         await PushPermission.shared.signingOut(session)
 
         await session.signOut()
-        accountLeft(session)
 
         // And any document handed to another application on the way. `SessionStore.clear` knows
         // about the encrypted store and nothing about a PDF copied out of it in the clear so
@@ -695,15 +695,15 @@ public struct IskraRootView: View {
         phase = .signedOut
     }
 
-    /// What goes with one account when it leaves the device, whoever else stays: its chats from
-    /// Siri's list and the share sheet, and its number from the icon.
-    private func accountLeft(_ session: UserSession) {
-        guard !session.isDemo else { return }
-        ChatDirectory.forget(account: session.sessionID)
-        KnownDevices().forget(account: session.sessionID)
-        AppBadge.forget(account: session.sessionID)
-        DeliveredNotifications.clear(account: session.sessionID)
-        CommunicationNotification.forget(account: session.sessionID)
+    /// A signed-out, revoked or replaced session may have no live view. Clear its system
+    /// surfaces by the old session ID, even when the same person has just signed in again.
+    private static func accountLeft(_ id: String) {
+        ChatDirectory.forget(account: id)
+        KnownDevices().forget(account: id)
+        AppBadge.forget(account: id)
+        DeliveredNotifications.clear(account: id)
+        CommunicationNotification.forget(account: id)
+        WidgetRefresh.directoryChanged()
     }
 
     /// The last account has gone. What the app remembers about how it looks goes too — see
@@ -768,14 +768,8 @@ public struct IskraRootView: View {
         if let other = try? await authentication.restoreSession(id: id) {
             await PushPermission.shared.signingOutInBackground(other)
             await other.signOut()
-            accountLeft(other)
         } else {
             await authentication.forgetSession(id)
-            ChatDirectory.forget(account: id)
-            KnownDevices().forget(account: id)
-            AppBadge.forget(account: id)
-            DeliveredNotifications.clear(account: id)
-            CommunicationNotification.forget(account: id)
         }
 
         // Opening the other account pointed the nicknames at it — see `UserSession.init`. They
@@ -1027,14 +1021,8 @@ public struct IskraRootView: View {
     /// whatever the user types.
     @ViewBuilder
     private var signIn: some View {
-        if MockSignIn.isRequested {
-            SignInView(authentication: authentication, address: mockAddress ?? "") { session in
-                phase = .settingUp(session)
-            }
-        } else {
-            SignInView { session in
-                phase = .settingUp(session)
-            }
+        SignInView(authentication: authentication, address: MockSignIn.isRequested ? mockAddress ?? "" : "") { session in
+            phase = .settingUp(session)
         }
     }
 
@@ -1115,6 +1103,9 @@ public struct IskraRootView: View {
                 // fact. And the network is the same for every account, so there is no next one to try.
                 phase = .offline
                 return
+            } catch AuthenticationError.reauthenticationRequired {
+                // Keep this account for reauthentication. Try the others before showing sign-in.
+                continue
             } catch AuthenticationError.bridgeUnavailable {
                 // The same, one step further out: the bridge would not come up, and with an address
                 // filled in the app refuses to go direct (see `route`). The accounts are untouched
@@ -1126,9 +1117,6 @@ public struct IskraRootView: View {
                 let record = accounts.first { $0.sessionID == id }
                 ended.append(record.map(AccountSwitcher.name(of:)) ?? id)
                 await authentication.forgetSession(id)
-                ChatDirectory.forget(account: id)
-                KnownDevices().forget(account: id)
-                AppBadge.forget(account: id)
             } catch {
                 // Kept, not forgotten: a store that will not open today is not a reason to destroy it,
                 // and signing in to the same account again replaces the record anyway — see

@@ -12,8 +12,8 @@ public struct SignInView: View {
     private enum Field { case address, username, password, code }
 
     /// - Parameters:
-    ///   - authentication: who to sign in with. Only ever not the default under `--mock-signin`,
-    ///     whose sessions must not land where the real account's do — see `MockSignIn`.
+    ///   - authentication: the app's shared service handles replacement of an old session.
+    ///     Under `--mock-signin`, the root supplies the isolated service from `MockSignIn`.
     ///   - address: what the field starts with.
     public init(authentication: AuthenticationService = AuthenticationService(),
                 address: String = "",
@@ -303,8 +303,11 @@ public struct SignInView: View {
                     .focused($focus, equals: .password)
                     .submitLabel(model.needsCode ? .next : .go)
                     .onSubmit {
-                        if model.needsCode { focus = .code }
-                        else { Task { await model.submitCredentials() } }
+                        if model.needsCode {
+                            focus = .code
+                        } else {
+                            Task { await model.submitCredentials() }
+                        }
                     }
                 if model.needsCode {
                     SecureField(String(app: Strings.SignIn.registrationCode), text: $model.registrationCode)

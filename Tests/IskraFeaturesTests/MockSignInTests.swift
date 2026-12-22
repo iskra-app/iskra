@@ -10,9 +10,10 @@ import Testing
 @MainActor
 @Suite("Sign-in against the mock server", .serialized)
 struct MockSignInTests {
-    private func authentication() -> AuthenticationService {
+    private func authentication(onSessionRemoved: @escaping @MainActor @Sendable (String) -> Void = { _ in }) -> AuthenticationService {
         AuthenticationService(environment: AppEnvironment(storage: .scratch(URL.temporaryDirectory.appending(component: "IskraMockTests-\(UUID())"))),
-                              sessionStore: SessionStore(secrets: InMemorySecrets()))
+                              sessionStore: SessionStore(secrets: InMemorySecrets()),
+                              onSessionRemoved: onSessionRemoved)
     }
 
     @Test("choose an intent before discovery, then change it without losing the address")
@@ -218,7 +219,8 @@ struct MockSignInTests {
         let (proxy, address) = try await server.start()
         defer { Task { await proxy.stop() } }
 
-        let authentication = authentication()
+        var removed: [String] = []
+        let authentication = authentication { removed.append($0) }
         let (alice, _) = await signIn("alice", with: authentication, at: address)
         let aliceSession = try #require(alice)
         await authentication.sessionOpened(aliceSession.sessionID)
@@ -229,9 +231,11 @@ struct MockSignInTests {
         #expect(authentication.accounts().map(\.userID) == ["@alice:iskra.test", "@bob:iskra.test"])
         #expect(authentication.activeAccountID() == bobSession.sessionID)
         #expect(aliceSession.sessionID != bobSession.sessionID)
+        #expect(removed.isEmpty)
 
         // Signing out of one leaves the other exactly where it was.
         await bobSession.signOut()
+        #expect(removed == [bobSession.sessionID])
         #expect(authentication.accounts().map(\.userID) == ["@alice:iskra.test"])
         #expect(authentication.activeAccountID() == aliceSession.sessionID)
     }
@@ -242,7 +246,8 @@ struct MockSignInTests {
         let (proxy, address) = try await server.start()
         defer { Task { await proxy.stop() } }
 
-        let authentication = authentication()
+        var removed: [String] = []
+        let authentication = authentication { removed.append($0) }
         let (alice, _) = await signIn("alice", with: authentication, at: address)
         await authentication.sessionOpened(try #require(alice).sessionID)
 
@@ -252,6 +257,7 @@ struct MockSignInTests {
         #expect(model.problem == Strings.SignIn.Problem.alreadySignedIn)
         #expect(model.step == .enteringAddress(.signIn))
         #expect(authentication.accounts().count == 1)
+        #expect(removed.isEmpty)
     }
 
     /// An account that could not be opened — its session ended, its store would not decrypt — is
@@ -262,7 +268,8 @@ struct MockSignInTests {
         let (proxy, address) = try await server.start()
         defer { Task { await proxy.stop() } }
 
-        let authentication = authentication()
+        var removed: [String] = []
+        let authentication = authentication { removed.append($0) }
         let (first, _) = await signIn("alice", with: authentication, at: address)
         let old = try #require(first).sessionID
 
@@ -271,5 +278,36 @@ struct MockSignInTests {
 
         #expect(old != new)
         #expect(authentication.accounts().map(\.sessionID) == [new])
+        #expect(removed == [old])
+    }
+
+    @Test("revocation before the account opens also clears its shared data")
+    func revokedDuringRestore() async throws {
+        let server = SignInMockServer(configuration: .init(accounts: ["alice": "password", "bob": "password"]))
+        let (proxy, address) = try await server.start()
+        defer { Task { await proxy.stop() } }
+
+        let suite = "iskra.removal.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let authentication = authentication { id in
+            ChatDirectory.forget(account: id, in: defaults, faces: nil)
+            UnreadCounts.forget(account: id, in: defaults)
+        }
+        let (alice, _) = await signIn("alice", with: authentication, at: address)
+        let (bob, _) = await signIn("bob", with: authentication, at: address)
+        let first = try #require(alice).sessionID
+        let second = try #require(bob).sessionID
+        for id in [first, second] {
+            ChatDirectory.writeDirectory([ChatDirectoryEntry(id: "!room", name: "Chat", accountID: id)],
+                                         account: id, to: defaults)
+            ChatDirectory.enqueue(.init(roomID: "!room", text: "pending", accountID: id), in: defaults)
+            UnreadCounts.set(3, forAccount: id, in: defaults)
+        }
+        await authentication.forgetSession(first)
+        #expect(authentication.accounts().map(\.sessionID) == [second])
+        #expect(ChatDirectory.directory(from: defaults).compactMap(\.accountID) == [second])
+        #expect(ChatDirectory.accountsWaitingToSend(in: defaults) == [second])
+        #expect(UnreadCounts.all(in: defaults) == [second: 3])
     }
 }

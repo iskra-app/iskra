@@ -95,6 +95,16 @@ public enum ChatDirectory {
     /// Takes a signed-out account's chats out of Siri's list and the share sheet.
     public static func forget(account: String, in defaults: UserDefaults? = sharedDefaults,
                               faces: URL? = try? DirectoryFaces.folder()) {
+        // A pending Shortcut belongs to the account that requested it, even when another
+        // account on the device is a member of the same room.
+        if defaults?.string(forKey: pendingOpenAccountKey) == account {
+            defaults?.removeObject(forKey: pendingOpenKey)
+            defaults?.removeObject(forKey: pendingOpenAccountKey)
+        }
+        if activeAccount(in: defaults) == account { defaults?.removeObject(forKey: activeAccountKey) }
+        if shareAccount(in: defaults) == .account(account) { defaults?.removeObject(forKey: shareAccountKey) }
+        if widgetAccount(in: defaults) == .account(account) { defaults?.removeObject(forKey: widgetAccountKey) }
+
         let entries = directory(from: defaults)
         let kept = entries.filter { $0.accountID != account }
         guard let data = try? JSONEncoder().encode(kept) else { return }

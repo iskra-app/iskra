@@ -138,6 +138,30 @@ struct ChatDirectoryTests {
         #expect(request == .init(roomID: "!room", accountID: "two"))
         #expect(ChatDirectory.takePendingOpenRequest(from: defaults) == nil)
     }
+
+    @Test("forgetting an account clears only its own pending open and preferences")
+    func forgetAccountReferences() throws {
+        let defaults = try freshDefaults("forget-references")
+        ChatDirectory.requestOpen(roomID: "!room", accountID: "one", in: defaults)
+        ChatDirectory.recordActiveAccount("one", in: defaults)
+        ChatDirectory.setShareAccount(.account("one"), in: defaults)
+        ChatDirectory.setWidgetAccount(.account("two"), in: defaults)
+
+        ChatDirectory.forget(account: "one", in: defaults, faces: nil)
+        #expect(ChatDirectory.takePendingOpenRequest(from: defaults) == nil)
+        #expect(ChatDirectory.activeAccount(in: defaults) == nil)
+        #expect(ChatDirectory.shareAccount(in: defaults) == .active)
+        #expect(ChatDirectory.widgetAccount(in: defaults) == .account("two"))
+
+        ChatDirectory.requestOpen(roomID: "!room", accountID: "other", in: defaults)
+        ChatDirectory.recordActiveAccount("other", in: defaults)
+        ChatDirectory.setShareAccount(.all, in: defaults)
+        ChatDirectory.forget(account: "two", in: defaults, faces: nil)
+        #expect(ChatDirectory.takePendingOpenRequest(from: defaults) == .init(roomID: "!room", accountID: "other"))
+        #expect(ChatDirectory.activeAccount(in: defaults) == "other")
+        #expect(ChatDirectory.shareAccount(in: defaults) == .all)
+        #expect(ChatDirectory.widgetAccount(in: defaults) == .active)
+    }
 }
 
 /// The number on the icon, with more than one account adding to it.
@@ -153,7 +177,7 @@ struct UnreadCountsTests {
     /// the icon — taking it down to two while the other account had forty waiting.
     @Test("the icon is every account added together")
     func theIconIsTheSum() throws {
-        let defaults = try freshDefaults("sum")
+        let defaults = try #require(freshDefaults("sum"))
         UnreadCounts.set(40, forAccount: "one", in: defaults)
         let total = UnreadCounts.set(2, forAccount: "two", in: defaults)
 
@@ -163,7 +187,7 @@ struct UnreadCountsTests {
 
     @Test("a signed-out account's count comes off the icon")
     func forgettingAnAccount() throws {
-        let defaults = try freshDefaults("forget")
+        let defaults = try #require(freshDefaults("forget"))
         UnreadCounts.set(40, forAccount: "one", in: defaults)
         UnreadCounts.set(2, forAccount: "two", in: defaults)
 
