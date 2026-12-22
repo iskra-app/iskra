@@ -25,21 +25,26 @@ public final class BlockStore {
 
     private let client: Client
     private var subscription: TaskHandle?
+    @ObservationIgnored private var updates: SDKUpdates<[String]>?
 
     init(client: Client) {
         self.client = client
 
-        // The current list, then a subscription for every change after it. The listener hops to the
-        // main actor with a plain `[String]` — nothing non-Sendable crosses.
-        let listener = IgnoredUsersUpdateListener { [weak self] ids in
-            Task { @MainActor in self?.blockedUserIDs = ids.sorted() }
-        }
-        subscription = client.subscribeToIgnoredUsers(listener: listener)
+        let changes = SDKUpdates<[String]>(latestOnly: true, initial: {
+            try? await client.ignoredUsers()
+        }, receive: { [weak self] ids in
+            self?.blockedUserIDs = ids.sorted()
+        })
+        updates = changes
+        subscription = client.subscribeToIgnoredUsers(listener: IgnoredUsersUpdateListener(onChange: changes.send))
+    }
 
-        Task { [weak self] in
-            guard let ids = try? await client.ignoredUsers() else { return }
-            await MainActor.run { self?.blockedUserIDs = ids.sorted() }
-        }
+    func stop() {
+        updates?.stop()
+        updates = nil
+        subscription?.cancel()
+        subscription = nil
+        blockedUserIDs = []
     }
 
     /// Blocks a user — Matrix's `ignoreUser`. Their messages stop arriving and the ones on screen

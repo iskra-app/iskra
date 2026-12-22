@@ -196,9 +196,12 @@ public final class RoomListStore {
     /// The sync service saying how it is getting on. Kept because dropping it unsubscribes.
     private var syncStateHandle: TaskHandle?
 
-    /// True while a restart is being waited out, so that a burst of `.error` states — which is what
+    /// Keep one pending restart so that a burst of `.error` states — which is what
     /// losing the network actually looks like — schedules one restart rather than twenty.
-    private var isRestartingSync = false
+    @ObservationIgnored private var syncRestart: Task<Void, Never>?
+    @ObservationIgnored private var syncUpdates: SDKUpdates<SyncServiceState>?
+    @ObservationIgnored private var indicatorUpdates: SDKUpdates<Bool>?
+    @ObservationIgnored private var answerUpdates: SDKUpdates<Bool>?
 
     /// Whether the app has put sync down on purpose. Distinct from `hasStopped`, and the difference
     /// is the whole reason both exist: `hasStopped` means this store is finished and must never act
@@ -323,14 +326,15 @@ public final class RoomListStore {
         // and after the network comes back when what is on screen may be out of date. Shown only
         // after half a second, so a catch-up that is over before anyone could read the word never
         // flashes it.
+        let indicators = SDKUpdates<Bool>(latestOnly: true) { [weak self] updating in
+            self?.syncIndicatorChanged(isUpdating: updating)
+        }
+        indicatorUpdates = indicators
+        let show = indicators.send
         syncIndicatorHandle = listService.syncIndicator(
             delayBeforeShowingInMs: Self.updatingShowsAfterMs,
             delayBeforeHidingInMs: 0,
-            listener: SyncIndicatorListener { [weak self] indicator in
-                Task { @MainActor [weak self] in
-                    self?.syncIndicatorChanged(isUpdating: indicator == .show)
-                }
-            })
+            listener: SyncIndicatorListener { show($0 == .show) })
 
         let list = try await listService.allRooms()
         guard isStillWanted(started) else { return }
@@ -415,19 +419,22 @@ public final class RoomListStore {
         // all there, they are just from some minutes ago and will never be from any later. The only
         // cure was to kill the app and open it again, and the only way to know that was the cure was
         // to have written the app.
-        syncStateHandle = service.state(listener: SyncStateObserver { [weak self] state in
-            Task { @MainActor [weak self] in
-                await self?.syncStateChanged(to: state)
-            }
-        })
+        let states = SDKUpdates<SyncServiceState> { [weak self] state in
+            await self?.syncStateChanged(to: state)
+        }
+        syncUpdates = states
+        syncStateHandle = service.state(listener: SyncStateObserver(onState: states.send))
 
         // Whether the server has answered since sync last came up — see `FirstAnswerWatch`.
-        roomListStateHandle = listService.state(listener: RoomListStateListener { [weak self] state in
-            Task { @MainActor [weak self] in
-                guard let self, !self.hasStopped else { return }
-                self.roomListAnswered = FirstAnswerWatch.answered(state)
-                self.watchFirstAnswer()
-            }
+        let answers = SDKUpdates<Bool>(latestOnly: true) { [weak self] answered in
+            guard let self, !self.hasStopped else { return }
+            self.roomListAnswered = answered
+            self.watchFirstAnswer()
+        }
+        answerUpdates = answers
+        let answer = answers.send
+        roomListStateHandle = listService.state(listener: RoomListStateListener {
+            answer(FirstAnswerWatch.answered($0))
         })
 
         // The one that matters: a loop started after `stop()` is the zombie.
@@ -580,6 +587,8 @@ public final class RoomListStore {
         // behind a captive portal, on a VPN with no route, and in front of a homeserver that is
         // simply down. This reports on whether we are reaching the server, which is the thing the
         // user actually cares about.
+        guard !hasStopped, !Task.isCancelled else { return }
+        if state != .error, state != .terminated { cancelSyncRestart() }
         let wasOffline = isOffline
         isOffline = state == .offline
 
@@ -594,6 +603,7 @@ public final class RoomListStore {
             sendQueueRestart = nil
             sendQueueRecovery.reset()
             await client.enableAllSendQueues(enable: true)
+            guard !hasStopped, !Task.isCancelled else { return }
         }
 
         // And whoever else has to know. The room the reader is *in* stopped asking for history the
@@ -614,20 +624,22 @@ public final class RoomListStore {
             return
         }
 
-        guard !hasStopped, !isPaused, !isRestartingSync else { return }
+        guard !hasStopped, !isPaused, !Task.isCancelled, syncRestart == nil else { return }
 
-        isRestartingSync = true
-        defer { isRestartingSync = false }
-
+        // Keep consuming state changes while the retry is pending. A recovery, a pause or
+        // sign-out cancels it, including a retry queued by the previous session.
         Log.session.error("the sync loop stopped by itself; starting it again")
+        syncRestart = Task { [weak self] in
+            try? await Task.sleep(for: Self.syncRestartDelay)
+            guard let self, !Task.isCancelled, !self.hasStopped, !self.isPaused else { return }
+            await self.syncService?.start()
+            if !Task.isCancelled { self.syncRestart = nil }
+        }
+    }
 
-        try? await Task.sleep(for: Self.syncRestartDelay)
-
-        // Everything may have changed while we waited: the user may have signed out, or put the app
-        // in their pocket. Both of those took sync down on purpose, and neither wants it back.
-        guard !hasStopped, !isPaused else { return }
-
-        await syncService?.start()
+    private func cancelSyncRestart() {
+        syncRestart?.cancel()
+        syncRestart = nil
     }
 
     private static let syncRestartDelay: Duration = .seconds(2)
@@ -667,6 +679,7 @@ public final class RoomListStore {
         guard !hasStopped, syncService != nil else { return }
 
         isPaused = true
+        cancelSyncRestart()
         watchFirstAnswer()
         await settleSync()
     }
@@ -764,6 +777,13 @@ public final class RoomListStore {
         // Before the service is stopped, not after: stopping it is going to move it to a state the
         // observer is watching for, and an observer still listening at that moment would take a
         // deliberate shutdown for a failure and start the whole thing up again on the way out.
+        cancelSyncRestart()
+        syncUpdates?.stop()
+        syncUpdates = nil
+        indicatorUpdates?.stop()
+        indicatorUpdates = nil
+        answerUpdates?.stop()
+        answerUpdates = nil
         syncStateHandle?.cancel()
         syncStateHandle = nil
 

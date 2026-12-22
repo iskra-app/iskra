@@ -122,6 +122,8 @@ public final class RecoveryStore {
     /// "this device is not verified" underneath it. Leaving and coming back fixed it, which is the
     /// signature of a value that is fetched rather than watched.
     private var verification: TaskHandle?
+    @ObservationIgnored private var stateChanges: SDKUpdates<Void>?
+    @ObservationIgnored private var generation = 0
 
     init(encryption: Encryption) {
         self.encryption = encryption
@@ -131,6 +133,9 @@ public final class RecoveryStore {
     /// `PinnedStore` — the handle is `@MainActor` state and `deinit` is not on the actor,
     /// so the tidy-looking version does not compile.
     public func stop() {
+        generation += 1
+        stateChanges?.stop()
+        stateChanges = nil
         subscription?.cancel()
         subscription = nil
 
@@ -147,16 +152,19 @@ public final class RecoveryStore {
     public func load() {
         guard subscription == nil else { return }
 
+        // Subscribe first so a transition cannot fall between the snapshot and the listener.
+        // Consult the current SDK state when consuming the signal, even after a manual refresh.
+        let changes = SDKUpdates<Void>(latestOnly: true) { [weak self] in self?.readState() }
+        stateChanges = changes
+        let changed = changes.send
+        subscription = encryption.recoveryStateListener(listener: Updates { _ in changed(()) })
+        verification = encryption.verificationStateListener(listener: Verification { _ in changed(()) })
+        readState()
+    }
+
+    private func readState() {
         protection = Self.protection(from: encryption.recoveryState())
         isDeviceVerified = encryption.verificationState() == .verified
-
-        subscription = encryption.recoveryStateListener(listener: Updates { [weak self] state in
-            Task { @MainActor in self?.protection = Self.protection(from: state) }
-        })
-
-        verification = encryption.verificationStateListener(listener: Verification { [weak self] state in
-            Task { @MainActor in self?.isDeviceVerified = state == .verified }
-        })
     }
 
     // MARK: - Minting a code
@@ -316,7 +324,9 @@ public final class RecoveryStore {
     /// decides how long it is prepared to wait, because the honest fallback is "let them into the app
     /// anyway", and that is a decision about a screen and not about an account.
     public func waitForSetup() async {
+        let started = generation
         await encryption.waitForE2eeInitializationTasks()
+        guard !Task.isCancelled, generation == started else { return }
 
         load()
 

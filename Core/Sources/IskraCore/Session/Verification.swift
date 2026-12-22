@@ -141,6 +141,8 @@ public final class VerificationStore {
     private let ownUserID: String
 
     private var controller: SessionVerificationController?
+    @ObservationIgnored private var events: SDKUpdates<Event>?
+    @ObservationIgnored private var generation = 0
 
     init(client: Client, ownUserID: String) {
         self.client = client
@@ -153,16 +155,18 @@ public final class VerificationStore {
     /// controller can still read its messages, and there is no screen up to put an error on.
     public func listen() async {
         guard controller == nil else { return }
+        let started = generation
 
         do {
             let controller = try await client.getSessionVerificationController()
+            guard started == generation, self.controller == nil, !Task.isCancelled else { return }
             self.controller = controller
 
-            controller.setDelegate(delegate: Updates { [weak self] event in
-                Task { @MainActor [weak self] in
-                    await self?.handle(event)
-                }
-            })
+            let updates = SDKUpdates<Event> { [weak self] event in
+                await self?.handle(event)
+            }
+            events = updates
+            controller.setDelegate(delegate: Updates(onEvent: updates.send))
         } catch {
             Log.session.error("verification is not available: \(Log.describe(error), privacy: .public)")
         }
@@ -175,7 +179,9 @@ public final class VerificationStore {
         isWorking = true
         defer { isWorking = false }
 
+        let started = generation
         await listen()
+        guard generation == started, !Task.isCancelled else { return }
         guard let controller else {
             step = .failed
             return
@@ -301,6 +307,9 @@ public final class VerificationStore {
     /// reason `RecoveryStore` does it: the controller is main-actor state and `deinit` is not on
     /// the actor.
     public func stop() {
+        generation += 1
+        events?.stop()
+        events = nil
         controller?.setDelegate(delegate: nil)
         controller = nil
         reset()
@@ -346,6 +355,7 @@ public final class VerificationStore {
             do {
                 try await controller?.startSasVerification()
             } catch {
+                guard !Task.isCancelled else { return }
                 Log.session.error("the comparison would not start: \(Log.describe(error), privacy: .public)")
                 step = .failed
             }

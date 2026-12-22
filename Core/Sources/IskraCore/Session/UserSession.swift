@@ -944,6 +944,7 @@ public final class UserSession {
         if !isDemo { await authentication.sessionClosed(sessionID) }
         verification.stop()
         recovery.stop()
+        blocked.stop()
 
         for box in openTimelines.values {
             box.value?.stop()
