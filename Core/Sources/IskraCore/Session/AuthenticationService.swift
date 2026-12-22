@@ -243,8 +243,9 @@ public actor AuthenticationService {
             // `.unstable`, and not `.discoverUnstable` as signing in uses: the discovery was done then,
             // and doing it again is the whole reason a launch with no network used to end on the
             // sign-in screen. See `makeClientBuilder`.
-            builder = try makeClientBuilder(sessionID: stored.sessionID, forPush: roomID != nil,
-                                            slidingSync: .unstable)
+            guard let keys = try sessionStore.existingKeys(for: stored) else { return nil }
+            builder = try makeClientBuilder(sessionID: stored.sessionID, keys: keys,
+                                            forPush: roomID != nil, slidingSync: .unstable)
         } catch {
             throw AuthenticationError.storageUnavailable(error)
         }
@@ -303,6 +304,9 @@ public actor AuthenticationService {
             if let failure = Self.restoreFailure(error) { throw failure }
             throw error
         }
+
+        // The app may have signed out while the notification extension was opening the SDK.
+        guard try sessionStore.isCurrent(stored) else { return nil }
 
         // Write the corrected address back, so a launch with the switch in either position finds a
         // homeserver rather than a closed port. Best-effort on purpose: a Keychain that will not
@@ -388,6 +392,10 @@ public actor AuthenticationService {
         clearPendingSignIn()
 
         let sessionID = UUID().uuidString
+        // A failed lookup never reaches pendingSessionID, so cancelSignIn cannot clean it up.
+        defer {
+            if pendingSessionID != sessionID { discardStore(forSessionID: sessionID) }
+        }
 
         // Two failures live here and they are not the same failure. Setting up the
         // encrypted store can fail (no Keychain, no disk); finding the server can
@@ -395,7 +403,8 @@ public actor AuthenticationService {
         // user's to fix, so only the second one may be reported as such.
         let builder: ClientBuilder
         do {
-            builder = try makeClientBuilder(sessionID: sessionID, slidingSync: .discoverUnstable)
+            let keys = try sessionStore.createKeys(forSessionID: sessionID)
+            builder = try makeClientBuilder(sessionID: sessionID, keys: keys, slidingSync: .discoverUnstable)
         } catch {
             throw AuthenticationError.storageUnavailable(error)
         }
@@ -947,8 +956,8 @@ public actor AuthenticationService {
     /// The one place a `ClientBuilder` is configured, so the security-relevant
     /// settings — an encrypted store and an encrypted search index — cannot be
     /// forgotten on one of the paths.
-    /// - Parameter slidingSync: how to settle on a sliding-sync version, and the one thing in here
-    ///   that differs between signing in and coming back.
+    /// - Parameter keys: newly created at sign-in or read from the same session at restore.
+    /// - Parameter slidingSync: how to settle on a sliding-sync version.
     ///
     ///   `.discoverUnstable` asks the homeserver — `/versions`, over the network — whether it speaks
     ///   native sliding sync. That is the right question to ask of a server we have never met, and
@@ -957,13 +966,12 @@ public actor AuthenticationService {
     ///   .unstable`). Asking again made `build()` reach the network in the one code path that has no
     ///   business needing it, and so a launch with no network could not get past it — see
     ///   `restoreClient`, which is where that cost the user their conversations.
-    private func makeClientBuilder(sessionID: String, forPush: Bool = false,
+    private func makeClientBuilder(sessionID: String, keys: SessionStore.StoreKeys, forPush: Bool = false,
                                    slidingSync: SlidingSyncVersionBuilder) throws -> ClientBuilder {
         let dataURL = try environment.sessionDataURL(forSessionID: sessionID)
         let cacheURL = try environment.sessionCachesURL(forSessionID: sessionID)
-        let searchURL = try environment.searchIndexURL(forSessionID: sessionID)
 
-        for url in [dataURL, cacheURL, searchURL] {
+        for url in [dataURL, cacheURL] {
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         }
 
@@ -971,14 +979,14 @@ public actor AuthenticationService {
         // encrypted at rest with a passphrase that exists only in the Keychain.
         let store = SqliteStoreBuilder(dataPath: dataURL.path(percentEncoded: false),
                                        cachePath: cacheURL.path(percentEncoded: false))
-            .passphrase(passphrase: try sessionStore.storePassphrase(forSessionID: sessionID))
+            .passphrase(passphrase: keys.passphrase)
 
         // Which session the tokens the SDK is about to refresh belong to — one delegate per client,
         // fixed before the client exists, because the first refresh can happen as early as
         // `restoreSession`. See `SessionDelegate`.
         let sessionDelegate = SessionDelegate(sessionStore: sessionStore, sessionID: sessionID)
 
-        return ClientBuilder()
+        let builder = ClientBuilder()
             .sqliteStore(config: store)
             // What the server writes in the user's list of signed-in devices. Without it the SDK
             // sends its own User-Agent, which describes a Rust library, and the account page says
@@ -1025,12 +1033,15 @@ public actor AuthenticationService {
             // new token reach the disk at all.
             .crossProcessLockConfig(crossProcessLockConfig:
                 .multiProcess(holderName: AppEnvironment.processName))
-            // The search index is a second copy of every message we can read, so it
-            // gets the same treatment rather than being left in the clear.
-            .withSearchIndexStore(path: searchURL.path(percentEncoded: false),
-                                  key: try sessionStore.searchIndexPassword(forSessionID: sessionID))
             .slidingSyncVersionBuilder(versionBuilder: slidingSync)
             .tuned(forPush: forPush)
+
+        // Passing nil to withSearchIndexStore would enable an unencrypted index. Older
+        // accounts without a search key must skip the store altogether.
+        guard let searchKey = keys.search else { return builder }
+        let searchURL = try environment.searchIndexURL(forSessionID: sessionID)
+        try FileManager.default.createDirectory(at: searchURL, withIntermediateDirectories: true)
+        return builder.withSearchIndexStore(path: searchURL.path(percentEncoded: false), key: searchKey)
     }
 
     /// What Iskra tells the homeserver it is, when it asks to be let in.

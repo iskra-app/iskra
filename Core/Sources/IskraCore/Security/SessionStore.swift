@@ -226,7 +226,9 @@ public struct SessionStore: Sendable {
     public func loadSession(id: String) throws -> StoredSession? {
         try migrateLegacyIfNeeded()
         guard let data = try keychain.data(for: Key.session(id)) else { return nil }
-        return try JSONDecoder().decode(StoredSession.self, from: data)
+        let session = try JSONDecoder().decode(StoredSession.self, from: data)
+        guard session.sessionID == id else { throw SessionDelegateError.sessionMismatch }
+        return session
     }
 
     /// Initial storage at sign-in or during migration. Only these paths may create the item.
@@ -238,12 +240,18 @@ public struct SessionStore: Sendable {
     /// to this sign-in. Even if deletion happens after the identity check, the single Keychain
     /// update cannot recreate the item. The callback never writes the account index.
     func refresh(_ session: StoredSession) throws {
-        let key = Key.session(session.sessionID)
-        guard let data = try keychain.data(for: key) else { return }
+        guard try isCurrent(session) else { return }
+        _ = try keychain.replaceIfPresent(try JSONEncoder().encode(session), for: Key.session(session.sessionID))
+    }
+
+    /// Tokens can rotate while the SDK is opening the account. Its identity must stay the same.
+    /// This check never migrates or writes anything, including when called by the extension.
+    func isCurrent(_ session: StoredSession) throws -> Bool {
+        guard let data = try keychain.data(for: Key.session(session.sessionID)) else { return false }
         let current = try JSONDecoder().decode(StoredSession.self, from: data)
         guard current.sessionID == session.sessionID, current.userID == session.userID,
               current.deviceID == session.deviceID else { throw SessionDelegateError.sessionMismatch }
-        _ = try keychain.replaceIfPresent(try JSONEncoder().encode(session), for: key)
+        return true
     }
 
     /// Forgets one account entirely: secrets first, so that a crash midway through can never leave
@@ -292,6 +300,26 @@ public struct SessionStore: Sendable {
 
     // MARK: - Encryption keys
 
+    struct StoreKeys {
+        let passphrase: String
+        let search: String?
+    }
+
+    /// Called only for a new sign-in, with a freshly allocated session ID.
+    func createKeys(forSessionID id: String) throws -> StoreKeys {
+        try StoreKeys(passphrase: storePassphrase(forSessionID: id), search: searchIndexPassword(forSessionID: id))
+    }
+
+    /// A push can read the tokens immediately before the app deletes the account. Never mint
+    /// replacement keys on restore. A session from before search can open without an index.
+    func existingKeys(for session: StoredSession) throws -> StoreKeys? {
+        let passphrase = try secret(for: Key.storePassphrase(session.sessionID))
+        let search = try secret(for: Key.searchIndexKey(session.sessionID))
+        guard try isCurrent(session) else { return nil }
+        guard let passphrase else { throw KeychainError.dataCorrupted }
+        return StoreKeys(passphrase: passphrase, search: search)
+    }
+
     /// The passphrase the SDK uses to encrypt this session's SQLite store.
     public func storePassphrase(forSessionID id: String) throws -> String {
         try migrateLegacyIfNeeded()
@@ -304,10 +332,14 @@ public struct SessionStore: Sendable {
         return try existingOrNewRandomSecret(for: Key.searchIndexKey(id))
     }
 
+    private func secret(for key: String) throws -> String? {
+        guard let data = try keychain.data(for: key) else { return nil }
+        guard let value = String(data: data, encoding: .utf8), !value.isEmpty else { throw KeychainError.dataCorrupted }
+        return value
+    }
+
     private func existingOrNewRandomSecret(for key: String) throws -> String {
-        if let existing = try keychain.data(for: key), let secret = String(data: existing, encoding: .utf8) {
-            return secret
-        }
+        if let existing = try secret(for: key) { return existing }
         let secret = try Self.randomSecret()
         try keychain.set(Data(secret.utf8), for: key)
         return secret
@@ -374,17 +406,7 @@ public struct SessionStore: Sendable {
 
     /// 32 bytes from the system CSPRNG, base64'd so it survives being a `String`.
     ///
-    /// It **throws** where it used to trap, and the refusal is unchanged: a key this app cannot
-    /// generate properly is a key it must not invent. What changes is who dies for it.
-    ///
-    /// `precondition` kills the process. That is defensible in an app — the screen is there, the
-    /// user sees a crash, somebody files a report — and it is indefensible in the notification
-    /// extension, which calls this by way of `storePassphrase()` every time a push arrives. A trap
-    /// there is a process that vanishes without a word: no notification, no log, no crash the user
-    /// would ever connect to anything. Just a message that never appeared.
-    ///
-    /// Everything around this already throws (`storePassphrase()`, `searchIndexPassword()`), so the
-    /// error travels the road that was already built for it.
+    /// A failure to generate a secret is reported to the caller. No fallback key is allowed.
     static func randomSecret() throws -> String {
         var bytes = [UInt8](repeating: 0, count: keyLength)
         let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)

@@ -241,6 +241,90 @@ struct SessionStoreTests {
                                        slidingSyncVersion: .unstable))
     }
 
+    @Test("a delayed push restore never recreates either store key after sign-out")
+    func restoreAfterSignOut() throws {
+        let secrets = InMemorySecrets()
+        let app = SessionStore(secrets: secrets)
+        let push = SessionStore(secrets: secrets)
+        let original = try app.createKeys(forSessionID: "one")
+        try app.register(stored("one", user: "@boris:matrix.org"))
+        let snapshot = try #require(try push.loadSession(id: "one"))
+
+        try app.refresh(stored("one", user: snapshot.userID, token: "rotated"))
+        let opened = try #require(try push.existingKeys(for: snapshot))
+        #expect(opened.passphrase == original.passphrase)
+        #expect(opened.search == original.search)
+        try app.discardSecrets(forSessionID: "one")
+        #expect(try !push.isCurrent(snapshot))
+        #expect(try push.existingKeys(for: snapshot) == nil)
+        #expect(try secrets.data(for: "store-passphrase.one") == nil)
+        #expect(try secrets.data(for: "search-index-key.one") == nil)
+    }
+
+    @Test("restore refuses a missing or corrupted key without changing the existing data")
+    func restoreWithDamagedKeys() throws {
+        let secrets = InMemorySecrets()
+        let store = SessionStore(secrets: secrets)
+        let session = stored("one", user: "@boris:matrix.org")
+        try store.register(session)
+        #expect(throws: KeychainError.dataCorrupted) { try store.existingKeys(for: session) }
+        #expect(try secrets.data(for: "store-passphrase.one") == nil)
+        _ = try store.createKeys(forSessionID: "one")
+        for key in ["search-index-key.one", "store-passphrase.one"] {
+            let original = try #require(try secrets.data(for: key))
+            for damaged in [Data(), Data([0xff])] {
+                try secrets.set(damaged, for: key)
+                #expect(throws: KeychainError.dataCorrupted) { try store.existingKeys(for: session) }
+                #expect(try secrets.data(for: key) == damaged)
+            }
+            try secrets.set(original, for: key)
+        }
+        #expect(try store.loadSession() == session)
+    }
+
+    @Test("a failed sign-in discards even a partially created pair of keys")
+    func failedKeyCreation() async throws {
+        struct FailingSecrets: SecretStoring {
+            let items = InMemorySecrets()
+            func data(for key: String) throws -> Data? { try items.data(for: key) }
+            func set(_ data: Data, for key: String) throws {
+                if key.hasPrefix("search-index-key.") {
+                    try items.set(Data(key.dropFirst("search-index-key.".count).utf8), for: "attempt")
+                    throw KeychainError.dataCorrupted
+                }
+                try items.set(data, for: key)
+            }
+            func replaceIfPresent(_ data: Data, for key: String) throws -> Bool {
+                try items.replaceIfPresent(data, for: key)
+            }
+            func removeItem(for key: String) throws { try items.removeItem(for: key) }
+            func removeAll() throws { try items.removeAll() }
+        }
+        let secrets = FailingSecrets()
+        let root = URL.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = AuthenticationService(environment: .init(storage: .scratch(root)),
+                                            sessionStore: SessionStore(secrets: secrets))
+        do {
+            _ = try await service.startSignIn(homeserverAddress: "http://127.0.0.1")
+            Issue.record("Storage failure must stop sign-in before discovery")
+        } catch AuthenticationError.storageUnavailable {}
+        let attempted = try #require(try secrets.data(for: "attempt"))
+        let id = try #require(String(data: attempted, encoding: .utf8))
+        #expect(!id.isEmpty)
+        #expect(try secrets.data(for: "store-passphrase.\(id)") == nil)
+    }
+
+    @Test("restore checks the account before releasing store keys")
+    func restoreChecksIdentity() throws {
+        let store = SessionStore(secrets: InMemorySecrets())
+        let session = stored("one", user: "@boris:matrix.org")
+        _ = try store.createKeys(forSessionID: "one")
+        try store.register(session)
+        try store.save(stored("one", user: "@anya:example.org"))
+        #expect(throws: SessionDelegateError.self) { try store.existingKeys(for: session) }
+    }
+
     @Test("two accounts are listed in the order they were added, the newest on screen")
     func twoAccountsAreListed() throws {
         let store = SessionStore(secrets: InMemorySecrets())
@@ -349,5 +433,9 @@ struct SessionStoreTests {
 
         #expect(try store.accounts().count == 1)
         #expect(try store.storePassphrase(forSessionID: "old-id") == "the-passphrase")
+        let keys = try #require(try store.existingKeys(for: legacy))
+        #expect(keys.passphrase == "the-passphrase")
+        #expect(keys.search == nil)
+        #expect(try secrets.data(for: "search-index-key.old-id") == nil)
     }
 }
