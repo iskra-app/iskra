@@ -294,6 +294,9 @@ struct SessionStoreTests {
                 }
                 try items.set(data, for: key)
             }
+            func insertIfMissing(_ data: Data, for key: String) throws -> Bool {
+                try items.insertIfMissing(data, for: key)
+            }
             func replaceIfPresent(_ data: Data, for key: String) throws -> Bool {
                 try items.replaceIfPresent(data, for: key)
             }

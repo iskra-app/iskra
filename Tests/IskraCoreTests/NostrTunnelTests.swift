@@ -86,6 +86,32 @@ struct NostrTunnelTests {
         #expect(event.sig.count == 128)
     }
 
+    @Test("bridge events must match the subscription and the local clock")
+    func relayFilter() throws {
+        let time = 1_700_000_000
+        let event = try NostrEvent.signed(kind: TunnelKind.streamBridge, content: "test",
+                                          tags: [["p", "recipient"]], createdAt: time,
+                                          keys: NostrKeypair.generate())
+        let filter = NostrFilter(kinds: [event.kind], authors: [event.pubkey],
+                                 recipients: ["recipient"], since: time)
+        #expect(filter.accepts(event, now: time - 120))
+        #expect(filter.accepts(event, now: time + 120))
+        #expect(!filter.accepts(event, now: time - 121))
+        #expect(!filter.accepts(event, now: time + 121))
+        var other = filter
+        other.since = time + 1
+        #expect(!other.accepts(event, now: time))
+        other = filter
+        other.kinds = [TunnelKind.streamClient]
+        #expect(!other.accepts(event, now: time))
+        other = filter
+        other.authors = ["another"]
+        #expect(!other.accepts(event, now: time))
+        other = filter
+        other.recipients = ["another"]
+        #expect(!other.accepts(event, now: time))
+    }
+
     /// One hostile relay sends a forgery carrying the real answer's id before the real answer
     /// arrives. The forgery must not count as having seen that id, or every honest relay's copy is
     /// dropped as a duplicate.
@@ -136,6 +162,30 @@ struct NostrTunnelTests {
     }
 
     // MARK: - The device's own key
+
+    @Test("concurrent first use keeps one bridge device identity")
+    func concurrentFirstUse() async throws {
+        let secrets = InMemorySecrets()
+        let addresses = try await withThrowingTaskGroup(of: Data.self) { group in
+            for _ in 0..<8 {
+                group.addTask { try TunnelIdentity(secrets: secrets).keypair().publicKey }
+            }
+            var results = Set<Data>()
+            for try await address in group { results.insert(address) }
+            return results
+        }
+        let persisted = try TunnelIdentity(secrets: secrets).keypair().publicKey
+        #expect(addresses == Set([persisted]))
+    }
+
+    @Test("an unreadable bridge key is preserved until explicitly removed")
+    func invalidDeviceKey() throws {
+        let secrets = InMemorySecrets()
+        let invalid = Data([1, 2, 3])
+        try secrets.set(invalid, for: "nostr-secret")
+        #expect(throws: NostrKeyError.notAKey) { try TunnelIdentity(secrets: secrets).keypair() }
+        #expect(try secrets.data(for: "nostr-secret") == invalid)
+    }
 
     @Test func theKeypairIsKeptRatherThanRegenerated() throws {
         let secrets = InMemorySecrets()

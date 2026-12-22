@@ -1,13 +1,26 @@
 import Foundation
 import OSLog
 
-/// What to ask relays for. A nostr filter, narrowed to the two fields this app needs.
+/// What to ask relays for and what to accept locally.
 struct NostrFilter: Sendable {
     var kinds: [Int]
     var authors: [String]
     /// The `#p` tag — "addressed to this key".
     var recipients: [String]
     var since: Int
+
+    /// A relay need not honour the subscription. Match the bridge's two-minute clock allowance
+    /// even on a connection that has been open for hours.
+    func accepts(_ event: NostrEvent, now: Int = Int(Date().timeIntervalSince1970)) -> Bool {
+        let allowance = 120
+        guard event.createdAt >= since,
+              event.createdAt >= now - allowance, event.createdAt <= now + allowance,
+              kinds.isEmpty || kinds.contains(event.kind),
+              authors.isEmpty || authors.contains(event.pubkey) else { return false }
+        return recipients.isEmpty || event.tags.contains {
+            $0.count >= 2 && $0[0] == "p" && recipients.contains($0[1])
+        }
+    }
 
     var json: [String: Any] {
         ["kinds": kinds, "authors": authors, "#p": recipients, "since": since]
@@ -206,7 +219,8 @@ actor NostrRelayPool {
 
         switch type {
         case "EVENT":
-            guard array.count >= 3, let event = NostrEvent(json: array[2]) else { return }
+            guard array.count >= 3, let event = NostrEvent(json: array[2]),
+                  filter.accepts(event) else { return }
             guard !seenSet.contains(event.id) else { return }
             // Verified *before* it is remembered, so only real ids are ever in `seen`. The other
             // way round, one hostile relay could send a forgery carrying the id of the bridge's

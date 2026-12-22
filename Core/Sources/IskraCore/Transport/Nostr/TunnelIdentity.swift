@@ -28,13 +28,14 @@ public struct TunnelIdentity: Sendable {
 
     /// The keypair, generating one the first time it is asked for.
     public func keypair() throws -> NostrKeypair {
-        if let stored = try secrets.data(for: Self.key), stored.count == 32,
-           let existing = try? NostrKeypair(secret: stored) {
-            return existing
+        if let stored = try secrets.data(for: Self.key) {
+            return try NostrKeypair(secret: stored)
         }
         let fresh = try NostrKeypair.generate()
-        try secrets.set(fresh.secret, for: Self.key)
-        return fresh
+        if try secrets.insertIfMissing(fresh.secret, for: Self.key) { return fresh }
+        // The other process created the identity while we were generating ours.
+        guard let stored = try secrets.data(for: Self.key) else { throw KeychainError.dataCorrupted }
+        return try NostrKeypair(secret: stored)
     }
 
     /// Forget it, and get a new one next time. Not wired to anything yet; here because a key the

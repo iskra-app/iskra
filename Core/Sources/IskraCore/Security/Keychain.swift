@@ -64,11 +64,20 @@ public struct Keychain: Sendable {
 
     public func set(_ data: Data, for key: String) throws {
         if try replaceIfPresent(data, for: key) { return }
+        guard try insertIfMissing(data, for: key) else {
+            throw KeychainError.unexpectedStatus(errSecDuplicateItem)
+        }
+    }
+
+    /// SecItemAdd arbitrates first use across the app and its notification extension.
+    public func insertIfMissing(_ data: Data, for key: String) throws -> Bool {
         var query = baseQuery(for: key)
         query.merge(attributes(for: data)) { current, _ in current }
         let addStatus = SecItemAdd(query as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-            throw KeychainError.unexpectedStatus(addStatus)
+        switch addStatus {
+        case errSecSuccess: return true
+        case errSecDuplicateItem: return false
+        default: throw KeychainError.unexpectedStatus(addStatus)
         }
     }
 

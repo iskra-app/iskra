@@ -51,6 +51,7 @@ enum StorageCheck {
         do {
             try checkRefresh(in: keychain)
             print("  ✅ keychain read/write in the shared access group")
+            print("  ✅ an existing key was not overwritten")
             print("  ✅ a late update left the deleted item absent")
         } catch let KeychainError.unexpectedStatus(status) {
             let message = SecCopyErrorMessageString(status, nil) as String? ?? "unknown"
@@ -73,9 +74,10 @@ enum StorageCheck {
         let key = "probe.\(UUID().uuidString)"
         let original = Data("iskra-storage-check".utf8)
         let refreshed = Data("iskra-refreshed".utf8)
-        try keychain.set(original, for: key)
+        guard try keychain.insertIfMissing(original, for: key) else { throw KeychainError.dataCorrupted }
         defer { try? keychain.removeItem(for: key) }
-        guard try keychain.data(for: key) == original,
+        guard try !keychain.insertIfMissing(refreshed, for: key),
+              try keychain.data(for: key) == original,
               try keychain.replaceIfPresent(refreshed, for: key),
               try keychain.data(for: key) == refreshed else { throw KeychainError.dataCorrupted }
         try keychain.removeItem(for: key)

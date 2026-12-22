@@ -11,6 +11,8 @@ import Foundation
 public protocol SecretStoring: Sendable {
     func data(for key: String) throws -> Data?
     func set(_ data: Data, for key: String) throws
+    /// False if another caller already owns this item. Never changes an existing value.
+    func insertIfMissing(_ data: Data, for key: String) throws -> Bool
     /// Atomic with respect to deletion, including deletion by another process.
     func replaceIfPresent(_ data: Data, for key: String) throws -> Bool
     func removeItem(for key: String) throws

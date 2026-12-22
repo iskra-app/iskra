@@ -16,6 +16,14 @@ public final class InMemorySecrets: SecretStoring, @unchecked Sendable {
     public func data(for key: String) throws -> Data? { lock.withLock { items[key] } }
     public func set(_ data: Data, for key: String) throws { lock.withLock { items[key] = data } }
 
+    public func insertIfMissing(_ data: Data, for key: String) throws -> Bool {
+        lock.withLock {
+            guard items[key] == nil else { return false }
+            items[key] = data
+            return true
+        }
+    }
+
     public func replaceIfPresent(_ data: Data, for key: String) throws -> Bool {
         lock.withLock {
             guard items[key] != nil else { return false }
